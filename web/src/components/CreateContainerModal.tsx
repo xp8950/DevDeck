@@ -1,0 +1,270 @@
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Container, Loader2 } from 'lucide-react';
+import { api } from '../api';
+import type { NetworkSummary } from '../types';
+import { errorMessage } from '../utils';
+import InlineAlert from './InlineAlert';
+import Modal from './Modal';
+import Select from './Select';
+
+interface Props {
+  open: boolean;
+  serverId: string;
+  onClose: () => void;
+  onCreated: (cid: string, targetServerId: string) => void;
+}
+
+const parseLines = (text: string) =>
+  text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+export default function CreateContainerModal({ open, serverId, onClose, onCreated }: Props) {
+  const [name, setName] = useState('');
+  const [image, setImage] = useState('');
+  const [portsText, setPortsText] = useState('');
+  const [volumesText, setVolumesText] = useState('');
+  const [envText, setEnvText] = useState('');
+  const [network, setNetwork] = useState('');
+  const [restartPolicy, setRestartPolicy] = useState('unless-stopped');
+  const [pullAlways, setPullAlways] = useState(false);
+  const [autoStart, setAutoStart] = useState(true);
+  const [networks, setNetworks] = useState<NetworkSummary[]>([]);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+  const mountedRef = useRef(true);
+  const activeServerRef = useRef(serverId);
+  const serverSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeServerRef.current = serverId;
+    serverSeqRef.current++;
+    setSubmitting(false);
+  }, [serverId]);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    setName('');
+    setImage('');
+    setPortsText('');
+    setVolumesText('');
+    setEnvText('');
+    setNetwork('');
+    setRestartPolicy('unless-stopped');
+    setPullAlways(false);
+    setAutoStart(true);
+    setError('');
+    api
+      .listNetworks(serverId)
+      .then((list) => {
+        if (!cancelled) setNetworks(list);
+      })
+      .catch(() => {
+        if (!cancelled) setNetworks([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, serverId]);
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (submitting) return;
+    const trimmedImage = image.trim();
+    if (!trimmedImage) {
+      setError('请填写镜像名称');
+      return;
+    }
+    const targetServer = serverId;
+    const reqSeq = serverSeqRef.current;
+    setError('');
+    setSubmitting(true);
+    try {
+      const res = await api.createContainer(targetServer, {
+        name: name.trim(),
+        image: trimmedImage,
+        ports: parseLines(portsText),
+        volumes: parseLines(volumesText),
+        env: parseLines(envText),
+        network: network || undefined,
+        restartPolicy,
+        pullAlways,
+        autoStart,
+      });
+      if (!mountedRef.current || activeServerRef.current !== targetServer || serverSeqRef.current !== reqSeq) return;
+      onCreated(res.id, targetServer);
+      onClose();
+    } catch (err) {
+      if (mountedRef.current && activeServerRef.current === targetServer && serverSeqRef.current === reqSeq) {
+        setError(errorMessage(err));
+      }
+    } finally {
+      if (mountedRef.current && activeServerRef.current === targetServer && serverSeqRef.current === reqSeq) {
+        setSubmitting(false);
+      }
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      title="新建容器"
+      subtitle="本地缺少镜像时会自动拉取后再创建启动"
+      icon={<Container className="h-4 w-4" />}
+      maxWidthClass="max-w-2xl"
+      closeLabel="关闭新建容器弹窗"
+      onClose={() => {
+        if (!submitting) onClose();
+      }}
+    >
+      <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col text-xs">
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-5">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label htmlFor="ctr-name" className="mb-1 block text-xs font-semibold text-slate-700">容器名称（可选）</label>
+            <input
+              id="ctr-name"
+              type="text"
+              placeholder="my-nginx"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="dv-input font-mono-code h-9 w-full px-3"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="ctr-image" className="mb-1 block text-xs font-semibold text-slate-700">镜像 *</label>
+            <input
+              id="ctr-image"
+              type="text"
+              required
+              placeholder="nginx:alpine"
+              value={image}
+              onChange={(e) => setImage(e.target.value)}
+              className="dv-input font-mono-code h-9 w-full px-3"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="ctr-restart" className="mb-1 block text-xs font-semibold text-slate-700">重启策略</label>
+            <Select
+              id="ctr-restart"
+              size="md"
+              fullWidth
+              value={restartPolicy}
+              onChange={setRestartPolicy}
+              options={[
+                { value: 'unless-stopped', label: '除非手动停止（推荐）' },
+                { value: 'always', label: '总是自动重启' },
+                { value: 'on-failure', label: '异常退出时重启' },
+                { value: 'no', label: '不自动重启' },
+              ]}
+            />
+          </div>
+
+          <div>
+            <label htmlFor="ctr-network" className="mb-1 block text-xs font-semibold text-slate-700">加入网络</label>
+            <Select
+              id="ctr-network"
+              size="md"
+              fullWidth
+              value={network}
+              onChange={setNetwork}
+              options={[
+                { value: '', label: '默认网络' },
+                ...networks.map((n) => ({ value: n.name, label: `${n.name} (${n.driver})` })),
+              ]}
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label htmlFor="ctr-ports" className="mb-1 block text-xs font-semibold text-slate-700">
+              端口映射（每行一条）
+            </label>
+            <textarea
+              id="ctr-ports"
+              rows={2}
+              placeholder={'8080:80/tcp\n8443:443'}
+              value={portsText}
+              onChange={(e) => setPortsText(e.target.value)}
+              className="dv-input font-mono-code h-auto w-full resize-y px-3 py-2 text-xs"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="ctr-volumes" className="mb-1 block text-xs font-semibold text-slate-700">
+              挂载卷（每行一条）
+            </label>
+            <textarea
+              id="ctr-volumes"
+              rows={2}
+              placeholder={'/data/nginx:/usr/share/nginx/html:ro\nmyvol:/var/lib/data'}
+              value={volumesText}
+              onChange={(e) => setVolumesText(e.target.value)}
+              className="dv-input font-mono-code h-auto w-full resize-y px-3 py-2 text-xs"
+            />
+          </div>
+        </div>
+
+        <div>
+          <label htmlFor="ctr-env" className="mb-1 block text-xs font-semibold text-slate-700">
+            环境变量（每行 KEY=VALUE）
+          </label>
+          <textarea
+            id="ctr-env"
+            rows={2}
+            placeholder={'TZ=Asia/Shanghai\nAPP_ENV=prod'}
+            value={envText}
+            onChange={(e) => setEnvText(e.target.value)}
+            className="dv-input font-mono-code h-auto w-full resize-y px-3 py-2 text-xs"
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-6 text-slate-700">
+          <label className="inline-flex cursor-pointer items-center gap-2">
+            <input
+              type="checkbox"
+              checked={autoStart}
+              onChange={(e) => setAutoStart(e.target.checked)}
+              className="h-3.5 w-3.5 rounded accent-[#2563EB]"
+            />
+            <span>创建后立即启动</span>
+          </label>
+          <label className="inline-flex cursor-pointer items-center gap-2">
+            <input
+              type="checkbox"
+              checked={pullAlways}
+              onChange={(e) => setPullAlways(e.target.checked)}
+              className="h-3.5 w-3.5 rounded accent-[#2563EB]"
+            />
+            <span>强制重新拉取最新镜像</span>
+          </label>
+        </div>
+
+        {error && <InlineAlert message={error} />}
+        </div>
+
+        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[#E7EEF7] bg-[#F7FAFE] px-5 py-3">
+          <button type="button" disabled={submitting} onClick={onClose} className="dv-btn-secondary">
+            取消
+          </button>
+          <button type="submit" disabled={submitting} className="dv-btn-primary">
+            {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            创建容器
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}

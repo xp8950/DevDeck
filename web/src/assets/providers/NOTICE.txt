@@ -1,0 +1,13 @@
+本目录中的 10 个 AI 供应商 SVG 图标提取自开源项目 @lobehub/icons-static-svg v1.107.0（MIT License）。
+来源：https://github.com/lobehub/lobe-icons
+对应关系：
+- openai.svg      <- openai.svg
+- claude.svg      <- claude-color.svg
+- gemini.svg      <- gemini-color.svg
+- openrouter.svg  <- openrouter-color.svg
+- deepseek.svg    <- deepseek-color.svg
+- qwen.svg        <- bailian-color.svg
+- zhipu.svg       <- zhipu-color.svg
+- kimi.svg        <- kimi-color.svg
+- doubao.svg      <- volcengine-color.svg
+- minimax.svg     <- minimax-color.svg

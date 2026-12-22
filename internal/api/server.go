@@ -1,0 +1,613 @@
+// Package api 提供本地 DevDeck REST/WebSocket 接口以及内嵌的 SPA 静态资源。
+package api
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"mime"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"devdeck/internal/buildinfo"
+	"devdeck/internal/db"
+	"devdeck/internal/docker"
+	"devdeck/internal/mcpserver"
+	"devdeck/internal/store"
+	"devdeck/internal/terminal"
+	"devdeck/internal/workflow"
+
+	"github.com/gorilla/websocket"
+)
+
+const sessionCookieName = "devdeck_session"
+
+// RuntimeInfo 描述运行时元数据、安全配置以及退出回调。
+type RuntimeInfo struct {
+	DataDir        string
+	ListenAddr     string
+	ExpectedPort   int
+	DevOrigin      string
+	SessionToken   string
+	ExecutablePath string
+	OnShutdown     func()
+}
+
+// Server 暴露 DevDeck REST/WebSocket API 并托管内嵌的前端静态文件。
+type Server struct {
+	store        *store.Store
+	db           *db.DB
+	termHistory  *terminal.HistoryStore
+	mgr          *docker.Manager
+	workbench    *workflow.Service
+	mcpHandler   http.Handler
+	staticFS     fs.FS
+	fileServer   http.Handler
+	upgrader     websocket.Upgrader
+	runtime      RuntimeInfo
+	shutdownOnce sync.Once
+}
+
+// SetRuntime 绑定桌面运行时元数据与安全回调，须在开始服务请求前调用。
+func (s *Server) SetRuntime(info RuntimeInfo) {
+	s.runtime = info
+}
+
+// SetDatabase 绑定用于持久化 AI 分析记录与终端历史的 SQLite 句柄。
+func (s *Server) SetDatabase(database *db.DB) {
+	s.db = database
+	if database != nil {
+		s.termHistory = terminal.NewHistoryStore(database)
+		if database.WriteDB() != nil {
+			_, _ = s.termHistory.PurgeSensitive(context.Background())
+		}
+	} else {
+		s.termHistory = nil
+	}
+}
+
+// SetWorkbench 绑定基于 SQLite 的工作流/快照/聚类服务及只读 MCP 处理器。
+func (s *Server) SetWorkbench(svc *workflow.Service) {
+	s.workbench = svc
+	if svc != nil {
+		s.mcpHandler = mcpserver.NewHTTPHandler(svc)
+	} else {
+		s.mcpHandler = nil
+	}
+}
+
+// NewServer 使用 st、mgr 和可选的 staticFS 创建 HTTP API 服务器。
+func NewServer(st *store.Store, mgr *docker.Manager, staticFS fs.FS) *Server {
+	s := &Server{
+		store:    st,
+		mgr:      mgr,
+		staticFS: staticFS,
+	}
+	s.upgrader = websocket.Upgrader{
+		ReadBufferSize:  8192,
+		WriteBufferSize: 16384,
+		CheckOrigin:     s.isAllowedOrigin,
+	}
+	if staticFS != nil {
+		s.fileServer = http.FileServer(http.FS(staticFS))
+	}
+	return s
+}
+
+func splitHostPortSafe(hostport string) (string, string) {
+	host, port, err := net.SplitHostPort(hostport)
+	if err != nil {
+		return strings.Trim(hostport, "[]"), ""
+	}
+	return strings.Trim(host, "[]"), port
+}
+
+func isLoopbackHost(hostport string) bool {
+	host, _ := splitHostPortSafe(hostport)
+	return host == "127.0.0.1" || host == "localhost" || host == "::1"
+}
+
+func isLoopbackRemoteAddr(remoteAddr string) bool {
+	if remoteAddr == "" {
+		return false
+	}
+	host := remoteAddr
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		host = h
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
+}
+
+type trackingResponseWriter struct {
+	http.ResponseWriter
+	writeErr error
+}
+
+func (tw *trackingResponseWriter) Write(p []byte) (int, error) {
+	n, err := tw.ResponseWriter.Write(p)
+	if err != nil && tw.writeErr == nil {
+		tw.writeErr = err
+	}
+	return n, err
+}
+
+func (tw *trackingResponseWriter) Flush() {
+	if fl, ok := tw.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+func (tw *trackingResponseWriter) Unwrap() http.ResponseWriter {
+	return tw.ResponseWriter
+}
+
+func (s *Server) isAllowedHost(hostHeader string) bool {
+	if hostHeader == "" {
+		return false
+	}
+	host, port := splitHostPortSafe(hostHeader)
+	if !isLoopbackHost(host) {
+		return false
+	}
+	if s.runtime.ExpectedPort > 0 && port != strconv.Itoa(s.runtime.ExpectedPort) {
+		return false
+	}
+	return true
+}
+
+func (s *Server) isAllowedOrigin(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		// 仅在未启用会话 Token 时允许非浏览器调用方使用空 Origin，
+		// 或对携带有效会话 Cookie / 请求头 Token 的已认证调用方放行。
+		return s.runtime.SessionToken == "" || s.hasValidSession(r)
+	}
+	if s.runtime.DevOrigin != "" && origin == s.runtime.DevOrigin {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	if !isLoopbackHost(u.Host) {
+		return false
+	}
+	_, origPort := splitHostPortSafe(u.Host)
+	_, reqPort := splitHostPortSafe(r.Host)
+	if s.runtime.ExpectedPort > 0 {
+		return origPort == strconv.Itoa(s.runtime.ExpectedPort)
+	}
+	return origPort == reqPort
+}
+
+func (s *Server) hasValidSession(r *http.Request) bool {
+	if s.runtime.SessionToken == "" {
+		return true
+	}
+	expected := []byte(s.runtime.SessionToken)
+	if c, err := r.Cookie(sessionCookieName); err == nil && subtle.ConstantTimeCompare([]byte(c.Value), expected) == 1 {
+		return true
+	}
+	if tok := r.Header.Get("X-DevDeck-Token"); tok != "" && subtle.ConstantTimeCompare([]byte(tok), expected) == 1 {
+		return true
+	}
+	return false
+}
+
+func (s *Server) requestGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+		if !isLoopbackRemoteAddr(r.RemoteAddr) {
+			writeError(w, http.StatusForbidden, "仅允许本机回环地址访问")
+			return
+		}
+		if !s.isAllowedHost(r.Host) {
+			writeError(w, http.StatusForbidden, "非法 Host 访问")
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			isHealth := r.Method == http.MethodGet && r.URL.Path == "/api/health"
+			if !isHealth {
+				sfs := r.Header.Get("Sec-Fetch-Site")
+				isAllowedDev := s.runtime.DevOrigin != "" && r.Header.Get("Origin") == s.runtime.DevOrigin
+				if sfs != "" && sfs != "same-origin" && sfs != "none" && !isAllowedDev {
+					writeError(w, http.StatusForbidden, "拒绝跨站来源请求")
+					return
+				}
+				if !s.hasValidSession(r) {
+					writeError(w, http.StatusUnauthorized, "缺少有效会话凭证，请刷新应用窗口")
+					return
+				}
+				if !s.isAllowedOrigin(r) {
+					writeError(w, http.StatusForbidden, "拒绝跨站来源请求")
+					return
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// Handler 返回挂载了 Host、Origin 与会话保护的根 HTTP 处理器。
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /api/health", s.handleHealth)
+	mux.HandleFunc("GET /api/app/info", s.handleAppInfo)
+	mux.HandleFunc("POST /api/app/shutdown", s.handleShutdown)
+
+	mux.HandleFunc("GET /api/servers", s.handleListServers)
+	mux.HandleFunc("POST /api/servers", s.handleCreateServer)
+	mux.HandleFunc("POST /api/servers/test", s.handleTestServer)
+	mux.HandleFunc("PUT /api/servers/{id}", s.handleUpdateServer)
+	mux.HandleFunc("DELETE /api/servers/{id}", s.handleDeleteServer)
+
+	mux.HandleFunc("GET /api/servers/{id}/info", s.handleServerInfo)
+	mux.HandleFunc("GET /api/servers/{id}/containers", s.handleListContainers)
+	mux.HandleFunc("POST /api/servers/{id}/containers", s.handleCreateContainer)
+	mux.HandleFunc("GET /api/servers/{id}/containers/{cid}", s.handleInspectContainer)
+	mux.HandleFunc("DELETE /api/servers/{id}/containers/{cid}", s.handleRemoveContainer)
+	mux.HandleFunc("POST /api/servers/{id}/containers/{cid}/{action}", s.handleContainerAction)
+	mux.HandleFunc("GET /api/servers/{id}/containers/{cid}/stats", s.handleContainerStats)
+	mux.HandleFunc("GET /api/servers/{id}/containers/{cid}/logs/download", s.handleDownloadLogs)
+	mux.HandleFunc("GET /api/servers/{id}/containers/{cid}/logs/ws", s.handleLogsWS)
+	mux.HandleFunc("GET /api/servers/{id}/containers/{cid}/exec/ws", s.handleExecWS)
+
+	mux.HandleFunc("GET /api/servers/{id}/images", s.handleListImages)
+	mux.HandleFunc("POST /api/servers/{id}/images/pull", s.handlePullImage)
+	mux.HandleFunc("POST /api/servers/{id}/images/prune", s.handlePruneImages)
+	mux.HandleFunc("DELETE /api/servers/{id}/images/{imgId}", s.handleRemoveImage)
+
+	mux.HandleFunc("GET /api/servers/{id}/volumes", s.handleListVolumes)
+	mux.HandleFunc("POST /api/servers/{id}/volumes", s.handleCreateVolume)
+	mux.HandleFunc("POST /api/servers/{id}/volumes/prune", s.handlePruneVolumes)
+	mux.HandleFunc("DELETE /api/servers/{id}/volumes/{name}", s.handleRemoveVolume)
+
+	mux.HandleFunc("GET /api/servers/{id}/networks", s.handleListNetworks)
+	mux.HandleFunc("POST /api/servers/{id}/networks", s.handleCreateNetwork)
+	mux.HandleFunc("POST /api/servers/{id}/networks/prune", s.handlePruneNetworks)
+	mux.HandleFunc("DELETE /api/servers/{id}/networks/{nid}", s.handleRemoveNetwork)
+
+	mux.HandleFunc("GET /api/servers/{id}/stacks", s.handleListStacks)
+	mux.HandleFunc("POST /api/servers/{id}/stacks/deploy", s.handleDeployStack)
+	mux.HandleFunc("POST /api/servers/{id}/stacks/{name}/{action}", s.handleStackAction)
+
+	s.registerFileRoutes(mux)
+	s.registerTerminalRoutes(mux)
+	s.registerWorkbenchRoutes(mux)
+	s.registerAIMCPRoutes(mux)
+
+	if s.staticFS != nil {
+		mux.HandleFunc("/", s.handleSPA)
+	}
+
+	return s.requestGuard(mux)
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func writeErrorCode(w http.ResponseWriter, status int, msg, code string) {
+	if code == "" {
+		writeError(w, status, msg)
+		return
+	}
+	writeJSON(w, status, map[string]string{"error": msg, "code": code})
+}
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) bool {
+	return decodeJSONWithOptions(w, r, maxBytes, false, dst)
+}
+
+func decodeJSONOptional(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) bool {
+	return decodeJSONWithOptions(w, r, maxBytes, true, dst)
+}
+
+func decodeJSONWithOptions(w http.ResponseWriter, r *http.Request, maxBytes int64, allowEmpty bool, dst any) bool {
+	if r.Body == nil {
+		if allowEmpty {
+			return true
+		}
+		writeError(w, http.StatusBadRequest, "请求体不能为空")
+		return false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(dst); err != nil {
+		if allowEmpty && errors.Is(err, io.EOF) {
+			return true
+		}
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, "请求体超出大小限制")
+			return false
+		}
+		writeError(w, http.StatusBadRequest, "请求参数格式错误: "+err.Error())
+		return false
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		writeError(w, http.StatusBadRequest, "请求体包含多余内容")
+		return false
+	}
+	return true
+}
+
+func queryBool(r *http.Request, key string) bool {
+	v := r.URL.Query().Get(key)
+	return v == "true" || v == "1"
+}
+
+func (s *Server) maybeInvalidate(serverID string, err error) {
+	s.mgr.InvalidateIfBroken(serverID, err)
+}
+
+// withClient 解析 Docker 客户端，将参数校验/未找到错误映射为 400/404，并使失效的 SSH 客户端过期。
+func (s *Server) withClient(
+	w http.ResponseWriter,
+	r *http.Request,
+	timeout time.Duration,
+	fn func(ctx context.Context, c *docker.Client) error,
+) {
+	id := r.PathValue("id")
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+	c, err := s.mgr.GetClient(ctx, id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "主机不存在")
+			return
+		}
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if err := fn(ctx, c); err != nil {
+		if docker.IsBadInput(err) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if docker.IsNotFound(err) {
+			writeError(w, http.StatusNotFound, "资源不存在")
+			return
+		}
+		s.maybeInvalidate(id, err)
+		writeError(w, http.StatusBadGateway, err.Error())
+	}
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "ok",
+		"app":     buildinfo.AppName,
+		"version": buildinfo.Version,
+	})
+}
+
+func (s *Server) handleAppInfo(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":     "ok",
+		"app":        buildinfo.AppName,
+		"version":    buildinfo.Version,
+		"buildTime":  buildinfo.BuildTime,
+		"dataDir":    s.runtime.DataDir,
+		"listenAddr": s.runtime.ListenAddr,
+	})
+}
+
+func (s *Server) handleShutdown(w http.ResponseWriter, _ *http.Request) {
+	if s.runtime.OnShutdown == nil {
+		writeError(w, http.StatusNotImplemented, "当前运行模式不支持页面退出")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "shutting_down"})
+	s.shutdownOnce.Do(func() {
+		go func() {
+			time.Sleep(60 * time.Millisecond)
+			s.runtime.OnShutdown()
+		}()
+	})
+}
+
+func (s *Server) handleListServers(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.store.List())
+}
+
+func (s *Server) handleCreateServer(w http.ResponseWriter, r *http.Request) {
+	var in store.ServerInput
+	if !decodeJSON(w, r, 1<<20, &in) {
+		return
+	}
+	created, err := s.store.Create(in)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, created)
+}
+
+func (s *Server) handleUpdateServer(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var in store.ServerInput
+	if !decodeJSON(w, r, 1<<20, &in) {
+		return
+	}
+	updated, err := s.store.Update(id, in)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "主机不存在")
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.mgr.Invalidate(id)
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleDeleteServer(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.store.Delete(id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "主机不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.mgr.Invalidate(id)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleTestServer(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID string `json:"id"`
+		store.ServerInput
+	}
+	if !decodeJSON(w, r, 1<<20, &body) {
+		return
+	}
+	cfg, err := s.store.MergeForTest(body.ID, body.ServerInput)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	info, err := s.mgr.TestConnection(ctx, cfg)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+func (s *Server) handleServerInfo(w http.ResponseWriter, r *http.Request) {
+	s.withClient(w, r, 15*time.Second, func(ctx context.Context, c *docker.Client) error {
+		info, err := c.Info(ctx)
+		if err != nil {
+			return err
+		}
+		writeJSON(w, http.StatusOK, info)
+		return nil
+	})
+}
+
+func (s *Server) handleListContainers(w http.ResponseWriter, r *http.Request) {
+	all := r.URL.Query().Get("all") != "false"
+	s.withClient(w, r, 15*time.Second, func(ctx context.Context, c *docker.Client) error {
+		list, err := c.ListContainers(ctx, all)
+		if err != nil {
+			return err
+		}
+		writeJSON(w, http.StatusOK, list)
+		return nil
+	})
+}
+
+func (s *Server) handleInspectContainer(w http.ResponseWriter, r *http.Request) {
+	cid := r.PathValue("cid")
+	s.withClient(w, r, 15*time.Second, func(ctx context.Context, c *docker.Client) error {
+		detail, err := c.InspectContainer(ctx, cid)
+		if err != nil {
+			return err
+		}
+		writeJSON(w, http.StatusOK, detail)
+		return nil
+	})
+}
+
+func (s *Server) handleContainerAction(w http.ResponseWriter, r *http.Request) {
+	cid := r.PathValue("cid")
+	action := r.PathValue("action")
+	s.withClient(w, r, 30*time.Second, func(ctx context.Context, c *docker.Client) error {
+		if err := c.ContainerAction(ctx, cid, action); err != nil {
+			return err
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "action": action})
+		return nil
+	})
+}
+
+func (s *Server) handleContainerStats(w http.ResponseWriter, r *http.Request) {
+	cid := r.PathValue("cid")
+	s.withClient(w, r, 15*time.Second, func(ctx context.Context, c *docker.Client) error {
+		st, err := c.ContainerStats(ctx, cid)
+		if err != nil {
+			return err
+		}
+		writeJSON(w, http.StatusOK, st)
+		return nil
+	})
+}
+
+func parseTail(val string, fallback int) int {
+	if val == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(val)
+	if err != nil || n <= 0 {
+		return fallback
+	}
+	return min(n, 20000)
+}
+
+func (s *Server) handleDownloadLogs(w http.ResponseWriter, r *http.Request) {
+	cid := r.PathValue("cid")
+	tail := parseTail(r.URL.Query().Get("tail"), 1000)
+	s.withClient(w, r, 5*time.Minute, func(ctx context.Context, c *docker.Client) error {
+		detail, err := c.InspectContainer(ctx, cid)
+		if err != nil {
+			return err
+		}
+		rc, err := c.OpenLogs(ctx, cid, false, tail, true)
+		if err != nil {
+			return err
+		}
+		defer rc.Close()
+
+		safeName := strings.NewReplacer("/", "_", "\\", "_", " ", "_", ":", "_").Replace(detail.Name)
+		filename := fmt.Sprintf("%s-%s.log", safeName, time.Now().Format("20060102-150405"))
+		cd := mime.FormatMediaType("attachment", map[string]string{"filename": filename})
+		if cd == "" {
+			cd = `attachment; filename="container.log"`
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Content-Disposition", cd)
+
+		tw := &trackingResponseWriter{ResponseWriter: w}
+		if err := docker.StreamLogs(rc, detail.Tty, func(e docker.LogEntry) error {
+			if e.Timestamp != "" {
+				_, wErr := fmt.Fprintf(tw, "%s [%s] %s\n", e.Timestamp, e.Stream, e.Line)
+				return wErr
+			}
+			_, wErr := fmt.Fprintf(tw, "[%s] %s\n", e.Stream, e.Line)
+			return wErr
+		}); err != nil {
+			log.Printf("下载日志流中断 (%s): %v", cid, err)
+			// 仅在上游 Docker/SSH 流错误时剔除共享连接，浏览器取消下载不连累其他终端。
+			if tw.writeErr == nil {
+				s.maybeInvalidate(r.PathValue("id"), err)
+			}
+		}
+		return nil
+	})
+}

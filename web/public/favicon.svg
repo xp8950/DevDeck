@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="dv-bg" x1="10" y1="8" x2="118" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1D63FF" />
+      <stop offset="55%" stop-color="#2563EB" />
+      <stop offset="100%" stop-color="#38BDF8" />
+    </linearGradient>
+    <radialGradient id="dv-sheen" cx="28%" cy="18%" r="72%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="dv-front" x1="26" y1="30" x2="90" y2="98" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#E0F2FE" />
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#dv-bg)" />
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#dv-sheen)" />
+  <rect x="7" y="7" width="114" height="114" rx="27" stroke="#FFFFFF" stroke-opacity="0.36" stroke-width="2" />
+  <path d="M38 22H68C86.778 22 102 37.222 102 56C102 74.778 86.778 90 68 90H38C35.791 90 34 88.209 34 86V26C34 23.791 35.791 22 38 22Z" fill="#FFFFFF" fill-opacity="0.36" />
+  <path fill-rule="evenodd" clip-rule="evenodd" d="M31 32H61C79.778 32 95 47.222 95 66C95 84.778 79.778 100 61 100H31C27.686 100 25 97.314 25 94V38C25 34.686 27.686 32 31 32ZM46 50V82H62C70.837 82 78 74.837 78 66C78 57.163 70.837 50 62 50H46Z" fill="url(#dv-front)" />
+</svg>

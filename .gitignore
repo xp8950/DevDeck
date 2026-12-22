@@ -1,0 +1,43 @@
+# Binaries & build output
+*.exe
+dist/
+build/
+*.syso
+web/dist/
+web/node_modules/
+
+# IDE & OS metadata
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store
+desktop.ini
+
+# Logs, env & temp files
+*.log
+*.log.old
+.env
+.env.*
+coverage*
+*.out
+*.test
+*.prof
+*.bak
+*.tmp
+*.swp
+*.orig
+
+# Local internal design notes (keep on disk, exclude from public repo)
+docs/superpowers/
+
+# Local encrypted server store & runtime files
+.devdeck/
+known_hosts
+servers.json
+ai.json
+mcp.json
+devdeck.db
+devdeck.db-wal
+devdeck.db-shm
+.key
+instance.json

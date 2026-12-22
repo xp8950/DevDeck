@@ -1,0 +1,514 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+  --dv-ink: #0f172a;
+  --dv-blue: #2563eb;
+  --dv-blue-hover: #1d4ed8;
+  --dv-canvas: #f4f8ff;
+  --dv-line: #d4e2f4;
+  --dv-radius-ctrl: 6px;
+  --dv-radius-card: 8px;
+  --dv-header-h: 44px;
+  --dv-page-max: 1560px;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    background-color: var(--dv-canvas);
+    color: var(--dv-ink);
+    font-family: "Inter", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* 隐藏 Edge/IE 原生密码显隐按钮，避免与自定义切换按钮冲突。 */
+  input[type="password"]::-ms-reveal,
+  input[type="password"]::-ms-clear {
+    display: none;
+  }
+
+  /* Tailwind v4 Preflight 将 button cursor 重置为 default，统一恢复交互指针。 */
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  [role="tab"]:not(:disabled),
+  [role="option"]:not(:disabled),
+  [role="switch"]:not(:disabled),
+  [role="menuitem"]:not(:disabled) {
+    cursor: pointer;
+  }
+
+  /* 统一键盘焦点环，具体组件类可通过更高优先级覆写。 */
+  button:focus-visible,
+  a:focus-visible,
+  [role="button"]:focus-visible,
+  [role="tab"]:focus-visible,
+  [role="menuitem"]:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px rgba(37, 99, 235, 0.45);
+  }
+
+  ::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #c2d4ec;
+    border-radius: 9999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #93b4dc;
+  }
+}
+
+@layer components {
+  .dv-no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .dv-no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .font-mono-code {
+    font-family: "JetBrains Mono", "Cascadia Mono", "Cascadia Code", Consolas, "Courier New", monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .dv-btn-primary,
+  .dv-btn-secondary,
+  .dv-btn-tint,
+  .dv-btn-danger,
+  .dv-btn-danger-solid {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 12px;
+    border-radius: var(--dv-radius-ctrl);
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+    border: 1px solid transparent;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 100ms ease;
+  }
+  .dv-btn-primary:focus-visible,
+  .dv-btn-secondary:focus-visible,
+  .dv-btn-tint:focus-visible,
+  .dv-btn-danger:focus-visible,
+  .dv-btn-danger-solid:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px rgba(37, 99, 235, 0.45);
+  }
+  .dv-btn-primary:disabled,
+  .dv-btn-secondary:disabled,
+  .dv-btn-tint:disabled,
+  .dv-btn-danger:disabled,
+  .dv-btn-danger-solid:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .dv-btn-primary {
+    padding: 0 14px;
+    background-color: var(--dv-blue);
+    color: #ffffff;
+    font-weight: 600;
+    border-color: var(--dv-blue);
+  }
+  .dv-btn-primary:hover:not(:disabled) {
+    background-color: var(--dv-blue-hover);
+    border-color: var(--dv-blue-hover);
+  }
+  .dv-btn-primary:active:not(:disabled) {
+    transform: translateY(0.5px);
+  }
+
+  .dv-btn-secondary {
+    background-color: #ffffff;
+    color: #334155;
+    border-color: var(--dv-line);
+  }
+  .dv-btn-secondary:hover:not(:disabled) {
+    border-color: var(--dv-blue);
+    background-color: #eff6ff;
+    color: var(--dv-blue);
+  }
+
+  .dv-btn-tint {
+    background-color: #eff6ff;
+    color: var(--dv-blue);
+    border-color: #bfdbfe;
+    font-weight: 600;
+  }
+  .dv-btn-tint:hover:not(:disabled) {
+    background-color: #dbeafe;
+    border-color: #93c5fd;
+  }
+
+  .dv-btn-danger {
+    background-color: #ffffff;
+    color: #e11d48;
+    border-color: #fecdd3;
+  }
+  .dv-btn-danger:hover:not(:disabled) {
+    background-color: #fff1f2;
+    border-color: #fda4af;
+  }
+
+  .dv-btn-sm {
+    height: 30px;
+    padding: 0 10px;
+    border-radius: var(--dv-radius-ctrl);
+    font-size: 12px;
+  }
+
+  .dv-btn-tint-xs {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    height: 24px;
+    padding: 0 8px;
+    border-radius: var(--dv-radius-ctrl);
+    border: 1px solid #bfdbfe;
+    background-color: #eff6ff;
+    color: var(--dv-blue);
+    font-size: 11px;
+    font-weight: 500;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: background-color 140ms ease, border-color 140ms ease;
+  }
+  .dv-btn-tint-xs:hover:not(:disabled) {
+    background-color: #dbeafe;
+    border-color: #93c5fd;
+  }
+  .dv-btn-tint-xs:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+
+  .dv-btn-row-danger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    height: 28px;
+    white-space: nowrap;
+    border-radius: var(--dv-radius-ctrl);
+    padding: 0 8px;
+    font-size: 12px;
+    font-weight: 500;
+    color: #e11d48;
+    transition: background-color 140ms ease;
+  }
+  .dv-btn-row-danger:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px rgba(225, 29, 72, 0.35);
+  }
+  .dv-btn-row-danger:hover:not(:disabled) {
+    background-color: #fff1f2;
+  }
+  .dv-btn-row-danger:disabled {
+    cursor: not-allowed;
+    opacity: 0.4;
+  }
+
+  .dv-btn-danger-solid {
+    padding: 0 14px;
+    background-color: #e11d48;
+    color: #ffffff;
+    font-weight: 600;
+    border-color: #e11d48;
+  }
+  .dv-btn-danger-solid:hover:not(:disabled) {
+    background-color: #be123c;
+    border-color: #be123c;
+  }
+
+  /* 利落卡片边框：1px 细线配轻微浮层阴影。 */
+  .dv-card {
+    border-radius: var(--dv-radius-card);
+    border: 1px solid var(--dv-line);
+    background-color: #ffffff;
+    box-shadow: 0 1px 2px rgba(37, 99, 235, 0.04);
+  }
+
+  .dv-blueprint-frame {
+    background-color: var(--dv-line);
+    box-shadow: 0 1px 2px rgba(37, 99, 235, 0.05), 0 16px 36px -26px rgba(37, 99, 235, 0.24);
+    transition: box-shadow 180ms ease;
+  }
+  .dv-blueprint-frame:hover {
+    box-shadow: 0 1px 2px rgba(37, 99, 235, 0.08), 0 20px 42px -24px rgba(37, 99, 235, 0.3);
+  }
+
+  /* 纯 CSS 渐变绘制四角制图对位刻度（零额外 DOM 节点）。 */
+  .dv-blueprint-corners {
+    background-image:
+      linear-gradient(var(--dv-blue), var(--dv-blue)),
+      linear-gradient(var(--dv-blue), var(--dv-blue)),
+      linear-gradient(var(--dv-blue), var(--dv-blue)),
+      linear-gradient(var(--dv-blue), var(--dv-blue)),
+      linear-gradient(var(--dv-blue), var(--dv-blue)),
+      linear-gradient(var(--dv-blue), var(--dv-blue)),
+      linear-gradient(var(--dv-blue), var(--dv-blue)),
+      linear-gradient(var(--dv-blue), var(--dv-blue));
+    background-repeat: no-repeat;
+    background-size:
+      7px 1.5px, 1.5px 7px,
+      7px 1.5px, 1.5px 7px,
+      7px 1.5px, 1.5px 7px,
+      7px 1.5px, 1.5px 7px;
+    background-position:
+      top 0 left 0, top 0 left 0,
+      top 0 right 0, top 0 right 0,
+      bottom 0 left 0, bottom 0 left 0,
+      bottom 0 right 0, bottom 0 right 0;
+  }
+
+  /* 轻量蓝图制图网格线（主坐标间距 112px）。 */
+  .dv-blueprint-lines {
+    background-image:
+      linear-gradient(to right, rgba(37, 99, 235, 0.045) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(37, 99, 235, 0.045) 1px, transparent 1px);
+    background-size: 112px 112px;
+  }
+
+  /* 纯 GPU 合成的扫描线扫掠动画。 */
+  .dv-grid-scanline {
+    top: 0;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(37, 99, 235, 0.22) 24%,
+      rgba(56, 189, 248, 0.42) 50%,
+      rgba(37, 99, 235, 0.22) 76%,
+      transparent 100%
+    );
+    will-change: transform, opacity;
+    animation: dv-scanline 7.5s linear infinite;
+  }
+
+  /* React Bits StarBorder 环绕流光边框（CSS @property 角度动画，零额外 DOM 与裁剪外溢）。 */
+  .dv-star-btn {
+    border: 1.5px solid transparent;
+    background:
+      linear-gradient(var(--dv-blue), var(--dv-blue)) padding-box,
+      conic-gradient(
+        from var(--dv-star-angle),
+        #60a5fa 0deg 255deg,
+        #38bdf8 298deg,
+        #e0f2fe 332deg,
+        #1d4ed8 360deg
+      ) border-box;
+    box-shadow: 0 2px 6px rgba(37, 99, 235, 0.2), 0 8px 20px -12px rgba(14, 165, 233, 0.45);
+    animation: dv-star-angle-spin 3.8s linear infinite;
+  }
+  .dv-star-btn:hover:not(:disabled) {
+    background:
+      linear-gradient(var(--dv-blue-hover), var(--dv-blue-hover)) padding-box,
+      conic-gradient(
+        from var(--dv-star-angle),
+        #60a5fa 0deg 255deg,
+        #38bdf8 298deg,
+        #e0f2fe 332deg,
+        #1d4ed8 360deg
+      ) border-box;
+  }
+
+  .dv-grid-bg {
+    background-color: var(--dv-canvas);
+    background-image: radial-gradient(rgba(37, 99, 235, 0.14) 1px, transparent 1px);
+    background-size: 20px 20px;
+  }
+
+  .dv-input {
+    height: 32px;
+    border-radius: var(--dv-radius-ctrl);
+    border: 1px solid var(--dv-line);
+    background-color: #ffffff;
+    font-size: 12px;
+    color: var(--dv-ink);
+    transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+  }
+  .dv-input:focus {
+    outline: none;
+    border-color: var(--dv-blue);
+    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.16);
+  }
+
+  .dv-log-row {
+    content-visibility: auto;
+    contain-intrinsic-size: 0 22px;
+  }
+
+  .dv-stagger {
+    animation: dv-stagger-in 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .dv-rise-in {
+    animation: dv-rise-in 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+
+  .dv-pulse {
+    animation: dv-pulse-soft 1.8s ease-in-out infinite;
+  }
+
+  /* React Bits ShinyText：纯 CSS GPU 合成微光文字扫掠（零 JS 开销）。 */
+  .dv-shiny-text {
+    background-image: linear-gradient(
+      110deg,
+      currentColor 35%,
+      #38bdf8 50%,
+      currentColor 65%
+    );
+    background-size: 220% 100%;
+    background-position: 120% 0;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: dv-shiny-sweep 3.8s linear infinite;
+  }
+}
+
+@keyframes dv-stagger-in {
+  from {
+    opacity: 0.4;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes dv-rise-in {
+  from {
+    opacity: 0.3;
+    transform: translate3d(0, 5px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes dv-scanline {
+  0% {
+    transform: translate3d(0, -10px, 0);
+    opacity: 0;
+  }
+  10% {
+    opacity: 0.85;
+  }
+  88% {
+    opacity: 0.65;
+  }
+  100% {
+    transform: translate3d(0, 100vh, 0);
+    opacity: 0;
+  }
+}
+
+@property --dv-star-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes dv-star-angle-spin {
+  to {
+    --dv-star-angle: 360deg;
+  }
+}
+
+@keyframes dv-pulse-soft {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.42;
+  }
+}
+
+@keyframes dv-shiny-sweep {
+  from {
+    background-position: 130% 0;
+  }
+  to {
+    background-position: -90% 0;
+  }
+}
+
+@keyframes dv-indeterminate {
+  0% {
+    transform: translate3d(-110%, 0, 0);
+  }
+  100% {
+    transform: translate3d(260%, 0, 0);
+  }
+}
+
+.dv-indeterminate-bar {
+  animation: dv-indeterminate 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform;
+}
+
+@keyframes dv-fuse {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+@keyframes dv-lattice-pulse {
+  0%, 100% {
+    opacity: 0.28;
+    transform: scale(0.76);
+  }
+  45% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.dv-lattice-dot {
+  animation: dv-lattice-pulse 0.96s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dv-grid-scanline,
+  .dv-star-btn,
+  .dv-pulse,
+  .dv-rise-in,
+  .dv-stagger,
+  .dv-shiny-text,
+  .dv-indeterminate-bar,
+  .dv-lattice-dot {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+  .dv-indeterminate-bar {
+    width: 100%;
+    opacity: 0.65;
+  }
+  .dv-shiny-text {
+    -webkit-text-fill-color: currentColor;
+  }
+  .dv-grid-scanline {
+    display: none;
+  }
+}
