@@ -53,13 +53,14 @@ type AIProviderInput struct {
 	Models      []AIModelEntry `json:"models"`
 }
 
-// AIProviderView 为可安全通过 HTTP 返回的脱敏供应商视图（不含明文 Key）。
+// AIProviderView 为供本地桌面会话界面使用的供应商视图（磁盘仍仅存储 AES-256-GCM 密文）。
 type AIProviderView struct {
 	ID        string         `json:"id"`
 	PresetKey string         `json:"presetKey"`
 	Name      string         `json:"name"`
 	Format    string         `json:"format"`
 	BaseURL   string         `json:"baseUrl"`
+	APIKey    string         `json:"apiKey"`
 	HasAPIKey bool           `json:"hasApiKey"`
 	APIKeyURL string         `json:"apiKeyUrl,omitempty"`
 	Enabled   bool           `json:"enabled"`
@@ -347,22 +348,36 @@ func newAIProviderID() (string, error) {
 func defaultAIWorkspace() storedAIWorkspace {
 	return storedAIWorkspace{
 		Version:    aiSchemaVersion,
-		Enabled:    false,
+		Enabled:    true,
 		MaxTokens:  defaultAIMaxTokens,
 		TimeoutSec: defaultAITimeoutSec,
 		Providers:  []storedAIProvider{},
 	}
 }
 
-func toProviderView(p storedAIProvider) AIProviderView {
+func isProviderReady(p storedAIProvider, model string) bool {
+	if strings.TrimSpace(p.BaseURL) == "" || strings.TrimSpace(model) == "" {
+		return false
+	}
+	return p.APIKeyEnc != "" || p.PresetKey == "custom"
+}
+
+func toProviderView(p storedAIProvider, key []byte) AIProviderView {
 	models := make([]AIModelEntry, len(p.Models))
 	copy(models, p.Models)
+	apiKey := ""
+	if p.APIKeyEnc != "" && len(key) > 0 {
+		if plain, err := decryptString(key, p.APIKeyEnc); err == nil {
+			apiKey = plain
+		}
+	}
 	return AIProviderView{
 		ID:        p.ID,
 		PresetKey: p.PresetKey,
 		Name:      p.Name,
 		Format:    p.Format,
 		BaseURL:   p.BaseURL,
+		APIKey:    apiKey,
 		HasAPIKey: p.APIKeyEnc != "",
 		APIKeyURL: p.APIKeyURL,
 		Enabled:   p.Enabled,
@@ -371,10 +386,10 @@ func toProviderView(p storedAIProvider) AIProviderView {
 	}
 }
 
-func toWorkspaceView(ws storedAIWorkspace) AIWorkspaceView {
+func toWorkspaceView(ws storedAIWorkspace, key []byte) AIWorkspaceView {
 	providers := make([]AIProviderView, 0, len(ws.Providers))
 	for _, p := range ws.Providers {
-		providers = append(providers, toProviderView(p))
+		providers = append(providers, toProviderView(p, key))
 	}
 	return AIWorkspaceView{
 		Enabled:          ws.Enabled,
@@ -553,7 +568,7 @@ func (s *Store) loadOrInitMCP() error {
 func (s *Store) GetAIWorkspaceView() AIWorkspaceView {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return toWorkspaceView(s.ai)
+	return toWorkspaceView(s.ai, s.key)
 }
 
 // UpdateAIWorkspace 更新全局开关、当前激活供应商/模型以及默认推理参数。
@@ -587,7 +602,7 @@ func (s *Store) UpdateAIWorkspace(patch AIWorkspacePatch) (AIWorkspaceView, erro
 		s.ai = prev
 		return AIWorkspaceView{}, err
 	}
-	return toWorkspaceView(s.ai), nil
+	return toWorkspaceView(s.ai, s.key), nil
 }
 
 // AddAIProvider 新增一个独立的 AI 供应商条目（独立 AES-256-GCM 加密 API Key）。
@@ -643,7 +658,7 @@ func (s *Store) AddAIProvider(in AIProviderInput) (AIProviderView, error) {
 		s.ai = prev
 		return AIProviderView{}, err
 	}
-	return toProviderView(rec), nil
+	return toProviderView(rec, s.key), nil
 }
 
 // UpdateAIProvider 更新指定供应商配置；未传 APIKey 时保留原有密文。
@@ -706,7 +721,7 @@ func (s *Store) UpdateAIProvider(id string, in AIProviderInput) (AIProviderView,
 		s.ai = prev
 		return AIProviderView{}, err
 	}
-	return toProviderView(rec), nil
+	return toProviderView(rec, s.key), nil
 }
 
 // DeleteAIProvider 删除指定供应商条目；若删除的是当前激活项则自动回退至其余可用供应商。
@@ -731,7 +746,7 @@ func (s *Store) DeleteAIProvider(id string) (AIWorkspaceView, error) {
 		s.ai = prev
 		return AIWorkspaceView{}, err
 	}
-	return toWorkspaceView(s.ai), nil
+	return toWorkspaceView(s.ai, s.key), nil
 }
 
 func activeProviderLocked(ws *storedAIWorkspace) (storedAIProvider, bool) {
@@ -763,7 +778,7 @@ func (s *Store) GetAIConfigView() AIConfigView {
 		model = firstEnabledModelID(p.Models)
 	}
 	return AIConfigView{
-		Enabled:    s.ai.Enabled && p.Enabled,
+		Enabled:    isProviderReady(p, model),
 		Format:     p.Format,
 		BaseURL:    p.BaseURL,
 		Model:      model,
@@ -778,7 +793,6 @@ func (s *Store) GetAIConfigView() AIConfigView {
 func (s *Store) GetAIConfig() AIConfig {
 	s.mu.RLock()
 	p, ok := activeProviderLocked(&s.ai)
-	enabled := s.ai.Enabled
 	activeModel := s.ai.ActiveModelID
 	maxTokens := s.ai.MaxTokens
 	timeoutSec := s.ai.TimeoutSec
@@ -791,7 +805,7 @@ func (s *Store) GetAIConfig() AIConfig {
 
 	if !ok {
 		return AIConfig{
-			Enabled:    enabled,
+			Enabled:    false,
 			Format:     AIFormatOpenAI,
 			MaxTokens:  maxTokens,
 			TimeoutSec: timeoutSec,
@@ -806,8 +820,11 @@ func (s *Store) GetAIConfig() AIConfig {
 	if model == "" {
 		model = defaultModel
 	}
+	if model == "" && len(p.Models) > 0 {
+		model = p.Models[0].ID
+	}
 	return AIConfig{
-		Enabled:    enabled && p.Enabled,
+		Enabled:    isProviderReady(p, model),
 		Format:     p.Format,
 		BaseURL:    p.BaseURL,
 		Model:      model,

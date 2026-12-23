@@ -13,11 +13,14 @@ import Select from './Select';
 interface Props {
   serverId: string;
   isLocal: boolean;
+  connecting?: boolean;
+  retrying?: boolean;
   connected: boolean;
   connError: string;
   refreshTick: number;
   onAddServer: () => void;
   onRetry: () => void;
+  onResetHostKey?: () => void;
   onNotify: NotifyFn;
   onConfirm: ConfirmFn;
 }
@@ -27,11 +30,14 @@ const BUILTIN_NETS = new Set(['bridge', 'host', 'none']);
 export default function NetworksView({
   serverId,
   isLocal,
+  connecting = false,
+  retrying = false,
   connected,
   connError,
   refreshTick,
   onAddServer,
   onRetry,
+  onResetHostKey,
   onNotify,
   onConfirm,
 }: Props) {
@@ -169,9 +175,12 @@ export default function NetworksView({
         <div className="min-h-0 flex-1">
           <DisconnectedState
             isLocal={isLocal}
+            connecting={connecting}
+            retrying={retrying}
             connError={connError}
             onAddServer={onAddServer}
             onRetry={onRetry}
+            onResetHostKey={onResetHostKey}
           />
         </div>
       ) : (
@@ -269,6 +278,7 @@ export default function NetworksView({
         icon={<Network className="h-4 w-4" />}
         maxWidthClass="max-w-md"
         closeLabel="关闭新建网络弹窗"
+        closeDisabled={creating}
         onClose={() => {
           if (!creating) setCreateOpen(false);
         }}

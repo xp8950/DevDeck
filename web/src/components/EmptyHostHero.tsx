@@ -22,6 +22,11 @@ interface Props {
     icon?: ReactNode;
     onClick: () => void;
   };
+  dangerAction?: {
+    label: string;
+    icon?: ReactNode;
+    onClick: () => void;
+  };
   badge?: ReactNode;
   subtitle?: ReactNode;
   statusCode?: string;
@@ -36,6 +41,7 @@ export default function EmptyHostHero({
   description,
   actionLabel,
   secondaryAction,
+  dangerAction,
   badge,
   subtitle,
   statusCode,
@@ -90,6 +96,16 @@ export default function EmptyHostHero({
                 >
                   {secondaryAction.icon}
                   <span>{secondaryAction.label}</span>
+                </button>
+              )}
+              {dangerAction && (
+                <button
+                  type="button"
+                  onClick={dangerAction.onClick}
+                  className="dv-btn-danger h-9"
+                >
+                  {dangerAction.icon}
+                  <span>{dangerAction.label}</span>
                 </button>
               )}
             </div>

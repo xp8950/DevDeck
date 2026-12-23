@@ -32,10 +32,19 @@ var (
 	geminiModelSuffixRE = regexp.MustCompile(`(?i):generatecontent$`)
 )
 
-// CompletionRequest 保存发送给已配置模型服务的系统与用户提示词。
+// ChatMessage 表示 AI 诊断会话中的单轮对话消息。
+type ChatMessage struct {
+	Role      string `json:"role"`
+	Content   string `json:"content"`
+	Model     string `json:"model,omitempty"`
+	CreatedAt string `json:"createdAt,omitempty"`
+}
+
+// CompletionRequest 保存发送给已配置模型服务的系统提示词与单轮或多轮消息。
 type CompletionRequest struct {
 	System    string
 	User      string
+	Messages  []ChatMessage
 	MaxTokens int
 }
 
@@ -185,23 +194,41 @@ func sanitizeError(status int, body []byte, apiKey string) error {
 }
 
 func buildPayload(format, model string, maxTokens int, req CompletionRequest) (any, error) {
+	turns := req.Messages
+	if len(turns) == 0 {
+		turns = []ChatMessage{{Role: "user", Content: req.User}}
+	}
 	switch format {
 	case store.AIFormatAnthropic:
+		msgs := make([]map[string]string, 0, len(turns))
+		for _, t := range turns {
+			role := "user"
+			if t.Role == "assistant" {
+				role = "assistant"
+			}
+			msgs = append(msgs, map[string]string{"role": role, "content": t.Content})
+		}
 		body := map[string]any{
 			"model":      model,
 			"max_tokens": maxTokens,
-			"messages":   []map[string]string{{"role": "user", "content": req.User}},
+			"messages":   msgs,
 		}
 		if strings.TrimSpace(req.System) != "" {
 			body["system"] = req.System
 		}
 		return body, nil
 	case store.AIFormatOpenAI:
-		msgs := make([]map[string]string, 0, 2)
+		msgs := make([]map[string]string, 0, len(turns)+1)
 		if strings.TrimSpace(req.System) != "" {
 			msgs = append(msgs, map[string]string{"role": "system", "content": req.System})
 		}
-		msgs = append(msgs, map[string]string{"role": "user", "content": req.User})
+		for _, t := range turns {
+			role := "user"
+			if t.Role == "assistant" {
+				role = "assistant"
+			}
+			msgs = append(msgs, map[string]string{"role": role, "content": t.Content})
+		}
 		body := map[string]any{
 			"model":    model,
 			"messages": msgs,
@@ -214,13 +241,19 @@ func buildPayload(format, model string, maxTokens int, req CompletionRequest) (a
 		}
 		return body, nil
 	case store.AIFormatGemini:
+		contents := make([]map[string]any, 0, len(turns))
+		for _, t := range turns {
+			role := "user"
+			if t.Role == "assistant" {
+				role = "model"
+			}
+			contents = append(contents, map[string]any{
+				"role":  role,
+				"parts": []map[string]string{{"text": t.Content}},
+			})
+		}
 		body := map[string]any{
-			"contents": []map[string]any{
-				{
-					"role":  "user",
-					"parts": []map[string]string{{"text": req.User}},
-				},
-			},
+			"contents": contents,
 			"generationConfig": map[string]any{
 				"maxOutputTokens": maxTokens,
 			},

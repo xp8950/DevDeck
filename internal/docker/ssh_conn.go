@@ -1,7 +1,6 @@
 package docker
 
 import (
-	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -14,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"devdeck/internal/capped"
@@ -84,21 +84,19 @@ func newTOFUHostKeyCallback(filePath string) ssh.HostKeyCallback {
 		fp := "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
 
 		entries := make(map[string]string)
-		if f, err := os.Open(filePath); err == nil {
-			sc := bufio.NewScanner(f)
-			for sc.Scan() {
-				line := strings.TrimSpace(sc.Text())
+		needsLeadingNewline := false
+		if raw, err := os.ReadFile(filePath); err == nil {
+			if len(raw) > 0 && raw[len(raw)-1] != '\n' {
+				needsLeadingNewline = true
+			}
+			for _, rawLine := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+				line := strings.TrimSpace(rawLine)
 				if line == "" || strings.HasPrefix(line, "#") {
 					continue
 				}
 				if fields := strings.Fields(line); len(fields) >= 2 {
-					entries[fields[0]] = fields[1]
+					entries[strings.ToLower(fields[0])] = fields[1]
 				}
-			}
-			scanErr := sc.Err()
-			_ = f.Close()
-			if scanErr != nil {
-				return fmt.Errorf("read known_hosts: %w", scanErr)
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("open known_hosts: %w", err)
@@ -106,7 +104,7 @@ func newTOFUHostKeyCallback(filePath string) ssh.HostKeyCallback {
 
 		if saved, ok := entries[host]; ok {
 			if saved != fp {
-				return fmt.Errorf("SSH 主机指纹发生变化 (%s)：本地记录=%s，远端=%s；如确认服务器重装请删除 known_hosts 后重试", host, saved, fp)
+				return fmt.Errorf("SSH 主机指纹发生变化 (%s)：本地记录=%s，远端=%s；如确认服务器重装或更换密钥，请点击页面上的「重置主机指纹」后重试", host, saved, fp)
 			}
 			return nil
 		}
@@ -118,12 +116,96 @@ func newTOFUHostKeyCallback(filePath string) ssh.HostKeyCallback {
 		if err != nil {
 			return err
 		}
-		if _, err := fmt.Fprintf(f, "%s %s\n", host, fp); err != nil {
+		prefix := ""
+		if needsLeadingNewline {
+			prefix = "\n"
+		}
+		if _, err := fmt.Fprintf(f, "%s%s %s\n", prefix, host, fp); err != nil {
 			_ = f.Close()
 			return err
 		}
 		return f.Close()
 	}
+}
+
+// RemoveKnownHost 从本地 TOFU known_hosts 文件中安全移除指定 host:port 的指纹记录。
+// 保留其他主机记录与注释行，并通过同目录临时文件原子替换（0600 权限）。
+func RemoveKnownHost(filePath, host string, port int) (bool, error) {
+	trimmedHost := strings.TrimSpace(host)
+	if trimmedHost == "" || strings.ContainsAny(trimmedHost, " \t\r\n\x00") {
+		return false, &BadInputError{Message: "主机地址无效"}
+	}
+	if port < 1 || port > 65535 {
+		return false, &BadInputError{Message: "SSH 端口须在 1–65535 之间"}
+	}
+	target := strings.ToLower(net.JoinHostPort(trimmedHost, strconv.Itoa(port)))
+
+	knownHostsMu.Lock()
+	defer knownHostsMu.Unlock()
+
+	raw, err := os.ReadFile(filePath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read known_hosts: %w", err)
+	}
+
+	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
+	kept := make([]string, 0, len(lines))
+	removed := false
+	for i, line := range lines {
+		// 跳过末尾换行拆分出的空尾项，后面统一补换行。
+		if i == len(lines)-1 && line == "" {
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		if trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+			if fields := strings.Fields(trimmed); len(fields) >= 2 && strings.ToLower(fields[0]) == target {
+				removed = true
+				continue
+			}
+		}
+		kept = append(kept, line)
+	}
+	if !removed {
+		return false, nil
+	}
+
+	dir := filepath.Dir(filePath)
+	tmp, err := os.CreateTemp(dir, "known_hosts.tmp.*")
+	if err != nil {
+		return false, err
+	}
+	tmpPath := tmp.Name()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return false, err
+	}
+	var out string
+	if len(kept) > 0 {
+		out = strings.Join(kept, "\n") + "\n"
+	}
+	if _, err := io.WriteString(tmp, out); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return false, err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return false, err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return false, err
+	}
+	if err := os.Rename(tmpPath, filePath); err != nil {
+		_ = os.Remove(tmpPath)
+		return false, err
+	}
+	return true, nil
 }
 
 func buildSSHConfig(cfg store.ServerConfig, knownHostsPath string) (*ssh.ClientConfig, error) {
@@ -348,10 +430,14 @@ func ConnectSSH(ctx context.Context, cfg store.ServerConfig, knownHostsPath stri
 
 	done := make(chan struct{})
 	var closeOnce sync.Once
+	var clientRef atomic.Pointer[Client]
 	closeFn := func() error {
 		var closeErr error
 		closeOnce.Do(func() {
 			close(done)
+			if c := clientRef.Load(); c != nil {
+				c.MarkClosed()
+			}
 			closeErr = sshClient.Close()
 		})
 		return closeErr
@@ -411,6 +497,14 @@ func ConnectSSH(ctx context.Context, cfg store.ServerConfig, knownHostsPath stri
 		return dialStreamLocal(sshClient, socketPath)
 	}
 	client := NewClient(dialFn, transportName, closeFn)
+	clientRef.Store(client)
+	select {
+	case <-done:
+		client.MarkClosed()
+		_ = client.Close()
+		return nil, fmt.Errorf("SSH 连接在初始化期间已断开 (%s)", addr)
+	default:
+	}
 	client.execShell = sshComposeDeployer(sshClient)
 	client.runCmd = sshCommandRunner(sshClient)
 	client.SetSFTPOpener(func() (*sftp.Client, error) {

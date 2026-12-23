@@ -312,7 +312,7 @@ export default function OverviewPanel({ serverId, isLocal, detail, error, onRetr
                               type="button"
                               onClick={() => onOpenPath(m.source)}
                               title={`在文件管理中打开 ${m.source}`}
-                              className="inline-flex h-5 shrink-0 items-center gap-1 rounded-[4px] border border-blue-200 bg-blue-50 px-1.5 font-sans text-[11px] font-medium text-[#2563EB] transition hover:bg-blue-100"
+                              className="inline-flex h-5 shrink-0 items-center gap-1 rounded-[4px] border border-blue-200 bg-blue-50 px-1.5 font-ui-sans text-[11px] font-medium text-[#2563EB] transition hover:bg-blue-100"
                             >
                               <FolderSearch className="h-3 w-3" />
                               浏览

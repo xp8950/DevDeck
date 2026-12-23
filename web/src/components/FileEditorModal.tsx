@@ -171,6 +171,7 @@ export default function FileEditorModal({
       icon={<FileCode2 className="h-4 w-4" />}
       maxWidthClass="max-w-5xl"
       closeLabel="关闭文件编辑器"
+      closeDisabled={saving}
       onClose={() => void handleRequestClose()}
     >
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white">
@@ -186,16 +187,16 @@ export default function FileEditorModal({
             </div>
           </div>
         ) : meta?.isBinary ? (
-          <div className="dv-grid-bg flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-            <div className="dv-card max-w-md px-7 py-7">
-              <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-[10px] bg-amber-50 text-amber-600 ring-1 ring-inset ring-amber-200">
+          <div className="dv-grid-bg font-ui-sans flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+            <div className="dv-card w-full max-w-md px-7 py-7">
+              <div className="mx-auto mb-3.5 flex h-11 w-11 items-center justify-center rounded-[10px] border border-amber-200 bg-amber-50 text-amber-600">
                 <FileWarning className="h-5 w-5" />
               </div>
-              <p className="text-[13px] font-bold text-slate-900">检测到二进制文件</p>
-              <p className="mt-1.5 text-xs leading-5 text-slate-500">
+              <p className="text-[15px] font-bold tracking-tight text-slate-900">检测到二进制文件</p>
+              <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
                 文件大小 {formatBytes(meta.size)}，包含非文本字节，暂不支持在线编辑。请直接下载到本地查看。
               </p>
-              <a href={downloadHref} download={fileName} className="dv-btn-primary mt-4">
+              <a href={downloadHref} download={fileName} className="dv-btn-primary mt-5">
                 <Download className="h-3.5 w-3.5" />
                 下载完整文件
               </a>
@@ -268,7 +269,7 @@ export default function FileEditorModal({
         </div>
 
         <div className="flex items-center gap-2">
-          <button type="button" onClick={() => void handleRequestClose()} className="dv-btn-secondary">
+          <button type="button" disabled={saving} onClick={() => void handleRequestClose()} className="dv-btn-secondary">
             关闭
           </button>
           {meta?.writable && (

@@ -11,6 +11,7 @@ import (
 	"devdeck/internal/db"
 	"devdeck/internal/docker"
 	"devdeck/internal/store"
+	"devdeck/internal/terminal"
 )
 
 func (s *Server) registerTerminalRoutes(mux *http.ServeMux) {
@@ -18,6 +19,10 @@ func (s *Server) registerTerminalRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/servers/{id}/terminal/history", s.handleListTerminalHistory)
 	mux.HandleFunc("POST /api/servers/{id}/terminal/history", s.handleRecordTerminalHistory)
 	mux.HandleFunc("DELETE /api/servers/{id}/terminal/history", s.handleDeleteTerminalHistory)
+	mux.HandleFunc("GET /api/terminal/snippets", s.handleListTerminalSnippets)
+	mux.HandleFunc("POST /api/terminal/snippets", s.handleCreateTerminalSnippet)
+	mux.HandleFunc("PUT /api/terminal/snippets/{sid}", s.handleUpdateTerminalSnippet)
+	mux.HandleFunc("DELETE /api/terminal/snippets/{sid}", s.handleDeleteTerminalSnippet)
 }
 
 func (s *Server) handleHostTerminalWS(w http.ResponseWriter, r *http.Request) {
@@ -68,7 +73,7 @@ func (s *Server) handleHostTerminalWS(w http.ResponseWriter, r *http.Request) {
 	openCancel()
 	if err != nil {
 		if !docker.IsBadInput(err) {
-			s.maybeInvalidate(id, err)
+			s.maybeInvalidateClient(id, c, err)
 		}
 		sendErr(err.Error())
 		return
@@ -152,6 +157,95 @@ func (s *Server) handleDeleteTerminalHistory(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleListTerminalSnippets(w http.ResponseWriter, r *http.Request) {
+	if s.termSnippets == nil {
+		writeJSON(w, http.StatusOK, []terminal.Snippet{})
+		return
+	}
+	scope := r.URL.Query().Get("scope")
+	items, err := s.termSnippets.List(r.Context(), scope)
+	if err != nil {
+		if errors.Is(err, terminal.ErrSnippetInvalid) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (s *Server) handleCreateTerminalSnippet(w http.ResponseWriter, r *http.Request) {
+	var in terminal.SnippetInput
+	if !decodeJSON(w, r, 32<<10, &in) {
+		return
+	}
+	if s.termSnippets == nil {
+		writeError(w, http.StatusServiceUnavailable, "数据库尚未就绪")
+		return
+	}
+	created, err := s.termSnippets.Create(r.Context(), in)
+	if err != nil {
+		switch {
+		case errors.Is(err, terminal.ErrSnippetInvalid):
+			writeError(w, http.StatusBadRequest, err.Error())
+		case errors.Is(err, db.ErrReadOnly):
+			writeError(w, http.StatusForbidden, "当前数据库处于只读模式")
+		default:
+			writeError(w, http.StatusInternalServerError, err.Error())
+		}
+		return
+	}
+	writeJSON(w, http.StatusCreated, created)
+}
+
+func (s *Server) handleUpdateTerminalSnippet(w http.ResponseWriter, r *http.Request) {
+	sid := r.PathValue("sid")
+	var in terminal.SnippetInput
+	if !decodeJSON(w, r, 32<<10, &in) {
+		return
+	}
+	if s.termSnippets == nil {
+		writeError(w, http.StatusServiceUnavailable, "数据库尚未就绪")
+		return
+	}
+	updated, err := s.termSnippets.Update(r.Context(), sid, in)
+	if err != nil {
+		switch {
+		case errors.Is(err, terminal.ErrSnippetNotFound):
+			writeError(w, http.StatusNotFound, err.Error())
+		case errors.Is(err, terminal.ErrSnippetInvalid):
+			writeError(w, http.StatusBadRequest, err.Error())
+		case errors.Is(err, db.ErrReadOnly):
+			writeError(w, http.StatusForbidden, "当前数据库处于只读模式")
+		default:
+			writeError(w, http.StatusInternalServerError, err.Error())
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleDeleteTerminalSnippet(w http.ResponseWriter, r *http.Request) {
+	sid := r.PathValue("sid")
+	if s.termSnippets == nil {
+		writeError(w, http.StatusServiceUnavailable, "数据库尚未就绪")
+		return
+	}
+	if err := s.termSnippets.Delete(r.Context(), sid); err != nil {
+		switch {
+		case errors.Is(err, terminal.ErrSnippetNotFound):
+			writeError(w, http.StatusNotFound, err.Error())
+		case errors.Is(err, db.ErrReadOnly):
+			writeError(w, http.StatusForbidden, "当前数据库处于只读模式")
+		default:
+			writeError(w, http.StatusInternalServerError, err.Error())
+		}
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

@@ -12,12 +12,14 @@ import type {
   ContainerDetail,
   ContainerStats,
   ContainerSummary,
+  FileBookmark,
   FileDeleteBatchResult,
   FileEntry,
   FileListResult,
   FileReadResult,
   FileWriteResult,
   HealthInfo,
+  HostMetrics,
   ImageSummary,
   MCPInfo,
   NetworkSummary,
@@ -27,6 +29,9 @@ import type {
   ServerView,
   StackSummary,
   TerminalHistoryEntry,
+  TerminalSnippet,
+  TerminalSnippetInput,
+  TerminalSnippetScope,
   VolumeSummary,
   ErrorCluster,
   GitWorktree,
@@ -123,8 +128,17 @@ export const api = {
     request<void>(`/api/servers/${enc(id)}`, { method: 'DELETE' }),
   testServer: (input: ServerInput) =>
     request<ServerInfo>('/api/servers/test', { method: 'POST', body: JSON.stringify(input) }),
+  resetServerHostKey: (id: string) =>
+    request<{ removed: boolean }>(`/api/servers/${enc(id)}/host-key`, { method: 'DELETE' }),
+  resetHostKeyByAddr: (host: string, port: number) =>
+    request<{ removed: boolean }>('/api/servers/host-key/reset', {
+      method: 'POST',
+      body: JSON.stringify({ host, port }),
+    }),
 
   getInfo: (serverId: string) => request<ServerInfo>(`/api/servers/${enc(serverId)}/info`),
+  getHostMetrics: (serverId: string) =>
+    request<HostMetrics>(`/api/servers/${enc(serverId)}/host-metrics`),
 
   // 容器管理
   listContainers: (serverId: string, all = true) =>
@@ -181,6 +195,20 @@ export const api = {
       `/api/servers/${enc(serverId)}/terminal/history${command ? `?command=${enc(command)}` : ''}`,
       { method: 'DELETE' },
     ),
+  listTerminalSnippets: (scope?: TerminalSnippetScope) =>
+    requestList<TerminalSnippet>(`/api/terminal/snippets${scope ? `?scope=${enc(scope)}` : ''}`),
+  createTerminalSnippet: (input: TerminalSnippetInput) =>
+    request<TerminalSnippet>('/api/terminal/snippets', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  updateTerminalSnippet: (id: string, input: TerminalSnippetInput) =>
+    request<TerminalSnippet>(`/api/terminal/snippets/${enc(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+  deleteTerminalSnippet: (id: string) =>
+    request<void>(`/api/terminal/snippets/${enc(id)}`, { method: 'DELETE' }),
 
   // 镜像管理
   listImages: (serverId: string) =>
@@ -261,6 +289,8 @@ export const api = {
     request<WorkflowRunDetail>(`/api/workbench/runs/${enc(runId)}`),
   cancelWorkflowRun: (runId: string) =>
     request<{ status: string }>(`/api/workbench/runs/${enc(runId)}/cancel`, { method: 'POST' }),
+  deleteWorkflowRun: (runId: string) =>
+    request<void>(`/api/workbench/runs/${enc(runId)}`, { method: 'DELETE' }),
   searchClusters: (params: { q?: string; severity?: string; workflowId?: string; runId?: string }) => {
     const qs = new URLSearchParams();
     if (params.q) qs.set('q', params.q);
@@ -300,13 +330,29 @@ export const api = {
     request<AIWorkspaceView>(`/api/ai/providers/${enc(id)}`, { method: 'DELETE' }),
   testAIConfig: (input: AIConfigInput) =>
     request<AITestResult>('/api/ai/test', { method: 'POST', body: JSON.stringify(input) }),
-  analyzeRun: (runId: string, clusterId?: string) =>
+  analyzeRun: (runId: string, opts?: { clusterId?: string; question?: string }) =>
     request<AIAnalysis>(`/api/workbench/runs/${enc(runId)}/analyze`, {
       method: 'POST',
-      body: JSON.stringify(clusterId ? { clusterId } : {}),
+      body: JSON.stringify({
+        ...(opts?.clusterId ? { clusterId: opts.clusterId } : {}),
+        ...(opts?.question ? { question: opts.question } : {}),
+      }),
+    }),
+  replyRunAnalysis: (runId: string, analysisId: string, message: string) =>
+    request<AIAnalysis>(`/api/workbench/runs/${enc(runId)}/analyses/${enc(analysisId)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ message }),
     }),
   listRunAnalyses: (runId: string) =>
     requestList<AIAnalysis>(`/api/workbench/runs/${enc(runId)}/analyses`),
+  deleteRunAnalysis: (runId: string, analysisId: string) =>
+    request<void>(`/api/workbench/runs/${enc(runId)}/analyses/${enc(analysisId)}`, {
+      method: 'DELETE',
+    }),
+  clearRunAnalyses: (runId: string) =>
+    request<{ deleted: number }>(`/api/workbench/runs/${enc(runId)}/analyses`, {
+      method: 'DELETE',
+    }),
 
   // 本地只读 MCP 服务设置
   getMCPInfo: () => request<MCPInfo>('/api/mcp/info'),
@@ -332,6 +378,7 @@ export const api = {
     overwrite: boolean,
     onProgress?: (percent: number, loaded: number, total: number) => void,
     signal?: AbortSignal,
+    relPath?: string,
   ): Promise<FileEntry[]> =>
     new Promise((resolve, reject) => {
       if (signal?.aborted) {
@@ -341,6 +388,7 @@ export const api = {
       const xhr = new XMLHttpRequest();
       const qs = new URLSearchParams({ dir });
       if (overwrite) qs.set('overwrite', 'true');
+      if (relPath) qs.set('relPath', relPath);
       const cleanup = () => {
         if (signal) signal.removeEventListener('abort', onAbort);
       };
@@ -383,10 +431,35 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ path }),
     }),
+  makeUploadDir: (serverId: string, dir: string, relPath: string, signal?: AbortSignal) =>
+    request<{ status: string; path: string; relPath: string }>(
+      `/api/servers/${enc(serverId)}/files/mkdir`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ dir, relPath }),
+        signal,
+      },
+    ),
   renameFile: (serverId: string, from: string, to: string) =>
     request<{ status: string; from: string; to: string }>(`/api/servers/${enc(serverId)}/files/rename`, {
       method: 'POST',
       body: JSON.stringify({ from, to }),
+    }),
+  chmodFile: (serverId: string, path: string, mode: string) =>
+    request<FileEntry>(`/api/servers/${enc(serverId)}/files/chmod`, {
+      method: 'POST',
+      body: JSON.stringify({ path, mode }),
+    }),
+  listFileBookmarks: (serverId: string) =>
+    requestList<FileBookmark>(`/api/servers/${enc(serverId)}/files/bookmarks`),
+  addFileBookmark: (serverId: string, path: string, label?: string) =>
+    request<FileBookmark>(`/api/servers/${enc(serverId)}/files/bookmarks`, {
+      method: 'POST',
+      body: JSON.stringify({ path, label: label ?? '' }),
+    }),
+  deleteFileBookmark: (serverId: string, bookmarkId: string) =>
+    request<void>(`/api/servers/${enc(serverId)}/files/bookmarks/${enc(bookmarkId)}`, {
+      method: 'DELETE',
     }),
   deleteFile: (serverId: string, path: string, recursive = false) =>
     request<void>(

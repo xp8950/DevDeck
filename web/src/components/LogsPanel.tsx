@@ -315,6 +315,7 @@ export default function LogsPanel({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || hotkeysDisabled || e.ctrlKey || e.metaKey || e.altKey || isEditableTarget(e.target)) return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"], [role="alertdialog"]')) return;
       if (e.key.toLowerCase() === 'p') togglePause();
     };
     window.addEventListener('keydown', onKey);
@@ -636,7 +637,7 @@ export default function LogsPanel({
         className="font-mono-code min-h-0 flex-1 overflow-auto bg-white leading-[1.5]"
       >
         {filtered.length === 0 ? (
-          <div className="dv-grid-bg flex h-full items-center justify-center px-6 text-center text-xs text-slate-400">
+          <div className="dv-grid-bg font-ui-sans flex h-full items-center justify-center px-6 text-center text-xs text-slate-400">
             {status === 'connecting' ? (
               '正在建立实时日志通道…'
             ) : status === 'error' ? (
@@ -661,7 +662,7 @@ export default function LogsPanel({
         )}
       </div>
 
-      <footer className="flex h-7 shrink-0 items-center justify-between gap-3 border-t border-[#DCE5F2] bg-[#EFF5FC] px-4 text-[11px] text-slate-600">
+      <footer className="flex h-[var(--dv-footer-h)] shrink-0 items-center justify-between gap-3 border-t border-[#D4E2F4] bg-[#F7FAFE] px-4 text-xs text-slate-600">
         <span
           title={status === 'error' ? errorMsg || undefined : undefined}
           className="inline-flex min-w-0 items-center gap-1.5 truncate font-medium"

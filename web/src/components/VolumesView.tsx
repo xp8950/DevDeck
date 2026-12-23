@@ -12,6 +12,8 @@ import SegmentedControl from './SegmentedControl';
 interface Props {
   serverId: string;
   isLocal: boolean;
+  connecting?: boolean;
+  retrying?: boolean;
   connected: boolean;
   connError: string;
   refreshTick: number;
@@ -19,6 +21,7 @@ interface Props {
   intentTick?: number;
   onAddServer: () => void;
   onRetry: () => void;
+  onResetHostKey?: () => void;
   onNotify: NotifyFn;
   onConfirm: ConfirmFn;
 }
@@ -26,6 +29,8 @@ interface Props {
 export default function VolumesView({
   serverId,
   isLocal,
+  connecting = false,
+  retrying = false,
   connected,
   connError,
   refreshTick,
@@ -33,6 +38,7 @@ export default function VolumesView({
   intentTick,
   onAddServer,
   onRetry,
+  onResetHostKey,
   onNotify,
   onConfirm,
 }: Props) {
@@ -178,9 +184,12 @@ export default function VolumesView({
         <div className="min-h-0 flex-1">
           <DisconnectedState
             isLocal={isLocal}
+            connecting={connecting}
+            retrying={retrying}
             connError={connError}
             onAddServer={onAddServer}
             onRetry={onRetry}
+            onResetHostKey={onResetHostKey}
           />
         </div>
       ) : (
@@ -238,7 +247,13 @@ export default function VolumesView({
               {filtered.length === 0 && (
                 <tr>
                   <td colSpan={6} className="py-10 text-center text-slate-400">
-                    {loading ? '加载中…' : '暂无数据卷'}
+                    {loading
+                      ? '加载中…'
+                      : volumes.length === 0
+                        ? '暂无数据卷'
+                        : usageFilter === 'unused' && !query.trim()
+                          ? '暂无未使用的数据卷'
+                          : '无匹配数据卷'}
                   </td>
                 </tr>
               )}

@@ -7,6 +7,7 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import {
+  BookmarkPlus,
   FolderSearch,
   History,
   ListX,
@@ -15,12 +16,19 @@ import {
   Minus,
   PlugZap,
   Plus,
+  Search,
   Terminal,
   Wand2,
   X,
 } from 'lucide-react';
 import { api } from '../api';
-import type { ConfirmFn, NotifyFn, ServerView, TerminalHistoryEntry } from '../types';
+import type {
+  ConfirmFn,
+  NotifyFn,
+  ServerView,
+  TerminalHistoryEntry,
+  TerminalSnippet,
+} from '../types';
 import { errorMessage } from '../utils';
 import {
   LineTracker,
@@ -33,6 +41,7 @@ import {
   type DirSuggestionEntry,
 } from '../terminal/completion';
 import Select from './Select';
+import SnippetManagerModal, { SNIPPETS_CHANGED_EVENT } from './SnippetManagerModal';
 import XTermSession, { type TermConnState, type XTermSessionHandle } from './XTermSession';
 
 export interface HostTermOpenRequest {
@@ -152,23 +161,34 @@ function TabTerminalPane({
   visible,
   autocompleteEnabled,
   history,
+  snippets,
   dirCacheRef,
   inFlightDirsRef,
   onStateChange,
   onCwdChange,
   onRecordCommand,
+  onManageSnippets,
+  onRegisterSearch,
 }: {
   tab: HostTermTab;
   visible: boolean;
   autocompleteEnabled: boolean;
   history: TerminalHistoryEntry[];
+  snippets: TerminalSnippet[];
   dirCacheRef: React.MutableRefObject<Map<string, CachedDir>>;
   inFlightDirsRef: React.MutableRefObject<Set<string>>;
   onStateChange: (tabId: string, state: TermConnState) => void;
   onCwdChange: (tabId: string, cwd: string, homeDir?: string) => void;
   onRecordCommand: (serverId: string, command: string) => void;
+  onManageSnippets: () => void;
+  onRegisterSearch: (tabId: string, openFn: (() => void) | null) => void;
 }) {
   const termRef = useRef<XTermSessionHandle>(null);
+
+  useEffect(() => {
+    onRegisterSearch(tab.id, () => termRef.current?.openSearch());
+    return () => onRegisterSearch(tab.id, null);
+  }, [tab.id, onRegisterSearch]);
   const trackerRef = useRef(new LineTracker());
   const recentOutputRef = useRef('');
   const suppressedRef = useRef(false);
@@ -423,14 +443,26 @@ function TabTerminalPane({
     return true;
   }, []);
 
-  const sendSnippet = (cmd: string) => {
+  const sendSnippet = (cmd: string, autoRun = true) => {
     if (tab.connState !== 'connected') return;
-    trackerRef.current.reset();
-    setDraftLine('');
-    setLineUncertain(false);
-    setDismissed(false);
-    termRef.current?.send(cmd + '\r');
-    onRecordCommand(tab.serverId, cmd);
+    if (autoRun) {
+      trackerRef.current.reset();
+      setDraftLine('');
+      setLineUncertain(false);
+      setDismissed(false);
+      termRef.current?.send(cmd + '\r');
+      onRecordCommand(tab.serverId, cmd);
+    } else {
+      termRef.current?.send(cmd);
+      const inSecretOrTui = suppressedRef.current || (termRef.current?.isAlternateBuffer() ?? false);
+      if (inSecretOrTui) {
+        trackerRef.current.reset();
+        syncLineState('', false);
+      } else {
+        const next = trackerRef.current.feedInput(cmd);
+        syncLineState(next.line, next.uncertain);
+      }
+    }
     termRef.current?.focus();
   };
 
@@ -510,15 +542,37 @@ function TabTerminalPane({
         </div>
       ) : (
         <div className="flex h-8 shrink-0 items-center gap-2 border-t border-[#262C38] bg-[#13171F] px-3">
-          <span className="shrink-0 text-[11px] font-medium text-slate-500">快捷</span>
+          <button
+            type="button"
+            onClick={onManageSnippets}
+            title="管理自定义快捷命令片段"
+            aria-label="管理自定义快捷命令"
+            className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[4px] border border-[#2E374A] bg-[#1C222E] px-1.5 text-[11px] font-medium text-slate-300 transition hover:border-[#60A5FA]/60 hover:text-white"
+          >
+            <BookmarkPlus className="h-3 w-3 text-[#60A5FA]" />
+            <span>快捷</span>
+          </button>
           <span className="h-3 w-px shrink-0 bg-[#2A3140]" aria-hidden="true" />
-          <div className="dv-no-scrollbar flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
+          <div className="dv-no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+            {snippets.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                disabled={tab.connState !== 'connected'}
+                onClick={() => sendSnippet(s.command, s.autoRun)}
+                title={`${s.autoRun ? '点击立即执行' : '点击填充命令（不自动回车）'}：${s.command}`}
+                className="font-mono-code inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[4px] border border-[#3B82F6]/35 bg-[#1D2A40] px-2 text-[11px] text-[#93C5FD] transition-colors hover:border-[#60A5FA] hover:bg-[#2563EB]/30 hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
+              >
+                <span>{s.name}</span>
+                {!s.autoRun && <span className="text-[9px] text-amber-300">✎</span>}
+              </button>
+            ))}
             {HOST_QUICK_COMMANDS.map((q) => (
               <button
                 key={q.label}
                 type="button"
                 disabled={tab.connState !== 'connected'}
-                onClick={() => sendSnippet(q.cmd)}
+                onClick={() => sendSnippet(q.cmd, true)}
                 title={`${q.hint}：${q.cmd}`}
                 className="font-mono-code inline-flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[4px] px-2 text-[11px] text-slate-400 transition-colors hover:bg-[#222836] hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-35"
               >
@@ -528,7 +582,7 @@ function TabTerminalPane({
           </div>
           {autocompleteEnabled && (
             <span className="hidden shrink-0 text-[10px] text-slate-600 xl:inline">
-              输入 2+ 字符或 / 触发补全
+              输入 2+ 字符或 / 触发补全 · Ctrl+F 搜索
             </span>
           )}
         </div>
@@ -555,13 +609,40 @@ export default function HostTerminalDrawer({
   const [height, setHeight] = useState<number>(readInitialHeight);
   const [autocompleteEnabled, setAutocompleteEnabled] = useState<boolean>(readInitialAC);
   const [historyMap, setHistoryMap] = useState<Record<string, TerminalHistoryEntry[]>>({});
+  const [snippets, setSnippets] = useState<TerminalSnippet[]>([]);
+  const [snippetModalOpen, setSnippetModalOpen] = useState(false);
 
   const seqRef = useRef(0);
   const consumedReqRef = useRef(0);
   const dirCacheRef = useRef<Map<string, CachedDir>>(new Map());
   const inFlightDirsRef = useRef<Set<string>>(new Set());
+  const searchHandlersRef = useRef<Map<string, () => void>>(new Map());
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const latestHeightRef = useRef<number>(height);
+
+  const loadSnippets = useCallback(async () => {
+    try {
+      const list = await api.listTerminalSnippets('host');
+      setSnippets(list);
+    } catch {
+      // 片段拉取失败不阻塞终端使用
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadSnippets();
+    const onChanged = () => void loadSnippets();
+    window.addEventListener(SNIPPETS_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(SNIPPETS_CHANGED_EVENT, onChanged);
+  }, [loadSnippets]);
+
+  const registerSearchHandler = useCallback((tabId: string, openFn: (() => void) | null) => {
+    if (openFn) {
+      searchHandlersRef.current.set(tabId, openFn);
+    } else {
+      searchHandlersRef.current.delete(tabId);
+    }
+  }, []);
 
   useEffect(() => {
     latestHeightRef.current = height;
@@ -578,6 +659,10 @@ export default function HostTerminalDrawer({
       // 忽略本地存储异常
     }
   }, [autocompleteEnabled]);
+
+  useEffect(() => {
+    if (!open) setSnippetModalOpen(false);
+  }, [open]);
 
   useEffect(() => {
     return () => {
@@ -761,6 +846,7 @@ export default function HostTerminalDrawer({
             <span className="hidden sm:inline">SSH 终端</span>
           </div>
 
+          <div role="tablist" aria-label="SSH 终端会话标签" className="flex items-center gap-1">
           {tabs.map((t) => {
             const active = t.id === activeTab?.id;
             const dotClass =
@@ -803,6 +889,7 @@ export default function HostTerminalDrawer({
               </div>
             );
           })}
+          </div>
 
           {canCreateOnCurrent && (
             <button
@@ -856,6 +943,16 @@ export default function HostTerminalDrawer({
                   { value: '/bin/sh', label: 'sh' },
                 ]}
               />
+
+              <button
+                type="button"
+                onClick={() => searchHandlersRef.current.get(activeTab.id)?.()}
+                title="搜索终端输出 (Ctrl+F)"
+                aria-label="搜索终端输出"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-[5px] text-slate-400 transition hover:bg-white/10 hover:text-slate-100"
+              >
+                <Search className="h-3.5 w-3.5" />
+              </button>
 
               {onOpenFilePath && (
                 <button
@@ -985,14 +1082,25 @@ export default function HostTerminalDrawer({
             visible={open && tab.id === activeTab?.id}
             autocompleteEnabled={autocompleteEnabled}
             history={historyMap[tab.serverId] ?? []}
+            snippets={snippets}
             dirCacheRef={dirCacheRef}
             inFlightDirsRef={inFlightDirsRef}
             onStateChange={handleStateChange}
             onCwdChange={handleCwdChange}
             onRecordCommand={handleRecordCommand}
+            onManageSnippets={() => setSnippetModalOpen(true)}
+            onRegisterSearch={registerSearchHandler}
           />
         ))
       )}
+
+      <SnippetManagerModal
+        open={snippetModalOpen}
+        defaultScope="host"
+        onClose={() => setSnippetModalOpen(false)}
+        onNotify={onNotify}
+        onConfirm={onConfirm}
+      />
     </section>
   );
 }

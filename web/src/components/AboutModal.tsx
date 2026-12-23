@@ -36,12 +36,14 @@ export default function AboutModal({
   const [loading, setLoading] = useState(false);
   const [exiting, setExiting] = useState(false);
   const [exited, setExited] = useState(false);
+  const [panelBusy, setPanelBusy] = useState(false);
 
   useEffect(() => {
     if (open) {
       setTab(initialTab);
     } else {
       setExited(false);
+      setPanelBusy(false);
     }
   }, [open, initialTab]);
 
@@ -90,6 +92,8 @@ export default function AboutModal({
     }
   };
 
+  const modalBusy = exiting || panelBusy;
+
   return (
     <Modal
       open={open}
@@ -98,7 +102,10 @@ export default function AboutModal({
       icon={tab === 'about' ? <Info className="h-4 w-4" /> : <Settings className="h-4 w-4" />}
       maxWidthClass={tab === 'ai' ? 'max-w-4xl' : 'max-w-xl'}
       closeLabel="关闭设置弹窗"
-      onClose={onClose}
+      closeDisabled={modalBusy}
+      onClose={() => {
+        if (!modalBusy) onClose();
+      }}
     >
       <div role="tablist" aria-label="设置分页" className="dv-no-scrollbar flex shrink-0 items-center gap-6 overflow-x-auto border-b border-[#DCE5F2] bg-[#F7FAFE] px-5 pt-2">
         {([
@@ -112,9 +119,12 @@ export default function AboutModal({
               key={key}
               type="button"
               role="tab"
+              disabled={modalBusy}
               aria-selected={active}
-              onClick={() => setTab(key)}
-              className={`relative shrink-0 whitespace-nowrap pb-2 text-xs font-semibold transition ${
+              onClick={() => {
+                if (!modalBusy) setTab(key);
+              }}
+              className={`relative shrink-0 whitespace-nowrap pb-2 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${
                 active ? 'text-[#2563EB]' : 'text-slate-500 hover:text-slate-800'
               }`}
             >
@@ -221,7 +231,7 @@ export default function AboutModal({
               {exiting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Power className="h-3.5 w-3.5" />}
               {exited ? '正在退出…' : '退出 DevDeck'}
             </button>
-            <button type="button" onClick={onClose} className="dv-btn-secondary">
+            <button type="button" disabled={modalBusy} onClick={onClose} className="dv-btn-secondary">
               关闭
             </button>
           </div>
@@ -234,10 +244,18 @@ export default function AboutModal({
             onConfirm={onConfirm}
             onClose={onClose}
             onChanged={onAIChanged}
+            onBusyChange={setPanelBusy}
           />
         )}
 
-        {tab === 'mcp' && <MCPSettingsPanel onNotify={onNotify} onConfirm={onConfirm} onClose={onClose} />}
+        {tab === 'mcp' && (
+          <MCPSettingsPanel
+            onNotify={onNotify}
+            onConfirm={onConfirm}
+            onClose={onClose}
+            onBusyChange={setPanelBusy}
+          />
+        )}
       </div>
     </Modal>
   );

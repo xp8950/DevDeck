@@ -1,3 +1,5 @@
+export const LOCAL_SERVER_ID = 'local';
+
 type AuthType = 'password' | 'key';
 export type Module =
   | 'dashboard'
@@ -15,7 +17,7 @@ export type ContainerAction = 'start' | 'stop' | 'restart';
 export type LogLevel = 'ERR' | 'WARN' | 'INFO' | 'DEBUG';
 export type LogFontSize = 12 | 13 | 14;
 
-/** 结构化的跨视图导航参数（后续工作台模块可复用）。 */
+/** 结构化的跨视图导航跳转参数。 */
 export interface NavIntent {
   focusStack?: string;
   containerFilter?: 'all' | 'running' | 'abnormal';
@@ -240,6 +242,7 @@ interface WorkflowEdgeDef {
 }
 
 export interface WorkflowDefinition {
+  autoIntervalMin?: number;
   steps: WorkflowStepDef[];
   edges: WorkflowEdgeDef[];
 }
@@ -251,6 +254,7 @@ export interface WorkflowItem {
   repoPath: string;
   serverId: string;
   containerName: string;
+  autoIntervalMin?: number;
   definition: WorkflowDefinition;
   createdAt: string;
   updatedAt: string;
@@ -268,6 +272,7 @@ export interface WorkflowInput {
   repoPath: string;
   serverId: string;
   containerName: string;
+  autoIntervalMin?: number;
   definition: WorkflowDefinition;
 }
 
@@ -401,6 +406,7 @@ export interface AIProviderView {
   name: string;
   format: AIFormat;
   baseUrl: string;
+  apiKey?: string;
   hasApiKey: boolean;
   apiKeyUrl?: string;
   enabled: boolean;
@@ -446,6 +452,13 @@ export interface AITestResult {
   outputTokens: number;
 }
 
+export interface AIChatMessage {
+  role: 'user' | 'assistant';
+  content: string;
+  model?: string;
+  createdAt?: string;
+}
+
 export interface AIAnalysis {
   id: string;
   workflowId: string;
@@ -455,6 +468,7 @@ export interface AIAnalysis {
   model: string;
   promptSummary: string;
   resultMarkdown: string;
+  messages?: AIChatMessage[];
   inputTokens: number;
   outputTokens: number;
   createdAt: string;
@@ -530,3 +544,59 @@ export interface TerminalHistoryEntry {
   useCount: number;
   lastUsedAt: string;
 }
+
+export type TerminalSnippetScope = 'host' | 'container' | 'all';
+
+export interface TerminalSnippet {
+  id: string;
+  name: string;
+  command: string;
+  scope: TerminalSnippetScope;
+  autoRun: boolean;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TerminalSnippetInput {
+  name: string;
+  command: string;
+  scope: TerminalSnippetScope;
+  autoRun: boolean;
+}
+
+export interface DiskMetric {
+  mount: string;
+  filesystem: string;
+  totalBytes: number;
+  usedBytes: number;
+  availBytes: number;
+  usedPercent: number;
+}
+
+export interface HostMetrics {
+  collectedAt: string;
+  cpuPercent: number;
+  cpuSampled: boolean;
+  load1: number;
+  load5: number;
+  load15: number;
+  memTotalBytes: number;
+  memUsedBytes: number;
+  memAvailBytes: number;
+  memPercent: number;
+  swapTotalBytes: number;
+  swapUsedBytes: number;
+  uptimeSec: number;
+  disks: DiskMetric[];
+}
+
+export interface FileBookmark {
+  id: string;
+  serverId: string;
+  label: string;
+  path: string;
+  createdAt: string;
+}
+
+export type AutoRefreshSec = 0 | 10 | 30;

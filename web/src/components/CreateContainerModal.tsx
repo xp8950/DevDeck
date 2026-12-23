@@ -122,6 +122,7 @@ export default function CreateContainerModal({ open, serverId, onClose, onCreate
       icon={<Container className="h-4 w-4" />}
       maxWidthClass="max-w-2xl"
       closeLabel="关闭新建容器弹窗"
+      closeDisabled={submitting}
       onClose={() => {
         if (!submitting) onClose();
       }}

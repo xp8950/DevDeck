@@ -109,14 +109,15 @@ func (s *Server) handleLogsWS(w http.ResponseWriter, r *http.Request) {
 		_ = ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		return ws.WriteJSON(v)
 	}
+	var c *docker.Client
 	fail := func(err error, invalidate bool) {
 		if invalidate {
-			s.maybeInvalidate(id, err)
+			s.maybeInvalidateClient(id, c, err)
 		}
 		_ = sendJSON(map[string]string{"type": "error", "message": err.Error()})
 	}
 
-	c, err := s.mgr.GetClient(ctx, id)
+	c, err = s.mgr.GetClient(ctx, id)
 	if err != nil {
 		fail(err, false)
 		return
@@ -308,7 +309,7 @@ func (s *Server) handleExecWS(w http.ResponseWriter, r *http.Request) {
 	execID, conn, br, err := openExecSession(openCtx, c, cid, shellReq)
 	openCancel()
 	if err != nil {
-		s.maybeInvalidate(id, err)
+		s.maybeInvalidateClient(id, c, err)
 		sendErr(err.Error())
 		return
 	}

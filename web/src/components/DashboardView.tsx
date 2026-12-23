@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   ArrowRight,
+  Clock,
   Container,
   Cpu,
   HardDrive,
@@ -11,7 +13,9 @@ import {
   Package,
   Plus,
   Recycle,
+  RotateCw,
   ScrollText,
+  ShieldAlert,
   ShieldCheck,
   Terminal,
 } from 'lucide-react';
@@ -19,6 +23,7 @@ import { api } from '../api';
 import { useServerData } from '../hooks/useServerData';
 import type {
   ConfirmFn,
+  HostMetrics,
   ImageSummary,
   NavIntent,
   NavModule,
@@ -28,19 +33,28 @@ import type {
   StackSummary,
   VolumeSummary,
 } from '../types';
-import { formatBytes, friendlyConnError, stackRatioBadgeClass, transportLabel } from '../utils';
+import {
+  errorMessage,
+  formatBytes,
+  formatUptime,
+  friendlyConnError,
+  stackRatioBadgeClass,
+  transportLabel,
+} from '../utils';
 import BackdropLayer from './BackdropLayer';
 import EmptyHostHero from './EmptyHostHero';
 import InlineAlert from './InlineAlert';
 import { Counter } from './fx/AnimatedText';
 import BorderGlowCard from './fx/BorderGlowCard';
 import DecryptedText from './fx/DecryptedText';
+import LatticeLoader from './fx/LatticeLoader';
 import Magnet from './fx/Magnet';
 import StarBorderButton from './fx/StarBorderButton';
 
 interface Props {
   serverId: string;
   isLocal: boolean;
+  connecting?: boolean;
   serverInfo: ServerInfo | null;
   connError: string;
   refreshTick: number;
@@ -49,6 +63,9 @@ interface Props {
   onNavigate: (module: NavModule, intent?: NavIntent) => void;
   onOpenCreateContainer: () => void;
   onOpenServers: () => void;
+  onRetry: () => void;
+  retrying?: boolean;
+  onResetHostKey?: () => void;
   onNotify: NotifyFn;
   onConfirm: ConfirmFn;
 }
@@ -72,9 +89,16 @@ const fetchSnapshot = async (srvId: string): Promise<Snapshot> => {
   return { stacks, images, volumes, networks };
 };
 
+function usageBarTone(pct: number, warnAt = 75, dangerAt = 90): string {
+  if (pct >= dangerAt) return 'bg-rose-500';
+  if (pct >= warnAt) return 'bg-amber-500';
+  return 'bg-gradient-to-r from-[#2563EB] to-[#38BDF8]';
+}
+
 export default function DashboardView({
   serverId,
   isLocal,
+  connecting = false,
   serverInfo,
   connError,
   refreshTick,
@@ -83,16 +107,81 @@ export default function DashboardView({
   onNavigate,
   onOpenCreateContainer,
   onOpenServers,
+  onRetry,
+  retrying = false,
+  onResetHostKey,
   onNotify,
   onConfirm,
 }: Props) {
   const [pruning, setPruning] = useState(false);
+  const [hostMetrics, setHostMetrics] = useState<HostMetrics | null>(null);
+  const [metricsError, setMetricsError] = useState('');
   const activeServerRef = useRef(serverId);
 
   useEffect(() => {
     activeServerRef.current = serverId;
     setPruning(false);
+    setHostMetrics(null);
+    setMetricsError('');
   }, [serverId]);
+
+  // 远端 Linux SSH 主机实时指标轮询：依赖布尔连接态，避免顶部静默刷新替换 serverInfo 引用时重置轮询。
+  const hasServerInfo = Boolean(serverInfo);
+  useEffect(() => {
+    if (isLocal || !hasServerInfo || connError) {
+      setHostMetrics(null);
+      setMetricsError('');
+      return;
+    }
+    let cancelled = false;
+    let timerId = 0;
+    let inFlight = false;
+
+    const schedule = (ms: number) => {
+      if (cancelled) return;
+      if (timerId) window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => {
+        timerId = 0;
+        void poll();
+      }, ms);
+    };
+
+    const poll = async () => {
+      if (cancelled || inFlight || document.hidden) return;
+      inFlight = true;
+      try {
+        const res = await api.getHostMetrics(serverId);
+        if (cancelled) return;
+        setHostMetrics(res);
+        setMetricsError('');
+        schedule(res.cpuSampled ? 5000 : 1000);
+      } catch (err) {
+        if (cancelled) return;
+        setMetricsError(errorMessage(err, '指标采集暂不可用'));
+        schedule(10000);
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const onVisibility = () => {
+      if (!document.hidden && !cancelled) {
+        if (timerId) {
+          window.clearTimeout(timerId);
+          timerId = 0;
+        }
+        void poll();
+      }
+    };
+
+    void poll();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      cancelled = true;
+      if (timerId) window.clearTimeout(timerId);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [serverId, isLocal, hasServerInfo, connError, refreshTick]);
 
   const { data, hasLoaded, error: loadError, reload } = useServerData(
     serverId,
@@ -151,6 +240,16 @@ export default function DashboardView({
   };
 
   if (connError || !serverInfo) {
+    if (connecting && !connError) {
+      return (
+        <main className="dv-grid-bg font-ui-sans flex h-full w-full items-center justify-center p-6">
+          <div className="flex items-center gap-2.5 text-xs text-slate-500">
+            <LatticeLoader />
+            <span>正在连接{isLocal ? '本机 Docker 引擎' : '远程 SSH 主机'}…</span>
+          </div>
+        </main>
+      );
+    }
     return (
       <main className="relative flex h-full w-full flex-col overflow-y-auto px-6 py-6">
         <BackdropLayer />
@@ -169,6 +268,20 @@ export default function DashboardView({
           description={friendlyConnError(connError, isLocal)}
           actionLabel="添加远程 SSH 主机"
           onAction={onOpenServers}
+          secondaryAction={{
+            label: '重试连接',
+            icon: <RotateCw className={`h-3.5 w-3.5 ${retrying ? 'animate-spin' : ''}`} />,
+            onClick: onRetry,
+          }}
+          dangerAction={
+            onResetHostKey
+              ? {
+                  label: '重置主机指纹',
+                  icon: <ShieldAlert className="h-3.5 w-3.5" />,
+                  onClick: onResetHostKey,
+                }
+              : undefined
+          }
           features={[
             {
               title: '多容器实时日志聚合',
@@ -218,7 +331,7 @@ export default function DashboardView({
           <div className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-12">
             <div className="dv-stagger h-full lg:col-span-8">
               <BorderGlowCard className="flex items-center px-6 py-4">
-                <div className="flex w-full flex-wrap items-center justify-between gap-x-4 gap-y-2.5 xl:flex-nowrap">
+                <div className="flex w-full flex-wrap items-center justify-between gap-x-4 gap-y-2.5 2xl:flex-nowrap">
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2.5">
                       <h1
@@ -290,6 +403,147 @@ export default function DashboardView({
               </BorderGlowCard>
             </div>
           </div>
+
+          {/* 远端 Linux 宿主机实时资源监控条（仅远程 SSH 主机显示） */}
+          {!isLocal && (hostMetrics || metricsError) && (
+            <div className="dv-stagger" style={{ animationDelay: '90ms' }}>
+              <BorderGlowCard corners={false} className="overflow-hidden">
+                <div className="flex items-center justify-between border-b border-[#DCE5F2] bg-[#F7FAFE] px-5 py-2">
+                  <div className="flex items-center gap-2">
+                    <Activity className="h-3.5 w-3.5 text-[#2563EB]" />
+                    <span className="text-xs font-bold text-slate-800">宿主机实时监控</span>
+                    {hostMetrics && metricsError ? (
+                      <span
+                        title={metricsError}
+                        className="inline-flex items-center gap-1 rounded-[4px] border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700"
+                      >
+                        采集异常
+                      </span>
+                    ) : hostMetrics ? (
+                      <span className="inline-flex items-center gap-1 rounded-[4px] border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 dv-pulse" />
+                        5s 实时
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="flex items-center gap-3 text-[11px] text-slate-500">
+                    {hostMetrics && (
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="h-3 w-3 text-slate-400" />
+                        已运行 {formatUptime(hostMetrics.uptimeSec)}
+                      </span>
+                    )}
+                    {metricsError && !hostMetrics && (
+                      <span className="text-amber-600">{metricsError}</span>
+                    )}
+                  </div>
+                </div>
+
+                {hostMetrics && (
+                  <div className="grid grid-cols-1 divide-y divide-[#DCE5F2] lg:grid-cols-3 lg:divide-x lg:divide-y-0">
+                    {/* CPU 与 Load */}
+                    <div className="px-5 py-3.5">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-600">CPU 使用率</span>
+                        <span className="font-mono-code text-lg font-extrabold tracking-tight text-slate-900">
+                          {hostMetrics.cpuSampled ? `${hostMetrics.cpuPercent.toFixed(1)}%` : '采样中…'}
+                        </span>
+                      </div>
+                      <div className="mt-2 h-1.5 w-full overflow-hidden rounded-[2px] bg-[#E8EEF7]">
+                        <div
+                          className={`h-full transition-all duration-300 ${
+                            hostMetrics.cpuSampled ? usageBarTone(hostMetrics.cpuPercent) : 'bg-blue-300'
+                          }`}
+                          style={{
+                            width: `${hostMetrics.cpuSampled ? Math.max(2, Math.min(100, hostMetrics.cpuPercent)) : 18}%`,
+                          }}
+                        />
+                      </div>
+                      <div className="font-mono-code mt-2 flex items-center justify-between text-[11px] text-slate-500">
+                        <span>系统负载 (1/5/15m)</span>
+                        <span className="font-semibold text-slate-700">
+                          {hostMetrics.load1.toFixed(2)} · {hostMetrics.load5.toFixed(2)} · {hostMetrics.load15.toFixed(2)}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* 内存与 Swap */}
+                    <div className="px-5 py-3.5">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-600">内存占用</span>
+                        <span className="font-mono-code text-lg font-extrabold tracking-tight text-slate-900">
+                          {hostMetrics.memPercent.toFixed(1)}%
+                        </span>
+                      </div>
+                      <div className="mt-2 h-1.5 w-full overflow-hidden rounded-[2px] bg-[#E8EEF7]">
+                        <div
+                          className={`h-full transition-all duration-300 ${usageBarTone(hostMetrics.memPercent, 80, 92)}`}
+                          style={{ width: `${Math.max(2, Math.min(100, hostMetrics.memPercent))}%` }}
+                        />
+                      </div>
+                      <div className="font-mono-code mt-2 flex flex-wrap items-center justify-between gap-x-2 text-[11px] text-slate-500">
+                        <span>
+                          已用 {formatBytes(hostMetrics.memUsedBytes)} / {formatBytes(hostMetrics.memTotalBytes)}
+                        </span>
+                        {hostMetrics.swapTotalBytes > 0 ? (
+                          <span>
+                            Swap {formatBytes(hostMetrics.swapUsedBytes)} / {formatBytes(hostMetrics.swapTotalBytes)}
+                          </span>
+                        ) : (
+                          <span>可用 {formatBytes(hostMetrics.memAvailBytes)}</span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 磁盘挂载点 */}
+                    <div className="px-5 py-3.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-600">磁盘空间</span>
+                        <span className="font-mono-code text-[11px] text-slate-400">
+                          {hostMetrics.disks.length} 个挂载点
+                        </span>
+                      </div>
+                      {hostMetrics.disks.length === 0 ? (
+                        <div className="mt-2 text-xs text-slate-400">未检测到物理磁盘分区</div>
+                      ) : (
+                        <div className="mt-2 max-h-[82px] space-y-1.5 overflow-y-auto pr-1">
+                          {hostMetrics.disks.map((d) => (
+                            <div key={d.mount} className="space-y-0.5">
+                              <div className="font-mono-code flex items-center justify-between gap-2 text-[11px]">
+                                <span title={`${d.mount} (${d.filesystem})`} className="truncate font-semibold text-slate-700">
+                                  {d.mount}
+                                </span>
+                                <span className="shrink-0 text-slate-500">
+                                  {formatBytes(d.usedBytes)} / {formatBytes(d.totalBytes)} ·{' '}
+                                  <span
+                                    className={
+                                      d.usedPercent >= 90
+                                        ? 'font-bold text-rose-600'
+                                        : d.usedPercent >= 80
+                                          ? 'font-semibold text-amber-600'
+                                          : 'font-semibold text-slate-700'
+                                    }
+                                  >
+                                    {d.usedPercent.toFixed(0)}%
+                                  </span>
+                                </span>
+                              </div>
+                              <div className="h-1 w-full overflow-hidden rounded-[2px] bg-[#E8EEF7]">
+                                <div
+                                  className={`h-full transition-all duration-300 ${usageBarTone(d.usedPercent, 80, 90)}`}
+                                  style={{ width: `${Math.max(2, Math.min(100, d.usedPercent))}%` }}
+                                />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </BorderGlowCard>
+            </div>
+          )}
 
           {/* 5 列核心指标卡片 */}
           <div className="grid grid-cols-1 items-stretch gap-4 sm:grid-cols-2 lg:grid-cols-5">

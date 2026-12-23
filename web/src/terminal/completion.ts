@@ -1,3 +1,5 @@
+import { stripAnsi } from '../utils';
+
 export interface HistorySuggestion {
   command: string;
   useCount: number;
@@ -22,10 +24,8 @@ export interface CompletionItem {
 export interface CompletionContext {
   segment: string;
   token: string;
-  tokenStart: number;
   isCommandPos: boolean;
   baseCmd: string;
-  prevToken: string;
   looksLikePath: boolean;
 }
 
@@ -35,7 +35,6 @@ export interface PathQuery {
   displayPrefix: string;
 }
 
-const ANSI_ESC_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
 const PASSWORD_PROMPT_RE =
   /(?:\[sudo\]\s*password|enter passphrase|(?:password|passphrase|pin|verification code|otp)\s*(?:for [^:\n]+)?:\s*$|\(yes\/no(?:\/\[fingerprint\])?\)\?\s*$)/i;
 
@@ -262,11 +261,6 @@ export class LineTracker {
   }
 }
 
-function stripAnsi(text: string): string {
-  if (!text.includes('\x1b')) return text;
-  return text.replace(ANSI_ESC_RE, '');
-}
-
 /** 处于全屏 TUI（alternate buffer，如 vim/htop/less）或密码提示时静默候选底栏。 */
 export function shouldSuppressAutocomplete(recentOutput: string, isAltBuffer: boolean): boolean {
   if (isAltBuffer) return true;
@@ -410,12 +404,10 @@ export function getCompletionContext(line: string): CompletionContext {
 
   const lastSpace = findLastUnescapedSpace(segment);
   const token = lastSpace === -1 ? segment : segment.slice(lastSpace + 1);
-  const tokenStart = line.length - token.length;
   const beforeToken = lastSpace === -1 ? '' : segment.slice(0, lastSpace).trim();
   const parts = beforeToken ? beforeToken.split(/\s+/) : [];
   const isCommandPos = parts.length === 0;
   const baseCmd = parts[0] ?? '';
-  const prevToken = parts.length > 0 ? parts[parts.length - 1] : '';
   const looksLikePath =
     !isCommandPos &&
     (token.startsWith('/') ||
@@ -425,7 +417,7 @@ export function getCompletionContext(line: string): CompletionContext {
       token.includes('/') ||
       PATH_COMMANDS.has(baseCmd));
 
-  return { segment, token, tokenStart, isCommandPos, baseCmd, prevToken, looksLikePath };
+  return { segment, token, isCommandPos, baseCmd, looksLikePath };
 }
 
 export function resolvePathQuery(token: string, currentCwd: string, homeDir: string): PathQuery | null {

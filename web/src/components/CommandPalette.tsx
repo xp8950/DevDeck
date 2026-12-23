@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Container,
   FolderOpen,
@@ -71,6 +72,7 @@ export default function CommandPalette({
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const prevActiveRef = useRef<HTMLElement | null>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [highlight, setHighlight] = useState<{ top: number; height: number; ready: boolean }>({
     top: 0,
@@ -80,10 +82,18 @@ export default function CommandPalette({
 
   useEffect(() => {
     if (!open) return;
+    prevActiveRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setQuery('');
     setActiveIdx(0);
     const timer = window.setTimeout(() => inputRef.current?.focus(), 20);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      const prev = prevActiveRef.current;
+      prevActiveRef.current = null;
+      if (prev && prev.isConnected) {
+        prev.focus();
+      }
+    };
   }, [open]);
 
   const items = useMemo<CommandItem[]>(() => {
@@ -308,9 +318,12 @@ export default function CommandPalette({
 
   if (!open) return null;
 
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-[70] flex items-start justify-center bg-slate-900/25 px-4 pt-[12vh]"
+      onDragEnter={(e) => e.stopPropagation()}
+      onDragOver={(e) => e.stopPropagation()}
+      onDrop={(e) => e.stopPropagation()}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -319,6 +332,13 @@ export default function CommandPalette({
         role="dialog"
         aria-modal="true"
         aria-label="全局搜索"
+        onKeyDown={(e) => {
+          if (e.key === 'Tab') {
+            e.preventDefault();
+            e.stopPropagation();
+            inputRef.current?.focus();
+          }
+        }}
         className="dv-rise-in w-full max-w-[480px] overflow-hidden rounded-[8px] border border-[#D4E2F4] bg-white shadow-xl shadow-blue-500/10"
       >
         <div className="flex items-center gap-2.5 border-b border-[#DCE5F2] px-3.5 py-2.5">
@@ -430,6 +450,7 @@ export default function CommandPalette({
           <span>Esc 关闭</span>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

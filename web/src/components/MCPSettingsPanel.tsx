@@ -10,9 +10,10 @@ interface Props {
   onNotify: NotifyFn;
   onConfirm: ConfirmFn;
   onClose: () => void;
+  onBusyChange?: (busy: boolean) => void;
 }
 
-export default function MCPSettingsPanel({ onNotify, onConfirm, onClose }: Props) {
+export default function MCPSettingsPanel({ onNotify, onConfirm, onClose, onBusyChange }: Props) {
   const [info, setInfo] = useState<MCPInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -26,6 +27,13 @@ export default function MCPSettingsPanel({ onNotify, onConfirm, onClose }: Props
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    onBusyChange?.(updating);
+    return () => {
+      onBusyChange?.(false);
+    };
+  }, [updating, onBusyChange]);
 
   useEffect(() => {
     let cancelled = false;
@@ -213,7 +221,7 @@ export default function MCPSettingsPanel({ onNotify, onConfirm, onClose }: Props
       </div>
 
       <div className="flex shrink-0 justify-end border-t border-[#E7EEF7] bg-[#F7FAFE] px-5 py-3">
-        <button type="button" onClick={onClose} className="dv-btn-secondary">
+        <button type="button" disabled={updating} onClick={onClose} className="dv-btn-secondary">
           关闭
         </button>
       </div>

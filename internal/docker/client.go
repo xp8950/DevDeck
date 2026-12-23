@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -64,18 +65,26 @@ func bool01(b bool) string {
 
 // Client 通过任意 DialFunc（SSH 隧道、dial-stdio、Unix Socket、Windows 命名管道）与 Docker Engine HTTP API 通信。
 type Client struct {
-	httpClient     *http.Client
-	dial           DialFunc
-	transport      string
-	closeFn        func() error
-	execShell      func(ctx context.Context, project, dir, yamlContent string) (string, error)
-	runCmd         func(ctx context.Context, cmd string) (string, error)
-	sftpMu         sync.Mutex
-	sftpClient     *sftp.Client
-	sftpConnecting chan struct{}
-	openSFTP       func() (*sftp.Client, error)
-	shellMu        sync.Mutex
-	openShell      func(ctx context.Context, opts HostShellOptions) (PTYSession, error)
+	httpClient      *http.Client
+	dial            DialFunc
+	transport       string
+	closeFn         func() error
+	execShell       func(ctx context.Context, project, dir, yamlContent string) (string, error)
+	runCmd          func(ctx context.Context, cmd string) (string, error)
+	sftpMu          sync.Mutex
+	sftpClient      *sftp.Client
+	sftpConnecting  chan struct{}
+	openSFTP        func() (*sftp.Client, error)
+	shellMu         sync.Mutex
+	openShell       func(ctx context.Context, opts HostShellOptions) (PTYSession, error)
+	closed          atomic.Bool
+	metricsMu       sync.Mutex
+	metricsInFlight *metricsFlight
+	hasLastCPU      bool
+	hasSampledCPU   bool
+	lastCPUTotal    uint64
+	lastCPUIdle     uint64
+	lastCPUPercent  float64
 }
 
 // NewClient 使用 dial 和可选的关闭回调创建 Docker Engine 客户端。
@@ -94,8 +103,21 @@ func NewClient(dial DialFunc, transport string, closeFn func() error) *Client {
 	}
 }
 
+// MarkClosed 标记底层连接已关闭（供传输层或保活协程在底层会话断开时调用）。
+func (c *Client) MarkClosed() {
+	if c != nil {
+		c.closed.Store(true)
+	}
+}
+
+// IsClosed 返回客户端是否已被标记为关闭。
+func (c *Client) IsClosed() bool {
+	return c == nil || c.closed.Load()
+}
+
 // Close 释放空闲 HTTP 连接、SFTP 会话，并在持有底层传输时将其关闭。
 func (c *Client) Close() error {
+	c.closed.Store(true)
 	c.closeSFTP()
 	c.httpClient.CloseIdleConnections()
 	if c.closeFn != nil {

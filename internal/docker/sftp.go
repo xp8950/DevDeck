@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +27,8 @@ const MaxSFTPEditBytes int64 = 2 << 20
 const (
 	maxRecursiveDeleteDepth = 64
 	maxSFTPDeleteWorkers    = 8
+	maxUploadPathDepth      = 32
+	maxUploadRelLen         = 1024
 )
 
 var (
@@ -222,7 +225,7 @@ func isNotExistErr(err error) bool {
 	return errors.As(err, &statusErr) && statusErr.Code == 2
 }
 
-// watchClose 在 ctx 取消时主动关闭当前句柄，返回的 stop 函数幂等可重复调用。
+// watchClose 在 ctx 取消时主动关闭原始连接句柄（如 net.Conn），返回的 stop 函数幂等可重复调用。
 func watchClose(ctx context.Context, closer io.Closer) func() {
 	if ctx == nil || ctx.Done() == nil || closer == nil {
 		return func() {}
@@ -231,6 +234,56 @@ func watchClose(ctx context.Context, closer io.Closer) func() {
 		_ = closer.Close()
 	})
 	return func() { stop() }
+}
+
+// watchStalledSFTP 监控阻塞的 SFTP 文件读写：pkg/sftp 的 File.Close 会竞争 f.mu，无法打断卡在远端
+// 挂载点 D 状态下的 File.Read/Write；若 ctx 取消超过宽限期仍未完成，直接重置底层 sftp.Client 释放通道。
+func (c *Client) watchStalledSFTP(ctx context.Context, sc *sftp.Client) func() {
+	if ctx == nil || ctx.Done() == nil || sc == nil {
+		return func() {}
+	}
+	var (
+		mu      sync.Mutex
+		stopped bool
+		timer   *time.Timer
+	)
+	stopAfter := context.AfterFunc(ctx, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if stopped {
+			return
+		}
+		timer = time.AfterFunc(2*time.Second, func() {
+			mu.Lock()
+			done := stopped
+			mu.Unlock()
+			if !done {
+				c.resetSFTP(sc)
+			}
+		})
+	})
+	return func() {
+		stopAfter()
+		mu.Lock()
+		stopped = true
+		if timer != nil {
+			timer.Stop()
+		}
+		mu.Unlock()
+	}
+}
+
+type uploadSourceReader struct {
+	r   io.Reader
+	err error
+}
+
+func (u *uploadSourceReader) Read(p []byte) (int, error) {
+	n, err := u.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) && u.err == nil {
+		u.err = err
+	}
+	return n, err
 }
 
 // withSFTP 获取 SFTP 会话；若为幂等只读操作且遇到通道断开，自动重建会话重试一次。
@@ -338,7 +391,17 @@ func validateFileName(name string) (string, error) {
 }
 
 func formatModeOctal(m os.FileMode) string {
-	return fmt.Sprintf("%04o", m.Perm())
+	raw := uint32(m.Perm())
+	if m&os.ModeSetuid != 0 {
+		raw |= 0o4000
+	}
+	if m&os.ModeSetgid != 0 {
+		raw |= 0o2000
+	}
+	if m&os.ModeSticky != 0 {
+		raw |= 0o1000
+	}
+	return fmt.Sprintf("%04o", raw)
 }
 
 func buildFileEntry(sc *sftp.Client, fullPath string, fi os.FileInfo) FileEntry {
@@ -447,14 +510,14 @@ func applyInitialMode(sc *sftp.Client, filePath string, mode os.FileMode) error 
 	return nil
 }
 
-func copyRemoteFile(ctx context.Context, sc *sftp.Client, srcPath, dstPath string, mode os.FileMode) error {
+func (c *Client) copyRemoteFile(ctx context.Context, sc *sftp.Client, srcPath, dstPath string, mode os.FileMode) error {
 	src, err := sc.Open(srcPath)
 	if err != nil {
 		return err
 	}
-	stopSrc := watchClose(ctx, src)
+	stopWatch := c.watchStalledSFTP(ctx, sc)
 	defer func() {
-		stopSrc()
+		stopWatch()
 		_ = src.Close()
 	}()
 	// 通过随机临时文件 + 原子替换写入备份，避免目标位置预先存在符号链接时被覆写。
@@ -463,8 +526,6 @@ func copyRemoteFile(ctx context.Context, sc *sftp.Client, srcPath, dstPath strin
 	if err != nil {
 		return err
 	}
-	stopDst := watchClose(ctx, dst)
-	defer stopDst()
 	if err := applyInitialMode(sc, tmpPath, mode); err != nil {
 		_ = dst.Close()
 		_ = sc.Remove(tmpPath)
@@ -594,7 +655,7 @@ func (c *Client) OpenFileRead(ctx context.Context, rawPath string) (io.ReadClose
 		if err != nil {
 			return normalizeSFTPError(err, "打开远端文件失败")
 		}
-		rc = &sftpReadCloser{file: f, stop: watchClose(ctx, f)}
+		rc = &sftpReadCloser{file: f, stop: c.watchStalledSFTP(ctx, sc)}
 		fi = stat
 		resolved = target
 		return nil
@@ -627,7 +688,7 @@ func (c *Client) ReadTextFile(ctx context.Context, rawPath string, maxBytes int6
 		if err != nil {
 			return normalizeSFTPError(err, "打开文件失败")
 		}
-		stop := watchClose(ctx, f)
+		stop := c.watchStalledSFTP(ctx, sc)
 		defer func() {
 			stop()
 			_ = f.Close()
@@ -739,7 +800,7 @@ func (c *Client) WriteTextFile(ctx context.Context, rawPath, content string, bac
 		backupPath := ""
 		if backup && exists {
 			backupPath = target + ".bak"
-			if err := copyRemoteFile(ctx, sc, target, backupPath, mode); err != nil {
+			if err := c.copyRemoteFile(ctx, sc, target, backupPath, mode); err != nil {
 				return normalizeSFTPError(err, "创建 .bak 备份失败")
 			}
 		}
@@ -749,7 +810,7 @@ func (c *Client) WriteTextFile(ctx context.Context, rawPath, content string, bac
 		if err != nil {
 			return normalizeSFTPError(err, "创建临时文件失败")
 		}
-		stop := watchClose(ctx, f)
+		stop := c.watchStalledSFTP(ctx, sc)
 		defer stop()
 		if err := applyInitialMode(sc, tmpPath, mode); err != nil {
 			_ = f.Close()
@@ -790,12 +851,95 @@ func (c *Client) WriteTextFile(ctx context.Context, rawPath, content string, bac
 	return out, normalizeSFTPError(err, "保存文件失败")
 }
 
-// UploadFileStream 流式上传单个文件到指定远端目录，默认拒绝覆盖已存在文件（返回 ErrFileExists）。
-func (c *Client) UploadFileStream(ctx context.Context, rawDir, rawName string, r io.Reader, overwrite bool) (FileEntry, error) {
-	name, err := validateFileName(rawName)
+func validateUploadRelPath(raw string) ([]string, error) {
+	if raw == "" || len(raw) > maxUploadRelLen {
+		return nil, &BadInputError{Message: "上传文件路径无效或过长"}
+	}
+	if strings.ContainsAny(raw, "\\\x00\r\n") || strings.HasPrefix(raw, "/") || strings.HasSuffix(raw, "/") {
+		return nil, &BadInputError{Message: "上传相对路径格式非法"}
+	}
+	parts := strings.Split(raw, "/")
+	if len(parts) > maxUploadPathDepth {
+		return nil, &BadInputError{Message: "上传目录层级过深"}
+	}
+	for _, seg := range parts {
+		if _, err := validateFileName(seg); err != nil {
+			return nil, &BadInputError{Message: "上传路径包含非法目录或文件名"}
+		}
+	}
+	return parts, nil
+}
+
+func ensureUploadParentDirs(ctx context.Context, sc *sftp.Client, baseDir string, segments []string) error {
+	cur := baseDir
+	for _, seg := range segments {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		cur = path.Join(cur, seg)
+		fi, err := sc.Lstat(cur)
+		if err == nil {
+			if fi.Mode()&fs.ModeSymlink != 0 {
+				return &BadInputError{Message: "上传路径中存在符号链接，已拒绝穿越写入"}
+			}
+			if !fi.IsDir() {
+				return &BadInputError{Message: "上传路径中已存在同名文件，无法创建子目录"}
+			}
+			continue
+		}
+		if !isNotExistErr(err) {
+			return normalizeSFTPError(err, "检查上传子目录失败")
+		}
+		if mkErr := sc.Mkdir(cur); mkErr != nil {
+			// 并发上传同一新建子目录时可能触发竞态，二次 Lstat 区分合法目录与符号链接/普通文件冲突。
+			if fi2, statErr := sc.Lstat(cur); statErr == nil {
+				if fi2.Mode()&fs.ModeSymlink != 0 {
+					return &BadInputError{Message: "上传路径中存在符号链接，已拒绝穿越写入"}
+				}
+				if !fi2.IsDir() {
+					return &BadInputError{Message: "上传路径中已存在同名文件，无法创建子目录"}
+				}
+				continue
+			}
+			return normalizeSFTPError(mkErr, "创建上传子目录失败")
+		}
+	}
+	return nil
+}
+
+// MakeUploadDir 在基准目录 rawDir 下按安全相对路径创建嵌套目录（用于拖拽空文件夹上传）。
+// 逐级使用 Lstat 拒绝符号链接穿越与同名文件冲突；若目标已是合法真实目录则幂等成功。
+func (c *Client) MakeUploadDir(ctx context.Context, rawDir, rawRelPath string) error {
+	segments, err := validateUploadRelPath(rawRelPath)
+	if err != nil {
+		return err
+	}
+	err = c.withSFTP(ctx, false, func(sc *sftp.Client) error {
+		dir, _, err := resolveRemotePath(sc, rawDir)
+		if err != nil {
+			return err
+		}
+		dirInfo, err := sc.Stat(dir)
+		if err != nil {
+			return normalizeSFTPError(err, "读取目标目录失败")
+		}
+		if !dirInfo.IsDir() {
+			return &BadInputError{Code: "not_dir", Message: "上传目标不是目录"}
+		}
+		return ensureUploadParentDirs(ctx, sc, dir, segments)
+	})
+	return normalizeSFTPError(err, "创建上传目录失败")
+}
+
+// UploadFileStream 流式上传单个文件到指定远端目录（支持嵌套相对路径并自动创建子目录），默认拒绝覆盖已存在文件（返回 ErrFileExists）。
+func (c *Client) UploadFileStream(ctx context.Context, rawDir, rawRelPath string, r io.Reader, overwrite bool) (FileEntry, error) {
+	segments, err := validateUploadRelPath(rawRelPath)
 	if err != nil {
 		return FileEntry{}, err
 	}
+	parents := segments[:len(segments)-1]
+	leafName := segments[len(segments)-1]
+
 	var out FileEntry
 	err = c.withSFTP(ctx, false, func(sc *sftp.Client) error {
 		dir, _, err := resolveRemotePath(sc, rawDir)
@@ -809,7 +953,16 @@ func (c *Client) UploadFileStream(ctx context.Context, rawDir, rawName string, r
 		if !dirInfo.IsDir() {
 			return &BadInputError{Code: "not_dir", Message: "上传目标不是目录"}
 		}
-		target := path.Join(dir, name)
+		if len(parents) > 0 {
+			if err := ensureUploadParentDirs(ctx, sc, dir, parents); err != nil {
+				return err
+			}
+		}
+		parentDir := dir
+		for _, seg := range parents {
+			parentDir = path.Join(parentDir, seg)
+		}
+		target := path.Join(parentDir, leafName)
 		var (
 			exists bool
 			mode   os.FileMode = 0o644
@@ -829,23 +982,28 @@ func (c *Client) UploadFileStream(ctx context.Context, rawDir, rawName string, r
 			return normalizeSFTPError(lstatErr, "检查目标文件失败")
 		}
 
-		tmpPath := path.Join(dir, ".devdeck-up-"+randomSuffix())
+		tmpPath := path.Join(parentDir, ".devdeck-up-"+randomSuffix())
 		f, err := sc.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 		if err != nil {
 			return normalizeSFTPError(err, "创建上传临时文件失败")
 		}
-		stop := watchClose(ctx, f)
+		stop := c.watchStalledSFTP(ctx, sc)
 		defer stop()
 		if err := applyInitialMode(sc, tmpPath, mode); err != nil {
 			_ = f.Close()
 			_ = sc.Remove(tmpPath)
 			return normalizeSFTPError(err, "设置上传临时文件权限失败")
 		}
-		if _, err := io.Copy(f, r); err != nil {
+		src := &uploadSourceReader{r: r}
+		if _, err := io.Copy(f, src); err != nil {
 			_ = f.Close()
 			_ = sc.Remove(tmpPath)
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			// 区分本地 HTTP 上传流中断（如 XHR abort / 截断）与远端 SFTP 通道故障，避免误关共享 sftp.Client。
+			if src.err != nil {
+				return &BadInputError{Message: "上传传输已中断"}
 			}
 			return normalizeSFTPError(err, "传输上传内容失败")
 		}
@@ -853,7 +1011,16 @@ func (c *Client) UploadFileStream(ctx context.Context, rawDir, rawName string, r
 			_ = sc.Remove(tmpPath)
 			return normalizeSFTPError(err, "完成上传写入失败")
 		}
-		if err := replaceFile(sc, tmpPath, target, exists); err != nil {
+		if !overwrite {
+			// SFTP v3 Rename 不覆盖已存在目标，防止并发上传在 Lstat 与落盘间隙绕过 overwrite=false。
+			if err := sc.Rename(tmpPath, target); err != nil {
+				_ = sc.Remove(tmpPath)
+				if _, statErr := sc.Lstat(target); statErr == nil {
+					return ErrFileExists
+				}
+				return normalizeSFTPError(err, "落盘上传文件失败")
+			}
+		} else if err := replaceFile(sc, tmpPath, target, exists); err != nil {
 			_ = sc.Remove(tmpPath)
 			return normalizeSFTPError(err, "落盘上传文件失败")
 		}
@@ -921,6 +1088,74 @@ func (c *Client) RenameFile(ctx context.Context, rawFrom, rawTo string) error {
 	return normalizeSFTPError(err, "重命名失败")
 }
 
+func parseOctalPerm(raw string) (os.FileMode, bool, error) {
+	s := strings.TrimSpace(raw)
+	clearSpecial := false
+	if len(s) == 4 {
+		if s[0] != '0' {
+			return 0, false, &BadInputError{Message: "权限须为 3 位八进制数（如 644、755），或以 0 开头的 4 位八进制数（如 0755）"}
+		}
+		clearSpecial = true
+		s = s[1:]
+	}
+	if len(s) != 3 {
+		return 0, false, &BadInputError{Message: "权限须为 3 位八进制数（如 644、755、600）"}
+	}
+	for i := 0; i < 3; i++ {
+		if s[i] < '0' || s[i] > '7' {
+			return 0, false, &BadInputError{Message: "权限每位须为 0–7 之间的八进制数字"}
+		}
+	}
+	v, err := strconv.ParseUint(s, 8, 32)
+	if err != nil || v > 0o777 {
+		return 0, false, &BadInputError{Message: "权限值超出 000–777 范围"}
+	}
+	return os.FileMode(v), clearSpecial, nil
+}
+
+// ChmodFile 修改远端文件或目录的 POSIX rwx 权限位（禁止修改根目录或符号链接），并返回更新后的条目信息。
+// 传入 3 位八进制（如 "755"）时保留目标原有特殊位（setuid/setgid/sticky）；传入以 0 开头的 4 位（如 "0755"）时显式清除特殊位。
+func (c *Client) ChmodFile(ctx context.Context, rawPath, modeOctal string) (FileEntry, error) {
+	if strings.TrimSpace(rawPath) == "" {
+		return FileEntry{}, &BadInputError{Message: "文件路径不能为空"}
+	}
+	perm, clearSpecial, err := parseOctalPerm(modeOctal)
+	if err != nil {
+		return FileEntry{}, err
+	}
+	var out FileEntry
+	err = c.withSFTP(ctx, false, func(sc *sftp.Client) error {
+		target, _, err := resolveRemotePath(sc, rawPath)
+		if err != nil {
+			return err
+		}
+		if target == "/" {
+			return &BadInputError{Message: "禁止修改根目录 / 的权限"}
+		}
+		fi, err := sc.Lstat(target)
+		if err != nil {
+			return normalizeSFTPError(err, "检查目标路径失败")
+		}
+		if fi.Mode()&fs.ModeSymlink != 0 {
+			return &BadInputError{Message: "不支持直接修改符号链接的权限"}
+		}
+		targetMode := perm
+		if !clearSpecial {
+			targetMode |= fi.Mode() & (os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
+		}
+		if err := sc.Chmod(target, targetMode); err != nil {
+			return err
+		}
+		updated, err := sc.Lstat(target)
+		if err != nil {
+			return normalizeSFTPError(err, "读取更新后权限失败")
+		}
+		out = buildFileEntry(sc, target, updated)
+		return nil
+	})
+	return out, normalizeSFTPError(err, "修改权限失败")
+}
+
 func shouldFallbackFromSSHDelete(err error, output string) bool {
 	if err == nil {
 		return false
@@ -968,6 +1203,10 @@ func (c *Client) fastDeleteDirSSH(ctx context.Context, target string) (handled b
 	msg := strings.TrimSpace(out)
 	if msg == "" {
 		msg = cmdErr.Error()
+	}
+	lowerMsg := strings.ToLower(msg + " " + cmdErr.Error())
+	if strings.Contains(lowerMsg, "permission denied") || strings.Contains(lowerMsg, "operation not permitted") {
+		return true, fmt.Errorf("%w: 删除目录 %s 失败: %s", ErrPermissionDenied, target, msg)
 	}
 	return true, fmt.Errorf("删除目录 %s 失败: %s", target, msg)
 }

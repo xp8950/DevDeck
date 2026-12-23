@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { KeyRound, Loader2, Lock, Plus, Server, Trash2 } from 'lucide-react';
+import { KeyRound, Loader2, Lock, Plus, Server, ShieldAlert, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import type { ConfirmFn, ServerInfo, ServerInput, ServerView } from '../types';
-import { errorMessage, transportLabel } from '../utils';
+import { errorMessage, isHostKeyMismatchError, transportLabel } from '../utils';
 import InlineAlert from './InlineAlert';
 import Modal from './Modal';
 import SecretInput from './SecretInput';
@@ -45,6 +45,7 @@ export default function ServerModal({
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [resettingKey, setResettingKey] = useState(false);
   const [error, setError] = useState('');
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const autoSelectedRef = useRef(false);
@@ -149,6 +150,42 @@ export default function ServerModal({
     }
   };
 
+  const busy = testing || saving || deleting || resettingKey;
+
+  const handleResetTestedHostKey = async () => {
+    if (busy) return;
+    let payload: ServerInput;
+    try {
+      payload = buildPayload();
+    } catch (e) {
+      setError(errorMessage(e));
+      return;
+    }
+    const epoch = formEpochRef.current;
+    const ok = await onConfirm(
+      '重置 SSH 主机指纹',
+      `将从本地 known_hosts 移除 ${payload.host}:${payload.port} 的旧指纹记录。请确认该服务器确实重装或更换过密钥（排除中间人攻击风险）后再继续。`,
+      { confirmLabel: '确认重置并重试', danger: true },
+    );
+    if (!ok || epoch !== formEpochRef.current) return;
+    setResettingKey(true);
+    setError('');
+    let resetOk = false;
+    try {
+      await api.resetHostKeyByAddr(payload.host, payload.port);
+      resetOk = true;
+    } catch (e) {
+      if (epoch === formEpochRef.current) {
+        setError(errorMessage(e, '重置主机指纹失败'));
+      }
+    } finally {
+      setResettingKey(false);
+    }
+    if (resetOk && epoch === formEpochRef.current) {
+      await handleTest();
+    }
+  };
+
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
     setError('');
@@ -204,8 +241,9 @@ export default function ServerModal({
       icon={<Server className="h-4 w-4" />}
       maxWidthClass="max-w-4xl"
       closeLabel="关闭主机管理弹窗"
+      closeDisabled={busy}
       onClose={() => {
-        if (!saving && !testing && !deleting) onClose();
+        if (!busy) onClose();
       }}
     >
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:grid md:grid-cols-[248px_1fr]">
@@ -213,7 +251,7 @@ export default function ServerModal({
         <div className="max-md:max-h-[36vh] overflow-y-auto border-b border-[#DCE5F2] bg-[#F7FAFE] p-3 md:border-b-0 md:border-r">
           <button
             type="button"
-            disabled={testing || saving || deleting}
+            disabled={busy}
             onClick={() => resetForm()}
             className="mb-3 flex h-8 w-full items-center justify-center gap-1.5 rounded-[6px] border border-dashed border-blue-400 bg-white text-xs font-semibold text-blue-700 transition hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
           >
@@ -244,7 +282,7 @@ export default function ServerModal({
                     <div className="flex items-start justify-between gap-2 pl-1">
                       <button
                         type="button"
-                        disabled={testing || saving || deleting}
+                        disabled={busy}
                         aria-current={selected ? 'true' : undefined}
                         onClick={() => resetForm(srv)}
                         className="min-w-0 flex-1 text-left disabled:cursor-not-allowed disabled:opacity-60"
@@ -258,7 +296,7 @@ export default function ServerModal({
                       </button>
                       <button
                         type="button"
-                        disabled={testing || saving || deleting}
+                        disabled={busy}
                         onClick={() => void handleDelete(srv)}
                         title="删除"
                         aria-label={`删除主机 ${srv.name}`}
@@ -421,7 +459,27 @@ export default function ServerModal({
 
           {error && <InlineAlert message={error} />}
           {testResult && (
-            <InlineAlert tone={testResult.ok ? 'success' : 'error'} message={testResult.text} />
+            <div className="space-y-2">
+              <InlineAlert tone={testResult.ok ? 'success' : 'error'} message={testResult.text} />
+              {!testResult.ok && isHostKeyMismatchError(testResult.text) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-rose-200 bg-rose-50/70 px-3 py-2 text-xs text-rose-800">
+                  <span>服务器重装或更换 SSH 密钥后，可清除本地旧指纹记录并重新验证。</span>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleResetTestedHostKey()}
+                    className="dv-btn-danger h-7 shrink-0 px-2.5"
+                  >
+                    {resettingKey ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <ShieldAlert className="h-3.5 w-3.5" />
+                    )}
+                    重置指纹并重试
+                  </button>
+                </div>
+              )}
+            </div>
           )}
           </div>
 
@@ -429,7 +487,7 @@ export default function ServerModal({
             <button
               type="button"
               onClick={() => void handleTest()}
-              disabled={testing || saving}
+              disabled={busy}
               className="dv-btn-tint"
             >
               {testing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
@@ -437,10 +495,10 @@ export default function ServerModal({
             </button>
 
             <div className="flex items-center gap-2">
-              <button type="button" disabled={saving || testing} onClick={onClose} className="dv-btn-secondary">
+              <button type="button" disabled={busy} onClick={onClose} className="dv-btn-secondary">
                 取消
               </button>
-              <button type="submit" disabled={saving || testing} className="dv-btn-primary">
+              <button type="submit" disabled={busy} className="dv-btn-primary">
                 {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 {editingId ? '保存修改' : '添加主机'}
               </button>

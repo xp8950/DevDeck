@@ -5,17 +5,19 @@ import {
   Settings,
 } from 'lucide-react';
 import { api } from './api';
-import type {
-  ConfirmFn,
-  ContainerSummary,
-  Module,
-  NavIntent,
-  ServerInfo,
-  ServerView,
-  SettingsTab,
-  Tab,
+import {
+  LOCAL_SERVER_ID,
+  type AutoRefreshSec,
+  type ConfirmFn,
+  type ContainerSummary,
+  type Module,
+  type NavIntent,
+  type ServerInfo,
+  type ServerView,
+  type SettingsTab,
+  type Tab,
 } from './types';
-import { errorMessage } from './utils';
+import { errorMessage, isHostKeyMismatchError } from './utils';
 import AboutModal from './components/AboutModal';
 import AppSidebar from './components/AppSidebar';
 import CommandPalette from './components/CommandPalette';
@@ -26,6 +28,7 @@ import DevDeckLogo from './components/DevDeckLogo';
 import ErrorBoundary from './components/ErrorBoundary';
 import HostSwitcher from './components/HostSwitcher';
 import type { HostTermOpenRequest } from './components/HostTerminalDrawer';
+import Select from './components/Select';
 import ServerModal from './components/ServerModal';
 import ClickSpark from './components/fx/ClickSpark';
 import FpsBadge from './components/fx/FpsBadge';
@@ -43,9 +46,20 @@ const FilesView = lazy(() => import('./components/FilesView'));
 const WorkflowsView = lazy(() => import('./components/WorkflowsView'));
 const HostTerminalDrawer = lazy(() => import('./components/HostTerminalDrawer'));
 
-const LOCAL_ID = 'local';
+const LOCAL_ID = LOCAL_SERVER_ID;
 const SIDEBAR_STORAGE_KEY = 'devdeck_sidebar_collapsed';
 const FPS_STORAGE_KEY = 'devdeck_show_fps';
+const AUTO_REFRESH_STORAGE_KEY = 'devdeck_auto_refresh_sec';
+
+function readInitialAutoRefresh(): AutoRefreshSec {
+  try {
+    const raw = Number(localStorage.getItem(AUTO_REFRESH_STORAGE_KEY));
+    if (raw === 10 || raw === 30) return raw;
+  } catch {
+    // 忽略本地存储异常
+  }
+  return 0;
+}
 
 function readInitialShowFps(): boolean {
   try {
@@ -99,12 +113,15 @@ export default function App() {
   const [termOpenReq, setTermOpenReq] = useState<HostTermOpenRequest | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readInitialSidebarCollapsed);
   const [showFps, setShowFps] = useState<boolean>(readInitialShowFps);
+  const [autoRefreshSec, setAutoRefreshSec] = useState<AutoRefreshSec>(readInitialAutoRefresh);
   const [navState, setNavState] = useState<{ intent?: NavIntent; tick: number }>({ tick: 0 });
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [toast, setToast] = useState<{ id: number; ok: boolean; text: string } | null>(null);
 
   const activeServerIdRef = useRef<string>(LOCAL_ID);
   const hostReqRef = useRef(0);
+  const hostInFlightRef = useRef(false);
+  const resettingHostKeyRef = useRef(false);
   const termReqSeqRef = useRef(0);
   const toastSeqRef = useRef(0);
   const confirmResolveRef = useRef<((ok: boolean) => void) | null>(null);
@@ -124,6 +141,14 @@ export default function App() {
       // 忽略本地存储异常
     }
   }, [showFps]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(AUTO_REFRESH_STORAGE_KEY, String(autoRefreshSec));
+    } catch {
+      // 忽略本地存储异常
+    }
+  }, [autoRefreshSec]);
 
   useEffect(() => {
     activeServerIdRef.current = activeServerId;
@@ -223,26 +248,36 @@ export default function App() {
     [notify],
   );
 
-  const loadHostData = useCallback(async (srvId: string) => {
+  const loadHostData = useCallback(async (srvId: string, opts?: { silent?: boolean }) => {
+    const silent = Boolean(opts?.silent);
+    if (silent && hostInFlightRef.current) return;
     const reqId = ++hostReqRef.current;
-    setLoadingContainers(true);
-    setConnError('');
+    hostInFlightRef.current = true;
+    if (!silent) {
+      setLoadingContainers(true);
+    }
     try {
       const [info, list] = await Promise.all([api.getInfo(srvId), api.listContainers(srvId, true)]);
       if (reqId !== hostReqRef.current) return;
       setServerInfo(info);
       setContainers(list);
       setLoadedServerId(srvId);
+      setConnError('');
       setSelectedId((cur) => (cur && list.some((c) => c.id === cur) ? cur : list[0]?.id ?? null));
     } catch (e) {
       if (reqId !== hostReqRef.current) return;
-      setServerInfo(null);
-      setContainers([]);
-      setSelectedId(null);
-      setLoadedServerId(srvId);
-      setConnError(errorMessage(e));
+      if (!silent) {
+        setServerInfo(null);
+        setContainers([]);
+        setSelectedId(null);
+        setLoadedServerId(srvId);
+        setConnError(errorMessage(e));
+      }
     } finally {
-      if (reqId === hostReqRef.current) setLoadingContainers(false);
+      if (reqId === hostReqRef.current) {
+        hostInFlightRef.current = false;
+        if (!silent) setLoadingContainers(false);
+      }
     }
   }, []);
 
@@ -317,6 +352,51 @@ export default function App() {
 
   const isLocal = activeServerId === LOCAL_ID;
   const connected = !!effectiveServerInfo && !effectiveConnError;
+  const connectingHost = !isHostSynced || (loadingContainers && !connected && !effectiveConnError);
+
+  // 页面可见且主机已连通时按设定周期静默刷新容器状态，避免打断日志/终端/文件操作。
+  useEffect(() => {
+    if (autoRefreshSec <= 0 || !connected || module === 'workflows') return;
+    const ms = autoRefreshSec * 1000;
+    const id = window.setInterval(() => {
+      if (!document.hidden) {
+        void loadHostData(activeServerId, { silent: true });
+      }
+    }, ms);
+    return () => window.clearInterval(id);
+  }, [autoRefreshSec, connected, module, activeServerId, loadHostData]);
+
+  const handleResetActiveHostKey = useCallback(async () => {
+    if (resettingHostKeyRef.current) return;
+    const targetId = activeServerIdRef.current;
+    if (!targetId || targetId === LOCAL_ID) return;
+    const srv = servers.find((s) => s.id === targetId);
+    const label = srv ? `${srv.name} (${srv.host}:${srv.port})` : targetId;
+    resettingHostKeyRef.current = true;
+    try {
+      const ok = await confirm(
+        '重置 SSH 主机指纹',
+        `将从本地 known_hosts 移除「${label}」的旧指纹记录。请确认目标服务器确实重装或更换过密钥（排除中间人攻击风险）后再继续。`,
+        { confirmLabel: '确认重置并重连', danger: true },
+      );
+      if (!ok || activeServerIdRef.current !== targetId) return;
+      await api.resetServerHostKey(targetId);
+      if (activeServerIdRef.current !== targetId) return;
+      notify(true, '已清除本地旧指纹，正在重新连接…');
+      await loadHostData(targetId);
+    } catch (e) {
+      if (activeServerIdRef.current === targetId) {
+        notify(false, errorMessage(e, '重置主机指纹失败'));
+      }
+    } finally {
+      resettingHostKeyRef.current = false;
+    }
+  }, [servers, confirm, notify, loadHostData]);
+
+  const activeResetHostKey =
+    !isLocal && isHostKeyMismatchError(effectiveConnError)
+      ? () => void handleResetActiveHostKey()
+      : undefined;
 
   return (
     <div className="flex h-screen w-full flex-col overflow-hidden bg-white text-slate-900">
@@ -360,6 +440,20 @@ export default function App() {
 
         <div className="flex shrink-0 items-center gap-1.5">
           {(import.meta.env.DEV || showFps) && <FpsBadge />}
+          {module !== 'workflows' && module !== 'files' && (
+            <Select
+              size="xs"
+              align="right"
+              ariaLabel="容器列表自动刷新周期"
+              value={String(autoRefreshSec)}
+              onChange={(v) => setAutoRefreshSec(Number(v) as AutoRefreshSec)}
+              options={[
+                { value: '0', label: '自动 · 关' },
+                { value: '10', label: '每 10 秒' },
+                { value: '30', label: '每 30 秒' },
+              ]}
+            />
+          )}
           <button
             type="button"
             onClick={triggerRefresh}
@@ -403,6 +497,7 @@ export default function App() {
               <DashboardView
                 serverId={activeServerId}
                 isLocal={isLocal}
+                connecting={connectingHost}
                 serverInfo={effectiveServerInfo}
                 connError={effectiveConnError}
                 refreshTick={refreshTick}
@@ -411,6 +506,9 @@ export default function App() {
                 onNavigate={navigateModule}
                 onOpenCreateContainer={() => setCreateOpen(true)}
                 onOpenServers={() => openServers('create')}
+                onRetry={triggerRefresh}
+                retrying={loadingContainers}
+                onResetHostKey={activeResetHostKey}
                 onNotify={notify}
                 onConfirm={confirm}
               />
@@ -419,10 +517,16 @@ export default function App() {
             {module === 'logs' && (
               <LogsView
                 serverId={activeServerId}
+                isLocal={isLocal}
+                connecting={connectingHost}
+                retrying={loadingContainers}
                 connected={connected}
+                connError={effectiveConnError}
                 containers={effectiveContainers}
                 onOpenContainer={openContainer}
                 onOpenServers={() => openServers('create')}
+                onRetry={triggerRefresh}
+                onResetHostKey={activeResetHostKey}
               />
             )}
 
@@ -430,6 +534,8 @@ export default function App() {
               <StacksView
                 serverId={activeServerId}
                 isLocal={isLocal}
+                connecting={connectingHost}
+                retrying={loadingContainers}
                 connected={connected}
                 connError={effectiveConnError}
                 refreshTick={refreshTick}
@@ -437,6 +543,7 @@ export default function App() {
                 onOpenContainer={openContainer}
                 onAddServer={() => openServers('create')}
                 onRetry={triggerRefresh}
+                onResetHostKey={activeResetHostKey}
                 onNotify={notify}
                 onConfirm={confirm}
               />
@@ -446,6 +553,8 @@ export default function App() {
               <ImagesView
                 serverId={activeServerId}
                 isLocal={isLocal}
+                connecting={connectingHost}
+                retrying={loadingContainers}
                 connected={connected}
                 connError={effectiveConnError}
                 refreshTick={refreshTick}
@@ -453,6 +562,7 @@ export default function App() {
                 intentTick={navState.tick}
                 onAddServer={() => openServers('create')}
                 onRetry={triggerRefresh}
+                onResetHostKey={activeResetHostKey}
                 onNotify={notify}
                 onConfirm={confirm}
               />
@@ -461,6 +571,8 @@ export default function App() {
               <VolumesView
                 serverId={activeServerId}
                 isLocal={isLocal}
+                connecting={connectingHost}
+                retrying={loadingContainers}
                 connected={connected}
                 connError={effectiveConnError}
                 refreshTick={refreshTick}
@@ -468,6 +580,7 @@ export default function App() {
                 intentTick={navState.tick}
                 onAddServer={() => openServers('create')}
                 onRetry={triggerRefresh}
+                onResetHostKey={activeResetHostKey}
                 onNotify={notify}
                 onConfirm={confirm}
               />
@@ -476,11 +589,14 @@ export default function App() {
               <NetworksView
                 serverId={activeServerId}
                 isLocal={isLocal}
+                connecting={connectingHost}
+                retrying={loadingContainers}
                 connected={connected}
                 connError={effectiveConnError}
                 refreshTick={refreshTick}
                 onAddServer={() => openServers('create')}
                 onRetry={triggerRefresh}
+                onResetHostKey={activeResetHostKey}
                 onNotify={notify}
                 onConfirm={confirm}
               />
@@ -489,6 +605,8 @@ export default function App() {
               <FilesView
                 serverId={activeServerId}
                 isLocal={isLocal}
+                connecting={connectingHost}
+                retrying={loadingContainers}
                 connected={connected}
                 connError={effectiveConnError}
                 refreshTick={refreshTick}
@@ -496,6 +614,7 @@ export default function App() {
                 intentTick={navState.tick}
                 onAddServer={() => openServers('create')}
                 onRetry={triggerRefresh}
+                onResetHostKey={activeResetHostKey}
                 onOpenTerminal={(cwd) => openHostTerminal(activeServerId, cwd)}
                 onNotify={notify}
                 onConfirm={confirm}
@@ -532,6 +651,7 @@ export default function App() {
               onTabChange={setTab}
               onReloadHost={loadHostData}
               onAddServer={() => openServers('create')}
+              onResetHostKey={activeResetHostKey}
               onOpenCreateContainer={() => setCreateOpen(true)}
               onOpenFilePath={(path) => navigateModule('files', { filePath: path })}
               onNotify={notify}
@@ -610,7 +730,6 @@ export default function App() {
           key={toast.id}
           ok={toast.ok}
           text={toast.text}
-          positionClass={termDrawerOpen ? 'top-[52px]' : 'bottom-8'}
           onDismiss={() => setToast(null)}
         />
       )}

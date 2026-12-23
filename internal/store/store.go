@@ -240,6 +240,13 @@ func (s *Store) List() []ServerView {
 	return out
 }
 
+// Exists 判断指定 ID 的远程主机是否存在（不触发凭据解密）。
+func (s *Store) Exists(id string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return slices.ContainsFunc(s.servers, func(r storedServer) bool { return r.ID == id })
+}
+
 // Get 返回与 id 匹配的主机的已解密配置。
 func (s *Store) Get(id string) (ServerConfig, error) {
 	s.mu.RLock()

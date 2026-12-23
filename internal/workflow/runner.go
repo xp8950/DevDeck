@@ -19,20 +19,32 @@ import (
 )
 
 const (
-	defaultTailLines   = 2000
-	maxTailLines       = 10000
-	maxCmdOutputBytes  = 128 << 10
-	maxStepOutputBytes = 64 << 10
+	defaultTailLines    = 10000
+	maxTailLines        = 50000
+	maxRawStreamLines   = 100000
+	maxRetainedRawLines = 30000
+	maxLastRunLookback  = 7 * 24 * time.Hour
+	maxCmdOutputBytes   = 128 << 10
+	maxStepOutputBytes  = 64 << 10
 )
 
 var errStopStream = errors.New("stop stream limit reached")
 
 type runState struct {
-	wf         Workflow
-	runID      string
-	params     RunParams
-	snapshotID string
-	rawLogs    []logclean.RawLine
+	wf              Workflow
+	runID           string
+	params          RunParams
+	snapshotID      string
+	rawLogs         []logclean.RawLine
+	rawScanned      int
+	preSkippedDebug int
+	preSkippedBlank int
+}
+
+type resolvedLogWindow struct {
+	dockerTail  int
+	dockerSince string
+	label       string
 }
 
 // StartRun 校验写操作确认、保证同一工作流单实例运行，并启动异步执行。
@@ -137,8 +149,9 @@ func (s *Service) CancelAll() {
 	}
 }
 
-// Shutdown 取消所有活跃的工作流运行，并最多等待 timeout 让其完成持久化。
+// Shutdown 停止自动巡检调度器、取消所有活跃的工作流运行，并最多等待 timeout 让其完成持久化。
 func (s *Service) Shutdown(timeout time.Duration) {
+	s.stopScheduler()
 	s.CancelAll()
 	done := make(chan struct{})
 	go func() {
@@ -343,7 +356,9 @@ func (s *Service) runGitSnapshot(ctx context.Context, state *runState) (string, 
 	}
 	var prevSHA string
 	if err := s.db.ReadDB().QueryRowContext(ctx, `
-		SELECT head_sha FROM release_snapshots WHERE workflow_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1
+		SELECT head_sha FROM release_snapshots
+		WHERE workflow_id = ?
+		ORDER BY created_at DESC, rowid DESC LIMIT 1
 	`, state.wf.ID).Scan(&prevSHA); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", err
 	}
@@ -352,22 +367,241 @@ func (s *Service) runGitSnapshot(ctx context.Context, state *runState) (string, 
 	if err != nil {
 		return "", err
 	}
+	shortSHA := snap.HeadSHA
+	if len(shortSHA) > 8 {
+		shortSHA = shortSHA[:8]
+	}
+
+	// 在单一写事务内复查最新快照并立即将 snapshot_id 绑定到当前 workflow_runs 行，消除并发删除旧运行导致的级联误删竞态。
+	tx, err := s.db.WriteDB().BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var (
+		lastID     string
+		lastRepo   string
+		lastBranch string
+		lastSHA    string
+		lastDirty  int
+		lastDiff   string
+	)
+	if err := tx.QueryRowContext(ctx, `
+		SELECT id, repo_path, branch, head_sha, dirty_count, diff_stat
+		FROM release_snapshots
+		WHERE workflow_id = ?
+		ORDER BY created_at DESC, rowid DESC LIMIT 1
+	`, state.wf.ID).Scan(&lastID, &lastRepo, &lastBranch, &lastSHA, &lastDirty, &lastDiff); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+
+	if lastID != "" &&
+		snap.RepoPath == lastRepo &&
+		snap.Branch == lastBranch &&
+		snap.HeadSHA == lastSHA &&
+		snap.DirtyCount == lastDirty &&
+		snap.DiffStat == lastDiff {
+		if _, err := tx.ExecContext(ctx, `UPDATE workflow_runs SET snapshot_id = ? WHERE id = ?`, lastID, state.runID); err != nil {
+			return "", err
+		}
+		if err := tx.Commit(); err != nil {
+			return "", err
+		}
+		state.snapshotID = lastID
+		head := fmt.Sprintf("分支 %s @ %s · 未提交改动 %d 处 · 与上次快照一致（直接复用）",
+			snap.Branch, shortSHA, snap.DirtyCount)
+		if strings.TrimSpace(snap.DiffStat) == "" {
+			return head, nil
+		}
+		return head + "\n" + snap.DiffStat, nil
+	}
+
 	snapID := newID("snap")
 	commitsBytes, _ := json.Marshal(snap.Commits)
 	now := nowUTC()
-	if _, err := s.db.WriteDB().ExecContext(ctx, `
+	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO release_snapshots(id, workflow_id, run_id, repo_path, branch, head_sha, prev_sha, dirty_count, diff_stat, commits_json, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, snapID, state.wf.ID, state.runID, snap.RepoPath, snap.Branch, snap.HeadSHA, snap.PrevSHA, snap.DirtyCount, snap.DiffStat, string(commitsBytes), now); err != nil {
 		return "", err
 	}
-	state.snapshotID = snapID
-	shortSHA := snap.HeadSHA
-	if len(shortSHA) > 8 {
-		shortSHA = shortSHA[:8]
+	if _, err := tx.ExecContext(ctx, `UPDATE workflow_runs SET snapshot_id = ? WHERE id = ?`, snapID, state.runID); err != nil {
+		return "", err
 	}
-	return fmt.Sprintf("分支 %s @ %s · 未提交改动 %d 处 · 新增提交 %d 条\n%s",
-		snap.Branch, shortSHA, snap.DirtyCount, len(snap.Commits), snap.DiffStat), nil
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	state.snapshotID = snapID
+	head := fmt.Sprintf("分支 %s @ %s · 未提交改动 %d 处 · 新增提交 %d 条",
+		snap.Branch, shortSHA, snap.DirtyCount, len(snap.Commits))
+	if strings.TrimSpace(snap.DiffStat) == "" {
+		return head, nil
+	}
+	return head + "\n" + snap.DiffStat, nil
+}
+
+func shouldPreDropDebug(def Definition) bool {
+	hasClean := false
+	for _, st := range def.Steps {
+		if st.Type == StepLogCleanCluster {
+			hasClean = true
+			if st.DropDebug != nil && !*st.DropDebug {
+				return false
+			}
+		}
+	}
+	return hasClean
+}
+
+func humanSinceLabel(since string) string {
+	switch strings.ToLower(strings.TrimSpace(since)) {
+	case "15m":
+		return "近 15 分钟"
+	case "1h":
+		return "近 1 小时"
+	case "6h":
+		return "近 6 小时"
+	case "24h":
+		return "近 24 小时"
+	default:
+		return "近 " + since
+	}
+}
+
+func (s *Service) resolveLogWindow(ctx context.Context, state *runState, step StepDef) (resolvedLogWindow, error) {
+	explicitParamTail := state.params.Tail > 0
+	tail := state.params.Tail
+	if tail <= 0 {
+		tail = step.Tail
+	}
+	if tail <= 0 {
+		tail = defaultTailLines
+	}
+	if tail > maxTailLines {
+		tail = maxTailLines
+	}
+
+	since := strings.TrimSpace(state.params.Since)
+	if since == "" {
+		since = strings.TrimSpace(step.Since)
+	}
+
+	if strings.EqualFold(since, "last_run") {
+		var prevStarted string
+		err := s.db.ReadDB().QueryRowContext(ctx, `
+			SELECT r.started_at FROM workflow_runs r
+			WHERE r.workflow_id = ? AND r.id != ? AND r.status = 'succeeded'
+			  AND NOT EXISTS (
+				SELECT 1 FROM step_runs sr
+				WHERE sr.run_id = r.id AND sr.step_type = 'docker_log_collect' AND sr.status != 'succeeded'
+			  )
+			ORDER BY r.started_at DESC, r.rowid DESC LIMIT 1
+		`, state.wf.ID, state.runID).Scan(&prevStarted)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return resolvedLogWindow{}, err
+		}
+		if prevStarted == "" {
+			return resolvedLogWindow{
+				dockerTail:  tail,
+				dockerSince: "",
+				label:       fmt.Sprintf("首次运行，tail=%d", tail),
+			}, nil
+		}
+		dockerSince := prevStarted
+		label := "自上次运行以来"
+		if t, parseErr := time.Parse(time.RFC3339Nano, prevStarted); parseErr == nil {
+			earliest := time.Now().UTC().Add(-maxLastRunLookback)
+			if t.Before(earliest) {
+				dockerSince = earliest.Format(utcNanoLayout)
+				label = "自近 7 天以来（上次运行较早）"
+			} else {
+				label = fmt.Sprintf("自上次运行（%s）以来", t.Local().Format("01-02 15:04"))
+			}
+		}
+		// 传入 maxRawStreamLines 让 Docker Engine 在 [since, now] 内从最新末尾截取，避免超长窗口从最旧端提前中断丢失最新日志。
+		dockerTail := maxRawStreamLines
+		if explicitParamTail {
+			dockerTail = tail
+			label = fmt.Sprintf("%s · 限 %d 行", label, tail)
+		}
+		return resolvedLogWindow{
+			dockerTail:  dockerTail,
+			dockerSince: dockerSince,
+			label:       label,
+		}, nil
+	}
+
+	if since != "" {
+		dockerTail := maxRawStreamLines
+		label := humanSinceLabel(since)
+		if explicitParamTail {
+			dockerTail = tail
+			label = fmt.Sprintf("%s · 限 %d 行", label, tail)
+		}
+		return resolvedLogWindow{
+			dockerTail:  dockerTail,
+			dockerSince: since,
+			label:       label,
+		}, nil
+	}
+
+	return resolvedLogWindow{
+		dockerTail:  tail,
+		dockerSince: "",
+		label:       fmt.Sprintf("tail=%d", tail),
+	}, nil
+}
+
+func formatCleanSummary(rawScanned, preSkippedDebug, preSkippedBlank int, stats logclean.CleanStats, clusters []logclean.Cluster) string {
+	errCnt, warnCnt, infoCnt := 0, 0, 0
+	for _, c := range clusters {
+		switch c.Severity {
+		case "ERR":
+			errCnt++
+		case "WARN":
+			warnCnt++
+		default:
+			infoCnt++
+		}
+	}
+	total := rawScanned
+	if total < stats.TotalLines {
+		total = stats.TotalLines
+	}
+	skippedDebugBlank := preSkippedDebug + preSkippedBlank + stats.DroppedDebug + stats.DroppedBlank
+	skippedNoise := stats.DroppedNoise
+
+	var filterParts []string
+	if skippedDebugBlank > 0 || skippedNoise == 0 {
+		filterParts = append(filterParts, fmt.Sprintf("跳过 DEBUG/空行 %d 行", skippedDebugBlank))
+	}
+	if skippedNoise > 0 {
+		filterParts = append(filterParts, fmt.Sprintf("规则过滤 %d 行", skippedNoise))
+	}
+	spanPart := ""
+	if span := logclean.FormatTimeSpan(stats.FirstEventTS, stats.LastEventTS); span != "" {
+		spanPart = "（" + span + "）"
+	}
+	return fmt.Sprintf("扫描 %d 行 → %s，保留有效日志 %d 条%s → 聚出 %d 个模板簇（ERR %d / WARN %d / INFO %d）",
+		total, strings.Join(filterParts, " · "), stats.KeptEvents, spanPart, len(clusters), errCnt, warnCnt, infoCnt)
+}
+
+func appendRetainedSliding(buf []logclean.RawLine, item logclean.RawLine, capLimit int) []logclean.RawLine {
+	if capLimit <= 0 {
+		return buf
+	}
+	if len(buf) < capLimit {
+		return append(buf, item)
+	}
+	// 当保留行数达到上限时，按半窗口批量前移以均摊 O(1) 开销并始终保留最新末尾日志。
+	drop := max(capLimit/4, 1)
+	if drop > len(buf) {
+		drop = len(buf)
+	}
+	copy(buf, buf[drop:])
+	buf = buf[:len(buf)-drop]
+	return append(buf, item)
 }
 
 func (s *Service) runDockerLogCollect(ctx context.Context, state *runState, step StepDef) (string, error) {
@@ -383,19 +617,9 @@ func (s *Service) runDockerLogCollect(ctx context.Context, state *runState, step
 		return "", errors.New("尚未配置目标容器名称")
 	}
 
-	tail := state.params.Tail
-	if tail <= 0 {
-		tail = step.Tail
-	}
-	if tail <= 0 {
-		tail = defaultTailLines
-	}
-	if tail > maxTailLines {
-		tail = maxTailLines
-	}
-	since := strings.TrimSpace(state.params.Since)
-	if since == "" {
-		since = strings.TrimSpace(step.Since)
+	win, err := s.resolveLogWindow(ctx, state, step)
+	if err != nil {
+		return "", err
 	}
 
 	client, err := s.mgr.GetClient(ctx, serverID)
@@ -404,45 +628,69 @@ func (s *Service) runDockerLogCollect(ctx context.Context, state *runState, step
 	}
 	detail, err := client.InspectContainer(ctx, containerName)
 	if err != nil {
-		s.mgr.InvalidateIfBroken(serverID, err)
+		s.mgr.InvalidateClientIfBroken(serverID, client, err)
 		return "", fmt.Errorf("查询容器 %s 失败: %w", containerName, err)
 	}
-	body, err := client.OpenLogsSince(ctx, detail.ID, false, tail, true, since)
+	body, err := client.OpenLogsSince(ctx, detail.ID, false, win.dockerTail, true, win.dockerSince)
 	if err != nil {
-		s.mgr.InvalidateIfBroken(serverID, err)
+		s.mgr.InvalidateClientIfBroken(serverID, client, err)
 		return "", fmt.Errorf("拉取容器日志失败: %w", err)
 	}
 	defer body.Close()
 
-	collected := make([]logclean.RawLine, 0, min(tail, 512))
+	sf := logclean.NewStreamFilter(shouldPreDropDebug(state.wf.Definition))
+	collected := make([]logclean.RawLine, 0, 512)
+	rawScanned := 0
+	preDebug := 0
+	preBlank := 0
+	evictedOld := false
 	err = docker.StreamLogs(body, detail.Tty, func(e docker.LogEntry) error {
-		if len(collected) >= maxTailLines {
+		rawScanned++
+		keep, kind := sf.Keep(e.Line)
+		if keep {
+			if len(collected) >= maxRetainedRawLines {
+				evictedOld = true
+			}
+			collected = appendRetainedSliding(collected, logclean.RawLine{
+				Stream:    e.Stream,
+				Timestamp: e.Timestamp,
+				Line:      e.Line,
+			}, maxRetainedRawLines)
+		} else if kind == logclean.DropDebug {
+			preDebug++
+		} else {
+			preBlank++
+		}
+		if rawScanned >= maxRawStreamLines {
 			return errStopStream
 		}
-		collected = append(collected, logclean.RawLine{
-			Stream:    e.Stream,
-			Timestamp: e.Timestamp,
-			Line:      e.Line,
-		})
 		return nil
 	})
 	if err != nil && !errors.Is(err, errStopStream) {
-		s.mgr.InvalidateIfBroken(serverID, err)
+		s.mgr.InvalidateClientIfBroken(serverID, client, err)
 		return "", err
 	}
 	state.rawLogs = collected
-	return fmt.Sprintf("已从容器 %s 拉取 %d 行原始日志（tail=%d）", containerName, len(collected), tail), nil
+	state.rawScanned = rawScanned
+	state.preSkippedDebug = preDebug
+	state.preSkippedBlank = preBlank
+	if evictedOld {
+		return fmt.Sprintf("已从容器 %s 扫描 %d 行原始日志（%s，保留最新有效候选 %d 行）",
+			containerName, rawScanned, win.label, len(collected)), nil
+	}
+	return fmt.Sprintf("已从容器 %s 扫描 %d 行原始日志（%s，预留有效候选 %d 行）",
+		containerName, rawScanned, win.label, len(collected)), nil
 }
 
 func (s *Service) runLogCleanCluster(ctx context.Context, state *runState, step StepDef) (string, error) {
-	if len(state.rawLogs) == 0 {
-		return "无日志行可供清洗", nil
+	if len(state.rawLogs) == 0 && state.rawScanned == 0 {
+		return "当前窗口内无新日志行可供清洗", nil
 	}
 	dropDebug := true
 	if step.DropDebug != nil {
 		dropDebug = *step.DropDebug
 	}
-	clusters, dropped, err := logclean.Process(state.rawLogs, logclean.CleanOptions{
+	clusters, stats, err := logclean.ProcessWithStats(state.rawLogs, logclean.CleanOptions{
 		DropDebug:     dropDebug,
 		NoisePatterns: step.NoisePatterns,
 		MaxClusters:   step.MaxClusters,
@@ -453,25 +701,7 @@ func (s *Service) runLogCleanCluster(ctx context.Context, state *runState, step 
 	if err := s.persistClusters(ctx, state.wf, state.runID, state.snapshotID, clusters); err != nil {
 		return "", err
 	}
-	errCnt, warnCnt, infoCnt := 0, 0, 0
-	for _, c := range clusters {
-		switch c.Severity {
-		case "ERR":
-			errCnt++
-		case "WARN":
-			warnCnt++
-		default:
-			infoCnt++
-		}
-	}
-	total := len(state.rawLogs)
-	kept := total - dropped
-	if kept < 0 {
-		kept = 0
-	}
-	pct := float64(dropped) * 100 / float64(total)
-	return fmt.Sprintf("原始 %d 行 → 已过滤噪声 %d 行（%.1f%%），保留 %d 行 → 聚出 %d 个模板簇（ERR %d / WARN %d / INFO %d）",
-		total, dropped, pct, kept, len(clusters), errCnt, warnCnt, infoCnt), nil
+	return formatCleanSummary(state.rawScanned, state.preSkippedDebug, state.preSkippedBlank, stats, clusters), nil
 }
 
 func runLocalCmd(ctx context.Context, step StepDef) (string, error) {

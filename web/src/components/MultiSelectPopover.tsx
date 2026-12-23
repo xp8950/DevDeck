@@ -27,7 +27,7 @@ interface Props {
   onToggle: (id: string) => void;
 }
 
-/** 可复用的可搜索多选下拉框，适用于日志、编排或后续 Git 筛选。 */
+/** 可复用的可搜索多选下拉框，适用于多容器日志订阅与列表筛选。 */
 export default function MultiSelectPopover({
   label,
   options,

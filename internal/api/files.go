@@ -24,11 +24,15 @@ func (s *Server) registerFileRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/servers/{id}/files/upload", s.handleFileUpload)
 	mux.HandleFunc("POST /api/servers/{id}/files/mkdir", s.handleFileMkdir)
 	mux.HandleFunc("POST /api/servers/{id}/files/rename", s.handleFileRename)
+	mux.HandleFunc("POST /api/servers/{id}/files/chmod", s.handleFileChmod)
 	mux.HandleFunc("POST /api/servers/{id}/files/delete", s.handleFileDeleteBatch)
 	mux.HandleFunc("DELETE /api/servers/{id}/files", s.handleFileDelete)
+	mux.HandleFunc("GET /api/servers/{id}/files/bookmarks", s.handleListFileBookmarks)
+	mux.HandleFunc("POST /api/servers/{id}/files/bookmarks", s.handleAddFileBookmark)
+	mux.HandleFunc("DELETE /api/servers/{id}/files/bookmarks/{bid}", s.handleDeleteFileBookmark)
 }
 
-func (s *Server) writeSFTPError(w http.ResponseWriter, serverID string, err error) {
+func (s *Server) writeSFTPError(w http.ResponseWriter, serverID string, c *docker.Client, err error) {
 	var badInput *docker.BadInputError
 	switch {
 	case errors.Is(err, docker.ErrSFTPUnsupported):
@@ -44,7 +48,7 @@ func (s *Server) writeSFTPError(w http.ResponseWriter, serverID string, err erro
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		writeError(w, http.StatusGatewayTimeout, "操作已取消或超时")
 	default:
-		s.maybeInvalidate(serverID, err)
+		s.maybeInvalidateClient(serverID, c, err)
 		writeError(w, http.StatusBadGateway, err.Error())
 	}
 }
@@ -77,7 +81,7 @@ func (s *Server) withSFTPClient(
 		return
 	}
 	if err := fn(ctx, c); err != nil {
-		s.writeSFTPError(w, id, err)
+		s.writeSFTPError(w, id, c, err)
 	}
 }
 
@@ -123,9 +127,9 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 		tw := &trackingResponseWriter{ResponseWriter: w}
 		if _, err := io.Copy(tw, rc); err != nil {
 			log.Printf("SFTP 流式下载中断 (%s): %v", resolved, err)
-			// 仅在上游 SFTP 读取失败时剔除共享连接，客户端断开下载不影响其他会话。
-			if tw.writeErr == nil {
-				s.maybeInvalidate(r.PathValue("id"), err)
+			// 仅在上游 SFTP 读取失败且非本地取消下载时剔除共享连接，客户端断开下载不影响其他会话。
+			if tw.writeErr == nil && r.Context().Err() == nil {
+				s.maybeInvalidateClient(r.PathValue("id"), c, err)
 			}
 		}
 		return nil
@@ -173,7 +177,8 @@ func (s *Server) handleFileWrite(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
-	dir := strings.TrimSpace(r.URL.Query().Get("dir"))
+	dir := r.URL.Query().Get("dir")
+	relPath := r.URL.Query().Get("relPath")
 	overwrite := queryBool(r, "overwrite")
 	s.withSFTPClient(w, r, 30*time.Minute, func(ctx context.Context, c *docker.Client) error {
 		mr, err := r.MultipartReader()
@@ -194,7 +199,13 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 			}
 			if part.FormName() == "dir" && dir == "" {
 				b, _ := io.ReadAll(io.LimitReader(part, 4096))
-				dir = strings.TrimSpace(string(b))
+				dir = string(b)
+				_ = part.Close()
+				continue
+			}
+			if part.FormName() == "relPath" && relPath == "" {
+				b, _ := io.ReadAll(io.LimitReader(part, 4096))
+				relPath = string(b)
 				_ = part.Close()
 				continue
 			}
@@ -202,8 +213,16 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 				_ = part.Close()
 				continue
 			}
+			targetRel := part.FileName()
+			if relPath != "" {
+				if len(uploaded) > 0 {
+					_ = part.Close()
+					return &docker.BadInputError{Message: "指定 relPath 时单次请求仅支持上传单个文件"}
+				}
+				targetRel = relPath
+			}
 			pr := &trackingReader{r: part}
-			entry, upErr := c.UploadFileStream(ctx, dir, part.FileName(), pr, overwrite)
+			entry, upErr := c.UploadFileStream(ctx, dir, targetRel, pr, overwrite)
 			_ = part.Close()
 			if upErr != nil {
 				if pr.readErr != nil {
@@ -223,9 +242,29 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleFileMkdir(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Path string `json:"path"`
+		Path    string `json:"path"`
+		Dir     string `json:"dir"`
+		RelPath string `json:"relPath"`
 	}
 	if !decodeJSON(w, r, 64<<10, &body) {
+		return
+	}
+	if body.RelPath != "" {
+		if strings.TrimSpace(body.Dir) == "" {
+			writeError(w, http.StatusBadRequest, "基准目录 dir 不能为空")
+			return
+		}
+		s.withSFTPClient(w, r, 30*time.Second, func(ctx context.Context, c *docker.Client) error {
+			if err := c.MakeUploadDir(ctx, body.Dir, body.RelPath); err != nil {
+				return err
+			}
+			writeJSON(w, http.StatusCreated, map[string]string{
+				"status":  "ok",
+				"path":    path.Join(body.Dir, body.RelPath),
+				"relPath": body.RelPath,
+			})
+			return nil
+		})
 		return
 	}
 	if strings.TrimSpace(body.Path) == "" {
@@ -262,15 +301,37 @@ func (s *Server) handleFileRename(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleFileChmod(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path string `json:"path"`
+		Mode string `json:"mode"`
+	}
+	if !decodeJSON(w, r, 64<<10, &body) {
+		return
+	}
+	if strings.TrimSpace(body.Path) == "" || strings.TrimSpace(body.Mode) == "" {
+		writeError(w, http.StatusBadRequest, "文件路径与权限值均不能为空")
+		return
+	}
+	s.withSFTPClient(w, r, 30*time.Second, func(ctx context.Context, c *docker.Client) error {
+		entry, err := c.ChmodFile(ctx, body.Path, body.Mode)
+		if err != nil {
+			return err
+		}
+		writeJSON(w, http.StatusOK, entry)
+		return nil
+	})
+}
+
 func (s *Server) handleFileDelete(w http.ResponseWriter, r *http.Request) {
-	target := strings.TrimSpace(r.URL.Query().Get("path"))
-	if target == "" {
+	rawTarget := r.URL.Query().Get("path")
+	if strings.TrimSpace(rawTarget) == "" {
 		writeError(w, http.StatusBadRequest, "缺少待删除路径参数 path")
 		return
 	}
 	recursive := queryBool(r, "recursive")
 	s.withSFTPClient(w, r, 30*time.Minute, func(ctx context.Context, c *docker.Client) error {
-		if err := c.DeleteFile(ctx, target, recursive); err != nil {
+		if err := c.DeleteFile(ctx, rawTarget, recursive); err != nil {
 			return err
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -297,7 +358,7 @@ func (s *Server) handleFileDeleteBatch(w http.ResponseWriter, r *http.Request) {
 	s.withSFTPClient(w, r, 30*time.Minute, func(ctx context.Context, c *docker.Client) error {
 		res := c.DeleteFiles(ctx, body.Paths, body.Recursive)
 		for _, f := range res.Failed {
-			s.maybeInvalidate(r.PathValue("id"), errors.New(f.Error))
+			s.maybeInvalidateClient(r.PathValue("id"), c, errors.New(f.Error))
 		}
 		writeJSON(w, http.StatusOK, res)
 		return nil

@@ -1,9 +1,21 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ChevronDown, ChevronRight, Loader2, Workflow } from 'lucide-react';
 import { api } from '../api';
-import type { ServerView, WorkflowDefinition, WorkflowInput, WorkflowItem } from '../types';
-import { errorMessage } from '../utils';
-import { applyWorkflowForm, readWorkflowForm, type WorkflowFormState } from '../workflowDef';
+import type {
+  ContainerSummary,
+  ServerView,
+  WorkflowDefinition,
+  WorkflowInput,
+  WorkflowItem,
+} from '../types';
+import { errorMessage, stateBadge } from '../utils';
+import {
+  DEFAULT_TAIL_LINES,
+  applyWorkflowForm,
+  hasWriteStepsInDef,
+  readWorkflowForm,
+  type WorkflowFormState,
+} from '../workflowDef';
 import InlineAlert from './InlineAlert';
 import Modal from './Modal';
 import Select from './Select';
@@ -21,7 +33,7 @@ interface Props {
 const DEFAULT_DEF: WorkflowDefinition = {
   steps: [
     { id: 'git', name: '采集 Git 变更快照（只读）', type: 'git_snapshot', timeoutSec: 20, continueOnError: true },
-    { id: 'collect', name: '采集容器日志', type: 'docker_log_collect', tail: 2000, timeoutSec: 30, maxRetries: 1 },
+    { id: 'collect', name: '采集容器日志', type: 'docker_log_collect', tail: DEFAULT_TAIL_LINES, timeoutSec: 30, maxRetries: 1 },
     { id: 'clean', name: '日志清洗脱敏与聚类', type: 'log_clean_cluster', dropDebug: true, maxClusters: 200, timeoutSec: 20 },
   ],
   edges: [
@@ -37,7 +49,12 @@ function parseDefSafe(text: string): WorkflowDefinition | null {
       return null;
     }
     const parsed = raw as WorkflowDefinition;
+    const autoIntervalMin =
+      typeof parsed.autoIntervalMin === 'number' && parsed.autoIntervalMin >= 5
+        ? Math.round(parsed.autoIntervalMin)
+        : undefined;
     return {
+      ...(autoIntervalMin ? { autoIntervalMin } : {}),
       steps: parsed.steps,
       edges: Array.isArray(parsed.edges) ? parsed.edges : [],
     };
@@ -64,8 +81,13 @@ export default function WorkflowModal({
   const [showAdvancedJson, setShowAdvancedJson] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [containerOptions, setContainerOptions] = useState<ContainerSummary[]>([]);
+  const [loadingContainers, setLoadingContainers] = useState(false);
+  const [containerFetchFailed, setContainerFetchFailed] = useState(false);
+  const [manualContainerMode, setManualContainerMode] = useState(false);
   const wasOpenRef = useRef(false);
   const lastEditIdRef = useRef<string | null>(null);
+  const ctrReqSeqRef = useRef(0);
 
   useEffect(() => {
     if (!open) {
@@ -81,6 +103,7 @@ export default function WorkflowModal({
     lastEditIdRef.current = editId;
     setError('');
     setShowAdvancedJson(false);
+    setManualContainerMode(false);
     if (editing) {
       setName(editing.name);
       setProjectKind(editing.projectKind);
@@ -100,9 +123,40 @@ export default function WorkflowModal({
     }
   }, [open, editing, defaultServerId]);
 
+  // 选中目标主机后自动拉取容器列表供下拉选择；切换/清空/关闭时递增序列号并清空旧列表。
+  useEffect(() => {
+    const seq = ++ctrReqSeqRef.current;
+    setContainerOptions([]);
+    setContainerFetchFailed(false);
+    setManualContainerMode(false);
+    if (!open || !serverId) {
+      setLoadingContainers(false);
+      return;
+    }
+    setLoadingContainers(true);
+    void api
+      .listContainers(serverId, true)
+      .then((list) => {
+        if (seq !== ctrReqSeqRef.current) return;
+        setContainerOptions(list);
+      })
+      .catch(() => {
+        if (seq !== ctrReqSeqRef.current) return;
+        setContainerOptions([]);
+        setContainerFetchFailed(true);
+      })
+      .finally(() => {
+        if (seq === ctrReqSeqRef.current) setLoadingContainers(false);
+      });
+    return () => {
+      ctrReqSeqRef.current++;
+    };
+  }, [open, serverId]);
+
   const parsedCurrentDef = parseDefSafe(defText);
   const hasCollectStep = parsedCurrentDef?.steps.some((s) => s.type === 'docker_log_collect') ?? false;
   const hasCleanStep = parsedCurrentDef?.steps.some((s) => s.type === 'log_clean_cluster') ?? false;
+  const hasWriteSteps = parsedCurrentDef ? hasWriteStepsInDef(parsedCurrentDef) : false;
 
   const updateFormPatch = (patch: Partial<WorkflowFormState>) => {
     const base = parseDefSafe(defText);
@@ -164,9 +218,22 @@ export default function WorkflowModal({
   const defLineCount = defText ? defText.split('\n').length : 0;
   const hasMissingServer =
     Boolean(serverId) && serverId !== 'local' && !servers.some((s) => s.id === serverId);
-  const tailOptions = ['500', '2000', '5000', '10000'];
+  const tailOptions = ['2000', '10000', '30000', '50000'];
   if (formState.tail && !tailOptions.includes(formState.tail)) {
     tailOptions.push(formState.tail);
+  }
+  const autoOptions = [
+    { value: '0', label: '关闭（仅手动）' },
+    { value: '30', label: '每 30 分钟' },
+    { value: '60', label: '每 1 小时' },
+    { value: '360', label: '每 6 小时' },
+  ];
+  if (
+    formState.autoIntervalMin &&
+    formState.autoIntervalMin !== '0' &&
+    !autoOptions.some((o) => o.value === formState.autoIntervalMin)
+  ) {
+    autoOptions.push({ value: formState.autoIntervalMin, label: `每 ${formState.autoIntervalMin} 分钟` });
   }
 
   return (
@@ -177,6 +244,7 @@ export default function WorkflowModal({
       icon={<Workflow className="h-4 w-4" />}
       maxWidthClass="max-w-2xl"
       closeLabel="关闭工作流弹窗"
+      closeDisabled={saving}
       onClose={() => {
         if (!saving) onClose();
       }}
@@ -238,17 +306,55 @@ export default function WorkflowModal({
               />
             </div>
             <div>
-              <label htmlFor="wf-ctr" className="mb-1 block text-xs font-semibold text-slate-700">
-                目标容器名
-              </label>
-              <input
-                id="wf-ctr"
-                type="text"
-                placeholder="例如：my-service-prod"
-                value={containerName}
-                onChange={(e) => setContainerName(e.target.value)}
-                className="dv-input font-mono-code h-9 w-full px-3"
-              />
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <label htmlFor="wf-ctr" className="text-xs font-semibold text-slate-700">
+                  目标容器名
+                </label>
+                {loadingContainers ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    获取容器…
+                  </span>
+                ) : containerOptions.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setManualContainerMode((v) => !v)}
+                    className="text-[11px] font-medium text-[#2563EB] hover:underline"
+                  >
+                    {manualContainerMode ? '从列表选择' : '手动输入'}
+                  </button>
+                ) : containerFetchFailed && serverId ? (
+                  <span className="text-[11px] text-slate-400">主机暂未连通，支持手动输入</span>
+                ) : null}
+              </div>
+              {containerOptions.length > 0 && !manualContainerMode ? (
+                <Select
+                  id="wf-ctr"
+                  size="md"
+                  fullWidth
+                  value={containerName}
+                  onChange={setContainerName}
+                  options={[
+                    { value: '', label: '请选择目标容器…' },
+                    ...(containerName && !containerOptions.some((c) => c.name === containerName)
+                      ? [{ value: containerName, label: `${containerName}（当前配置）` }]
+                      : []),
+                    ...containerOptions.map((c) => ({
+                      value: c.name,
+                      label: `${c.name} (${stateBadge(c.state, c.status).label})`,
+                    })),
+                  ]}
+                />
+              ) : (
+                <input
+                  id="wf-ctr"
+                  type="text"
+                  placeholder="例如：my-service-prod"
+                  value={containerName}
+                  onChange={(e) => setContainerName(e.target.value)}
+                  className="dv-input font-mono-code h-9 w-full px-3"
+                />
+              )}
             </div>
             <div className="sm:col-span-2">
               <label htmlFor="wf-repo" className="mb-1 block text-xs font-semibold text-slate-700">
@@ -275,7 +381,7 @@ export default function WorkflowModal({
               )}
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div>
                 <label htmlFor="wf-tail" className="mb-1 block text-[11px] font-semibold text-slate-600">
                   默认日志行数
@@ -303,11 +409,26 @@ export default function WorkflowModal({
                   onChange={(v) => updateFormPatch({ since: v })}
                   options={[
                     { value: '', label: '不限时间' },
+                    { value: 'last_run', label: '自上次运行' },
                     { value: '15m', label: '近 15 分钟' },
                     { value: '1h', label: '近 1 小时' },
                     { value: '6h', label: '近 6 小时' },
                     { value: '24h', label: '近 24 小时' },
                   ]}
+                />
+              </div>
+              <div title={hasWriteSteps ? '含写操作步骤的工作流不支持开启自动巡检' : undefined}>
+                <label htmlFor="wf-auto" className="mb-1 block text-[11px] font-semibold text-slate-600">
+                  自动巡检
+                </label>
+                <Select
+                  id="wf-auto"
+                  size="md"
+                  fullWidth
+                  disabled={!parsedCurrentDef || hasWriteSteps}
+                  value={hasWriteSteps ? '0' : formState.autoIntervalMin}
+                  onChange={(v) => updateFormPatch({ autoIntervalMin: v })}
+                  options={autoOptions}
                 />
               </div>
             </div>

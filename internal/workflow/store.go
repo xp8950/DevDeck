@@ -32,11 +32,14 @@ type Service struct {
 	db  *db.DB
 	mgr *docker.Manager
 
-	mu       sync.Mutex
-	wg       sync.WaitGroup
-	running  map[string]activeRun // 按 workflowID 索引
-	deleting map[string]struct{}  // 正在删除中的 workflowID，防止 StartRun 并发插入
-	byRunID  map[string]string    // runID -> workflowID
+	mu              sync.Mutex
+	wg              sync.WaitGroup
+	running         map[string]activeRun // 按 workflowID 索引
+	deleting        map[string]struct{}  // 正在删除中的 workflowID，防止 StartRun 并发插入
+	byRunID         map[string]string    // runID -> workflowID
+	lastAutoAttempt map[string]time.Time // workflowID -> 最近一次自动巡检调度尝试时间
+	schedCancel     context.CancelFunc
+	schedDone       chan struct{}
 }
 
 type activeRun struct {
@@ -47,11 +50,12 @@ type activeRun struct {
 // NewService 使用 database 和 Docker 管理器创建工作流服务。
 func NewService(database *db.DB, mgr *docker.Manager) *Service {
 	return &Service{
-		db:       database,
-		mgr:      mgr,
-		running:  make(map[string]activeRun),
-		deleting: make(map[string]struct{}),
-		byRunID:  make(map[string]string),
+		db:              database,
+		mgr:             mgr,
+		running:         make(map[string]activeRun),
+		deleting:        make(map[string]struct{}),
+		byRunID:         make(map[string]string),
+		lastAutoAttempt: make(map[string]time.Time),
 	}
 }
 
@@ -76,6 +80,12 @@ func boolPtr(b bool) *bool { return &b }
 func ValidateDefinition(def Definition) ([]StepDef, error) {
 	if len(def.Steps) == 0 {
 		return nil, errors.New("工作流至少需要一个步骤")
+	}
+	if def.AutoIntervalMin < 0 || (def.AutoIntervalMin > 0 && def.AutoIntervalMin < 5) || def.AutoIntervalMin > 1440 {
+		return nil, errors.New("自动巡检间隔需为关闭（0）或 5~1440 分钟")
+	}
+	if def.AutoIntervalMin > 0 && hasWriteSteps(def) {
+		return nil, errors.New("包含写操作步骤的工作流禁止开启自动巡检")
 	}
 	byID := make(map[string]StepDef, len(def.Steps))
 	inDeg := make(map[string]int, len(def.Steps))
@@ -174,7 +184,7 @@ func (s *Service) SeedDefaults(ctx context.Context) error {
 				ProjectKind: "generic",
 				Definition: Definition{
 					Steps: []StepDef{
-						{ID: "collect", Name: "采集容器日志", Type: StepDockerLogCollect, Tail: 1000, TimeoutSec: 30},
+						{ID: "collect", Name: "采集容器日志", Type: StepDockerLogCollect, Tail: 10000, TimeoutSec: 30},
 						{ID: "clean", Name: "清洗脱敏与聚类", Type: StepLogCleanCluster, DropDebug: boolPtr(true), MaxClusters: 200, TimeoutSec: 20},
 					},
 					Edges: []EdgeDef{{From: "collect", To: "clean"}},
@@ -206,6 +216,9 @@ func prepareWorkflowInput(in *WorkflowInput) (name, kind, repo, serverID, contai
 	if name == "" {
 		return "", "", "", "", "", nil, errors.New("工作流名称不能为空")
 	}
+	if in.AutoIntervalMin != nil {
+		in.Definition.AutoIntervalMin = *in.AutoIntervalMin
+	}
 	if _, err = ValidateDefinition(in.Definition); err != nil {
 		return "", "", "", "", "", nil, err
 	}
@@ -221,7 +234,11 @@ func prepareWorkflowInput(in *WorkflowInput) (name, kind, repo, serverID, contai
 		ed.To = strings.TrimSpace(ed.To)
 		edges[i] = ed
 	}
-	in.Definition = Definition{Steps: steps, Edges: edges}
+	in.Definition = Definition{
+		AutoIntervalMin: in.Definition.AutoIntervalMin,
+		Steps:           steps,
+		Edges:           edges,
+	}
 	kind = strings.TrimSpace(in.ProjectKind)
 	if kind == "" {
 		kind = "generic"
@@ -241,16 +258,17 @@ func (s *Service) CreateWorkflow(ctx context.Context, in WorkflowInput) (Workflo
 	}
 	now := nowUTC()
 	wf := Workflow{
-		ID:            newID("wf"),
-		Name:          name,
-		ProjectKind:   kind,
-		RepoPath:      repo,
-		ServerID:      serverID,
-		ContainerName: containerName,
-		Definition:    in.Definition,
-		CreatedAt:     now,
-		UpdatedAt:     now,
-		HasWriteSteps: hasWriteSteps(in.Definition),
+		ID:              newID("wf"),
+		Name:            name,
+		ProjectKind:     kind,
+		RepoPath:        repo,
+		ServerID:        serverID,
+		ContainerName:   containerName,
+		AutoIntervalMin: in.Definition.AutoIntervalMin,
+		Definition:      in.Definition,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+		HasWriteSteps:   hasWriteSteps(in.Definition),
 	}
 	if _, err := s.db.WriteDB().ExecContext(ctx, `
 		INSERT INTO workflows(id, name, project_kind, repo_path, server_id, container_name, definition_json, created_at, updated_at)
@@ -283,6 +301,9 @@ func (s *Service) UpdateWorkflow(ctx context.Context, id string, in WorkflowInpu
 	if affected == 0 {
 		return Workflow{}, ErrNotFound
 	}
+	s.mu.Lock()
+	delete(s.lastAutoAttempt, id)
+	s.mu.Unlock()
 	return s.GetWorkflow(ctx, id)
 }
 
@@ -302,6 +323,7 @@ func (s *Service) DeleteWorkflow(ctx context.Context, id string) error {
 	defer func() {
 		s.mu.Lock()
 		delete(s.deleting, id)
+		delete(s.lastAutoAttempt, id)
 		s.mu.Unlock()
 	}()
 
@@ -356,6 +378,9 @@ func scanWorkflow(sc rowScanner) (Workflow, error) {
 		wf.Definition.Edges = []EdgeDef{}
 	}
 	wf.HasWriteSteps = hasWriteSteps(wf.Definition)
+	if !wf.HasWriteSteps && wf.Definition.AutoIntervalMin > 0 {
+		wf.AutoIntervalMin = wf.Definition.AutoIntervalMin
+	}
 	return wf, nil
 }
 
@@ -655,6 +680,9 @@ func getRunClustersWithDiffTx(ctx context.Context, tx *sql.Tx, workflowID, runID
 		}
 	}
 	for _, p := range prev {
+		if p.Severity != "ERR" && p.Severity != "WARN" {
+			continue
+		}
 		if _, still := curSet[p.Fingerprint]; !still {
 			p.DiffStatus = "resolved"
 			p.PrevCount = p.Count
@@ -840,9 +868,100 @@ func (s *Service) SearchErrorClusters(ctx context.Context, query, severity, work
 	return scanClusterRows(rows)
 }
 
-// PruneOldRuns 仅为 workflowID 保留最新的 keepRunsPerWF 次非运行中记录（FTS5 由触发器同步清理）。
+// DeleteRun 安全删除单条历史运行记录（级联清理步骤、聚类与 AI 对话，同时迁移仍被其他运行共享引用的 Git 快照）。
+func (s *Service) DeleteRun(ctx context.Context, runID string) error {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return ErrNotFound
+	}
+	s.mu.Lock()
+	if _, busy := s.byRunID[runID]; busy {
+		s.mu.Unlock()
+		return ErrAlreadyRunning
+	}
+	s.mu.Unlock()
+
+	tx, err := s.db.WriteDB().BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var status string
+	if err := tx.QueryRowContext(ctx, `SELECT status FROM workflow_runs WHERE id = ?`, runID).Scan(&status); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if status == "running" {
+		return ErrAlreadyRunning
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE release_snapshots
+		SET run_id = (
+			SELECT r.id FROM workflow_runs r
+			WHERE r.workflow_id = release_snapshots.workflow_id AND r.snapshot_id = release_snapshots.id AND r.id != ?
+			ORDER BY r.started_at DESC, r.rowid DESC
+			LIMIT 1
+		)
+		WHERE run_id = ?
+		  AND EXISTS (
+			SELECT 1 FROM workflow_runs r
+			WHERE r.workflow_id = release_snapshots.workflow_id AND r.snapshot_id = release_snapshots.id AND r.id != ?
+		  )
+	`, runID, runID, runID); err != nil {
+		return err
+	}
+
+	res, err := tx.ExecContext(ctx, `DELETE FROM workflow_runs WHERE id = ?`, runID)
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrNotFound
+	}
+	return tx.Commit()
+}
+
+// PruneOldRuns 仅为 workflowID 保留最新的 keepRunsPerWF 次非运行中记录（迁移被保留运行复用的快照，FTS5 由触发器同步清理）。
 func (s *Service) PruneOldRuns(ctx context.Context, workflowID string) error {
-	_, err := s.db.WriteDB().ExecContext(ctx, `
+	tx, err := s.db.WriteDB().BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `
+		WITH doomed AS (
+			SELECT id FROM workflow_runs
+			WHERE workflow_id = ? AND status != 'running'
+			ORDER BY started_at DESC, rowid DESC
+			LIMIT -1 OFFSET ?
+		)
+		UPDATE release_snapshots
+		SET run_id = (
+			SELECT r.id FROM workflow_runs r
+			WHERE r.workflow_id = release_snapshots.workflow_id AND r.snapshot_id = release_snapshots.id AND r.id NOT IN (SELECT id FROM doomed)
+			ORDER BY r.started_at DESC, r.rowid DESC
+			LIMIT 1
+		)
+		WHERE workflow_id = ?
+		  AND run_id IN (SELECT id FROM doomed)
+		  AND EXISTS (
+			SELECT 1 FROM workflow_runs r
+			WHERE r.workflow_id = release_snapshots.workflow_id AND r.snapshot_id = release_snapshots.id AND r.id NOT IN (SELECT id FROM doomed)
+		  )
+	`, workflowID, keepRunsPerWF, workflowID); err != nil {
+		return err
+	}
+
+	if _, err := tx.ExecContext(ctx, `
 		DELETE FROM workflow_runs
 		WHERE id IN (
 			SELECT id FROM workflow_runs
@@ -850,8 +969,10 @@ func (s *Service) PruneOldRuns(ctx context.Context, workflowID string) error {
 			ORDER BY started_at DESC, rowid DESC
 			LIMIT -1 OFFSET ?
 		)
-	`, workflowID, keepRunsPerWF)
-	return err
+	`, workflowID, keepRunsPerWF); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // persistClusters 在单个事务中原子地写入或更新聚类（FTS5 由数据库触发器自动同步）。

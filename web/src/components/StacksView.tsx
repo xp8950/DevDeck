@@ -21,6 +21,8 @@ import RefreshIconButton from './RefreshIconButton';
 interface Props {
   serverId: string;
   isLocal: boolean;
+  connecting?: boolean;
+  retrying?: boolean;
   connected: boolean;
   connError: string;
   refreshTick: number;
@@ -28,6 +30,7 @@ interface Props {
   onOpenContainer: (containerId: string, tab?: Tab) => void;
   onAddServer: () => void;
   onRetry: () => void;
+  onResetHostKey?: () => void;
   onNotify: NotifyFn;
   onConfirm: ConfirmFn;
 }
@@ -35,6 +38,8 @@ interface Props {
 export default function StacksView({
   serverId,
   isLocal,
+  connecting = false,
+  retrying = false,
   connected,
   connError,
   refreshTick,
@@ -42,6 +47,7 @@ export default function StacksView({
   onOpenContainer,
   onAddServer,
   onRetry,
+  onResetHostKey,
   onNotify,
   onConfirm,
 }: Props) {
@@ -128,9 +134,12 @@ export default function StacksView({
         <div className="min-h-0 flex-1">
           <DisconnectedState
             isLocal={isLocal}
+            connecting={connecting}
+            retrying={retrying}
             connError={connError}
             onAddServer={onAddServer}
             onRetry={onRetry}
+            onResetHostKey={onResetHostKey}
           />
         </div>
       ) : (
@@ -141,12 +150,16 @@ export default function StacksView({
             正在读取 Compose 项目…
           </div>
         ) : stacks.length === 0 ? (
-          <div className="dv-card py-14 text-center">
-            <Layers className="mx-auto mb-3 h-8 w-8 text-blue-300" />
-            <p className="text-sm font-semibold text-slate-900">暂无 Compose 编排项目</p>
-            <p className="mt-1 text-xs text-slate-400">
-              点击右上角「部署 Compose」可直接通过 YAML 创建并启动服务栈
-            </p>
+          <div className="flex min-h-[280px] items-center justify-center py-6">
+            <div className="dv-card w-full max-w-md px-7 py-7 text-center">
+              <div className="mx-auto mb-3.5 flex h-11 w-11 items-center justify-center rounded-[10px] border border-[#D4E2F4] bg-[#F4F8FF] text-[#2563EB]">
+                <Layers className="h-5 w-5" />
+              </div>
+              <p className="text-[15px] font-bold tracking-tight text-slate-900">暂无 Compose 编排项目</p>
+              <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
+                点击右上角「部署 Compose」可直接通过 YAML 创建并启动服务栈。
+              </p>
+            </div>
           </div>
         ) : (
           stacks.map((st) => {

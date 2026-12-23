@@ -11,6 +11,8 @@ import SearchInput from './SearchInput';
 interface Props {
   serverId: string;
   isLocal: boolean;
+  connecting?: boolean;
+  retrying?: boolean;
   connected: boolean;
   connError: string;
   refreshTick: number;
@@ -18,6 +20,7 @@ interface Props {
   intentTick?: number;
   onAddServer: () => void;
   onRetry: () => void;
+  onResetHostKey?: () => void;
   onNotify: NotifyFn;
   onConfirm: ConfirmFn;
 }
@@ -25,6 +28,8 @@ interface Props {
 export default function ImagesView({
   serverId,
   isLocal,
+  connecting = false,
+  retrying = false,
   connected,
   connError,
   refreshTick,
@@ -32,6 +37,7 @@ export default function ImagesView({
   intentTick,
   onAddServer,
   onRetry,
+  onResetHostKey,
   onNotify,
   onConfirm,
 }: Props) {
@@ -171,9 +177,12 @@ export default function ImagesView({
         <div className="min-h-0 flex-1">
           <DisconnectedState
             isLocal={isLocal}
+            connecting={connecting}
+            retrying={retrying}
             connError={connError}
             onAddServer={onAddServer}
             onRetry={onRetry}
+            onResetHostKey={onResetHostKey}
           />
         </div>
       ) : (
@@ -254,7 +263,7 @@ export default function ImagesView({
               {filtered.length === 0 && (
                 <tr>
                   <td colSpan={6} className="py-10 text-center text-slate-400">
-                    {loading ? '加载中…' : '暂无镜像'}
+                    {loading ? '加载中…' : images.length === 0 ? '暂无镜像' : '无匹配镜像'}
                   </td>
                 </tr>
               )}

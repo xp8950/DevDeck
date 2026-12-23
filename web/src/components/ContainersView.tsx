@@ -8,6 +8,7 @@ import {
   Plus,
   RotateCw,
   ScrollText,
+  ShieldAlert,
   ShieldCheck,
   Square,
   SquareTerminal,
@@ -62,6 +63,7 @@ interface Props {
   onTabChange: (tab: Tab) => void;
   onReloadHost: (serverId: string) => Promise<void>;
   onAddServer: () => void;
+  onResetHostKey?: () => void;
   onOpenCreateContainer: () => void;
   onOpenFilePath?: (path: string) => void;
   onNotify: NotifyFn;
@@ -94,6 +96,7 @@ export default function ContainersView({
   onTabChange,
   onReloadHost,
   onAddServer,
+  onResetHostKey,
   onOpenCreateContainer,
   onOpenFilePath,
   onNotify,
@@ -115,7 +118,6 @@ export default function ContainersView({
   const [actionLoading, setActionLoading] = useState<string | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const tablistRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [tabBar, setTabBar] = useState<{ left: number; width: number; ready: boolean }>({
     left: 0,
@@ -208,6 +210,7 @@ export default function ContainersView({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey || hotkeysDisabled) return;
       if (isEditableTarget(e.target)) return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"], [role="alertdialog"]')) return;
       if (e.key === '/') {
         e.preventDefault();
         searchInputRef.current?.focus();
@@ -373,6 +376,15 @@ export default function ContainersView({
             icon: <RotateCw className={`h-3.5 w-3.5 ${loadingContainers ? 'animate-spin' : ''}`} />,
             onClick: () => void onReloadHost(serverId),
           }}
+          dangerAction={
+            onResetHostKey
+              ? {
+                  label: '重置主机指纹',
+                  icon: <ShieldAlert className="h-3.5 w-3.5" />,
+                  onClick: onResetHostKey,
+                }
+              : undefined
+          }
           features={[
             {
               title: '容器全生命周期管理',
@@ -476,13 +488,13 @@ export default function ContainersView({
         </div>
 
         {checkedIds.size > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-blue-200 bg-[#2563EB] px-3 py-2 text-xs text-white">
-            <span className="tabular-nums font-semibold">已选 {checkedIds.size}</span>
+          <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[#BFDBFE] bg-[#EFF6FF] px-3 py-1.5 text-xs text-slate-800 shadow-[inset_3px_0_0_#2563EB]">
+            <span className="tabular-nums font-semibold text-[#1D4ED8]">已选 {checkedIds.size}</span>
             <div className="flex items-center gap-1">
-              <button type="button" disabled={actionLoading === 'batch'} onClick={() => void runBatchAction('start')} className="whitespace-nowrap rounded-[4px] bg-white/15 px-2 py-0.5 font-medium transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80">启动</button>
-              <button type="button" disabled={actionLoading === 'batch'} onClick={() => void runBatchAction('restart')} className="whitespace-nowrap rounded-[4px] bg-white/15 px-2 py-0.5 font-medium transition hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80">重启</button>
-              <button type="button" disabled={actionLoading === 'batch'} onClick={() => void runBatchAction('stop')} className="whitespace-nowrap rounded-[4px] bg-white/15 px-2 py-0.5 font-medium transition hover:bg-amber-500 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80">停止</button>
-              <button type="button" disabled={actionLoading === 'batch'} onClick={() => void runBatchAction('remove')} className="whitespace-nowrap rounded-[4px] bg-rose-500/90 px-2 py-0.5 font-medium transition hover:bg-rose-600 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80">删除</button>
+              <button type="button" disabled={actionLoading !== null} onClick={() => void runBatchAction('start')} className="whitespace-nowrap rounded-[4px] border border-[#D4E2F4] bg-white px-2 py-0.5 font-medium text-slate-700 transition hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">启动</button>
+              <button type="button" disabled={actionLoading !== null} onClick={() => void runBatchAction('restart')} className="whitespace-nowrap rounded-[4px] border border-[#D4E2F4] bg-white px-2 py-0.5 font-medium text-slate-700 transition hover:border-blue-300 hover:bg-blue-50 hover:text-[#2563EB] disabled:cursor-not-allowed disabled:opacity-50">重启</button>
+              <button type="button" disabled={actionLoading !== null} onClick={() => void runBatchAction('stop')} className="whitespace-nowrap rounded-[4px] border border-[#D4E2F4] bg-white px-2 py-0.5 font-medium text-slate-700 transition hover:border-amber-300 hover:bg-amber-50 hover:text-amber-700 disabled:cursor-not-allowed disabled:opacity-50">停止</button>
+              <button type="button" disabled={actionLoading !== null} onClick={() => void runBatchAction('remove')} className="whitespace-nowrap rounded-[4px] border border-rose-200 bg-rose-50 px-2 py-0.5 font-medium text-rose-600 transition hover:border-rose-300 hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50">删除</button>
             </div>
           </div>
         )}
@@ -499,7 +511,7 @@ export default function ContainersView({
             </div>
           ) : visibleContainers.length === 0 ? (
             <div className="flex h-32 items-center justify-center text-xs text-slate-400">
-              无匹配容器
+              {containers.length === 0 ? '当前主机暂无容器' : '无匹配容器'}
             </div>
           ) : (
             visibleContainers.map((c) => {
@@ -590,14 +602,31 @@ export default function ContainersView({
               <BackdropLayer dotsOpacity={0.95} scanOpacity={0.9} />
               <EmptyHostHero
                 statusCode={connError ? (isLocal ? 'PIPE' : 'SSH') : undefined}
-                title={connError ? '尚未连接到 Docker 主机' : '选择一个容器开始排查'}
+                title={
+                  connError
+                    ? '尚未连接到 Docker 主机'
+                    : containers.length === 0
+                      ? '当前主机暂无容器'
+                      : '选择一个容器开始排查'
+                }
                 description={
                   connError
                     ? friendlyConnError(connError, isLocal)
-                    : '点击左侧容器即可查看实时日志、终端与配置，或切到左侧「日志」同屏聚合最多 12 个容器日志。'
+                    : containers.length === 0
+                      ? '点击下方「新建容器」一键拉起镜像，或切到左侧「编排」通过 Compose YAML 部署服务栈。'
+                      : '点击左侧容器即可查看实时日志、终端与配置，或切到左侧「日志」同屏聚合最多 12 个容器日志。'
                 }
                 actionLabel={connError ? '添加远程 SSH 主机' : '新建容器'}
                 onAction={connError ? onAddServer : onOpenCreateContainer}
+                dangerAction={
+                  connError && onResetHostKey
+                    ? {
+                        label: '重置主机指纹',
+                        icon: <ShieldAlert className="h-3.5 w-3.5" />,
+                        onClick: onResetHostKey,
+                      }
+                    : undefined
+                }
               />
             </div>
           )
@@ -689,7 +718,7 @@ export default function ContainersView({
                 </div>
               </div>
 
-              <div ref={tablistRef} role="tablist" aria-label="容器详情标签页" className="relative flex items-center gap-5">
+              <div role="tablist" aria-label="容器详情标签页" className="relative flex items-center gap-5">
                 {tabBar.ready && (
                   <span
                     aria-hidden="true"
@@ -764,6 +793,8 @@ export default function ContainersView({
                         containerId={selectedSummary.id}
                         running={selectedSummary.state === 'running'}
                         visible={tab === 'terminal'}
+                        onNotify={onNotify}
+                        onConfirm={onConfirm}
                       />
                     </Suspense>
                   </div>

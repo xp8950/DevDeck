@@ -164,6 +164,7 @@ func runWithLog(host *string, port *int, dataDir *string, noOpen, browserTab *bo
 	if err := wfSvc.SeedDefaults(context.Background()); err != nil {
 		log.Printf("初始化默认工作流模板失败: %v", err)
 	}
+	wfSvc.StartScheduler()
 	defer wfSvc.Shutdown(5 * time.Second)
 
 	staticFS, err := fs.Sub(devdeck.WebDist, "web/dist")

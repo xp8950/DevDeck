@@ -6,6 +6,6 @@ const AppName = "DevDeck"
 
 // Version 与 BuildTime 在发布构建时通过 -ldflags -X 覆盖。
 var (
-	Version   = "0.1.0-dev"
+	Version   = "0.1.1-dev"
 	BuildTime = "dev"
 )

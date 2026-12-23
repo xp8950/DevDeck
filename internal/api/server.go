@@ -45,17 +45,19 @@ type RuntimeInfo struct {
 
 // Server 暴露 DevDeck REST/WebSocket API 并托管内嵌的前端静态文件。
 type Server struct {
-	store        *store.Store
-	db           *db.DB
-	termHistory  *terminal.HistoryStore
-	mgr          *docker.Manager
-	workbench    *workflow.Service
-	mcpHandler   http.Handler
-	staticFS     fs.FS
-	fileServer   http.Handler
-	upgrader     websocket.Upgrader
-	runtime      RuntimeInfo
-	shutdownOnce sync.Once
+	store         *store.Store
+	db            *db.DB
+	termHistory   *terminal.HistoryStore
+	termSnippets  *terminal.SnippetStore
+	fileBookmarks *BookmarkStore
+	mgr           *docker.Manager
+	workbench     *workflow.Service
+	mcpHandler    http.Handler
+	staticFS      fs.FS
+	fileServer    http.Handler
+	upgrader      websocket.Upgrader
+	runtime       RuntimeInfo
+	shutdownOnce  sync.Once
 }
 
 // SetRuntime 绑定桌面运行时元数据与安全回调，须在开始服务请求前调用。
@@ -63,16 +65,20 @@ func (s *Server) SetRuntime(info RuntimeInfo) {
 	s.runtime = info
 }
 
-// SetDatabase 绑定用于持久化 AI 分析记录与终端历史的 SQLite 句柄。
+// SetDatabase 绑定用于持久化 AI 分析记录、终端历史/快捷命令与文件书签的 SQLite 句柄。
 func (s *Server) SetDatabase(database *db.DB) {
 	s.db = database
 	if database != nil {
 		s.termHistory = terminal.NewHistoryStore(database)
+		s.termSnippets = terminal.NewSnippetStore(database)
+		s.fileBookmarks = newBookmarkStore(database)
 		if database.WriteDB() != nil {
 			_, _ = s.termHistory.PurgeSensitive(context.Background())
 		}
 	} else {
 		s.termHistory = nil
+		s.termSnippets = nil
+		s.fileBookmarks = nil
 	}
 }
 
@@ -252,10 +258,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/servers", s.handleListServers)
 	mux.HandleFunc("POST /api/servers", s.handleCreateServer)
 	mux.HandleFunc("POST /api/servers/test", s.handleTestServer)
+	mux.HandleFunc("POST /api/servers/host-key/reset", s.handleResetHostKeyByAddr)
 	mux.HandleFunc("PUT /api/servers/{id}", s.handleUpdateServer)
 	mux.HandleFunc("DELETE /api/servers/{id}", s.handleDeleteServer)
+	mux.HandleFunc("DELETE /api/servers/{id}/host-key", s.handleResetHostKey)
 
 	mux.HandleFunc("GET /api/servers/{id}/info", s.handleServerInfo)
+	mux.HandleFunc("GET /api/servers/{id}/host-metrics", s.handleHostMetrics)
 	mux.HandleFunc("GET /api/servers/{id}/containers", s.handleListContainers)
 	mux.HandleFunc("POST /api/servers/{id}/containers", s.handleCreateContainer)
 	mux.HandleFunc("GET /api/servers/{id}/containers/{cid}", s.handleInspectContainer)
@@ -361,6 +370,10 @@ func (s *Server) maybeInvalidate(serverID string, err error) {
 	s.mgr.InvalidateIfBroken(serverID, err)
 }
 
+func (s *Server) maybeInvalidateClient(serverID string, c *docker.Client, err error) {
+	s.mgr.InvalidateClientIfBroken(serverID, c, err)
+}
+
 // withClient 解析 Docker 客户端，将参数校验/未找到错误映射为 400/404，并使失效的 SSH 客户端过期。
 func (s *Server) withClient(
 	w http.ResponseWriter,
@@ -389,7 +402,7 @@ func (s *Server) withClient(
 			writeError(w, http.StatusNotFound, "资源不存在")
 			return
 		}
-		s.maybeInvalidate(id, err)
+		s.maybeInvalidateClient(id, c, err)
 		writeError(w, http.StatusBadGateway, err.Error())
 	}
 }
@@ -474,7 +487,75 @@ func (s *Server) handleDeleteServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mgr.Invalidate(id)
+	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+	defer cancel()
+	if s.fileBookmarks != nil {
+		_ = s.fileBookmarks.ClearServer(cleanCtx, id)
+	}
+	if s.termHistory != nil {
+		_ = s.termHistory.Clear(cleanCtx, id)
+	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleResetHostKey(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	removed, err := s.mgr.ResetHostKey(id)
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			writeError(w, http.StatusNotFound, "主机不存在")
+		case docker.IsBadInput(err):
+			writeError(w, http.StatusBadRequest, err.Error())
+		default:
+			writeError(w, http.StatusInternalServerError, err.Error())
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"removed": removed})
+}
+
+func (s *Server) handleResetHostKeyByAddr(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Host string `json:"host"`
+		Port int    `json:"port"`
+	}
+	if !decodeJSON(w, r, 16<<10, &body) {
+		return
+	}
+	if body.Port == 0 {
+		body.Port = 22
+	}
+	removed, err := s.mgr.ResetHostKeyByAddr(body.Host, body.Port)
+	if err != nil {
+		if docker.IsBadInput(err) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"removed": removed})
+}
+
+func (s *Server) handleHostMetrics(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if id == "" || id == docker.LocalServerID {
+		writeErrorCode(w, http.StatusBadRequest, docker.ErrMetricsUnsupported.Error(), "metrics_unsupported")
+		return
+	}
+	s.withClient(w, r, 10*time.Second, func(ctx context.Context, c *docker.Client) error {
+		m, err := c.HostMetrics(ctx)
+		if err != nil {
+			if errors.Is(err, docker.ErrMetricsUnsupported) {
+				writeErrorCode(w, http.StatusBadRequest, err.Error(), "metrics_unsupported")
+				return nil
+			}
+			return err
+		}
+		writeJSON(w, http.StatusOK, m)
+		return nil
+	})
 }
 
 func (s *Server) handleTestServer(w http.ResponseWriter, r *http.Request) {
@@ -603,9 +684,9 @@ func (s *Server) handleDownloadLogs(w http.ResponseWriter, r *http.Request) {
 			return wErr
 		}); err != nil {
 			log.Printf("下载日志流中断 (%s): %v", cid, err)
-			// 仅在上游 Docker/SSH 流错误时剔除共享连接，浏览器取消下载不连累其他终端。
-			if tw.writeErr == nil {
-				s.maybeInvalidate(r.PathValue("id"), err)
+			// 仅在上游 Docker/SSH 流错误且非浏览器取消下载时剔除共享连接，不连累其他终端。
+			if tw.writeErr == nil && r.Context().Err() == nil {
+				s.maybeInvalidateClient(r.PathValue("id"), c, err)
 			}
 		}
 		return nil

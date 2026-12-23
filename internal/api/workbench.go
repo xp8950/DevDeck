@@ -21,6 +21,7 @@ func (s *Server) registerWorkbenchRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/workbench/workflows/{id}/runs", s.handleListWorkflowRuns)
 	mux.HandleFunc("GET /api/workbench/runs/{runId}", s.handleGetWorkflowRun)
 	mux.HandleFunc("POST /api/workbench/runs/{runId}/cancel", s.handleCancelWorkflowRun)
+	mux.HandleFunc("DELETE /api/workbench/runs/{runId}", s.handleDeleteWorkflowRun)
 
 	mux.HandleFunc("GET /api/workbench/clusters", s.handleSearchClusters)
 	mux.HandleFunc("GET /api/workbench/snapshots", s.handleListSnapshots)
@@ -169,6 +170,25 @@ func (s *Server) handleCancelWorkflowRun(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "canceling"})
+}
+
+func (s *Server) handleDeleteWorkflowRun(w http.ResponseWriter, r *http.Request) {
+	if !s.requireWorkbench(w) {
+		return
+	}
+	err := s.workbench.DeleteRun(r.Context(), r.PathValue("runId"))
+	if err != nil {
+		switch {
+		case errors.Is(err, workflow.ErrNotFound):
+			writeError(w, http.StatusNotFound, "执行记录不存在")
+		case errors.Is(err, workflow.ErrAlreadyRunning):
+			writeError(w, http.StatusConflict, "该运行正在执行中，请先取消后再删除")
+		default:
+			writeError(w, http.StatusInternalServerError, err.Error())
+		}
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleSearchClusters(w http.ResponseWriter, r *http.Request) {

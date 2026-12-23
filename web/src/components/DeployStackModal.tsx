@@ -99,6 +99,7 @@ export default function DeployStackModal({
       icon={<Layers className="h-4 w-4" />}
       maxWidthClass="max-w-3xl"
       closeLabel="关闭部署弹窗"
+      closeDisabled={deploying}
       onClose={() => {
         if (!deploying) onClose();
       }}

@@ -111,7 +111,7 @@ export default function AppSidebar({
     <aside
       aria-label="主导航"
       className={`flex shrink-0 flex-col border-r border-[#D4E2F4] bg-[#F7FAFE] transition-[width] duration-150 ${
-        collapsed ? 'w-[52px]' : 'w-[168px]'
+        collapsed ? 'w-[52px]' : 'w-[176px]'
       }`}
     >
       <nav
@@ -181,7 +181,7 @@ export default function AppSidebar({
 
       {/* 底部工具区：与上方导航同尺度的 32px 按钮，保证点击舒适度 */}
       {collapsed ? (
-        <div className="shrink-0 space-y-1 border-t border-[#DCE5F2] bg-[#F7FAFE] px-2 py-2">
+        <div className="shrink-0 space-y-1 border-t border-[#D4E2F4] bg-[#F7FAFE] px-2 py-2">
           <button
             type="button"
             aria-pressed={terminalOpen}
@@ -210,23 +210,23 @@ export default function AppSidebar({
           </button>
         </div>
       ) : (
-        <div className="flex h-12 shrink-0 items-center gap-1.5 border-t border-[#DCE5F2] bg-[#F7FAFE] px-2">
+        <div className="flex h-[var(--dv-footer-h)] shrink-0 items-center gap-1 border-t border-[#D4E2F4] bg-[#F7FAFE] px-2">
           <button
             type="button"
             aria-pressed={terminalOpen}
             title="打开 / 收起宿主机 SSH 终端 (Ctrl+`)"
             aria-label="打开或收起宿主机 SSH 终端"
             onClick={onToggleTerminal}
-            className={`flex h-8 min-w-0 flex-1 items-center gap-2 rounded-[6px] px-2.5 text-[12px] font-semibold transition ${
+            className={`flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-[6px] px-2 text-xs font-semibold transition ${
               terminalOpen
                 ? 'bg-blue-50 text-[#2563EB] ring-1 ring-inset ring-blue-200/90'
                 : 'text-slate-600 hover:bg-white hover:text-slate-900'
             }`}
           >
-            <Terminal className="h-4 w-4 shrink-0" />
+            <Terminal className="h-3.5 w-3.5 shrink-0" />
             <span className="min-w-0 flex-1 truncate text-left">SSH 终端</span>
             {terminalSessionCount > 0 && (
-              <span className="font-mono-code inline-flex h-[18px] shrink-0 items-center gap-1 rounded-[4px] bg-emerald-50 px-1.5 text-[10px] font-semibold leading-none text-emerald-700 ring-1 ring-inset ring-emerald-200/80">
+              <span className="font-mono-code inline-flex h-[18px] shrink-0 items-center gap-1 rounded-[4px] bg-emerald-50 px-1 text-[10px] font-semibold leading-none text-emerald-700 ring-1 ring-inset ring-emerald-200/80">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                 {terminalSessionCount}
               </span>
@@ -237,7 +237,7 @@ export default function AppSidebar({
             onClick={onToggleCollapsed}
             title="收起导航"
             aria-label="收起导航"
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] text-slate-400 transition hover:bg-white hover:text-slate-700"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] text-slate-400 transition hover:bg-white hover:text-slate-700"
           >
             <PanelLeftClose className="h-4 w-4 shrink-0" />
           </button>

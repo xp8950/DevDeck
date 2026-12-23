@@ -4,7 +4,6 @@ import {
   ArrowDownToLine,
   Pause,
   Play,
-  Plus,
   PlugZap,
   ScrollText,
   Trash2,
@@ -27,16 +26,23 @@ import {
   stateBadge,
   stripAnsi,
 } from '../utils';
+import DisconnectedState from './DisconnectedState';
 import LogFontSizeControl from './LogFontSizeControl';
 import MultiSelectPopover, { type MultiSelectOption } from './MultiSelectPopover';
 import SearchInput from './SearchInput';
 
 interface Props {
   serverId: string;
+  isLocal: boolean;
+  connecting?: boolean;
+  retrying?: boolean;
   connected: boolean;
+  connError: string;
   containers: ContainerSummary[];
   onOpenContainer: (containerId: string) => void;
   onOpenServers: () => void;
+  onRetry: () => void;
+  onResetHostKey?: () => void;
 }
 
 interface MergedLine extends LogEntry {
@@ -115,10 +121,16 @@ const MergedRow = memo(function MergedRow({
 
 export default function LogsView({
   serverId,
+  isLocal,
+  connecting: hostConnecting = false,
+  retrying = false,
   connected,
+  connError,
   containers,
   onOpenContainer,
   onOpenServers,
+  onRetry,
+  onResetHostKey,
 }: Props) {
   const allEligible = useMemo(
     () => containers.filter((c) => c.state === 'running' || c.state === 'restarting' || c.abnormal),
@@ -397,6 +409,20 @@ export default function LogsView({
   const toggleClass = (active: boolean) =>
     `dv-btn-secondary w-8 px-0 ${active ? 'border-blue-200 bg-blue-50 text-[#2563EB]' : 'text-slate-600'}`;
 
+  if (!connected) {
+    return (
+      <DisconnectedState
+        isLocal={isLocal}
+        connecting={hostConnecting}
+        retrying={retrying}
+        connError={connError}
+        onAddServer={onOpenServers}
+        onRetry={onRetry}
+        onResetHostKey={onResetHostKey}
+      />
+    );
+  }
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-[#F4F8FF]">
       <div className="space-y-2 border-b border-[#DCE5F2] bg-white px-5 py-2.5">
@@ -554,29 +580,21 @@ export default function LogsView({
         className="font-mono-code min-h-0 flex-1 overflow-auto bg-white leading-[1.5]"
       >
         {allEligible.length === 0 ? (
-          <div className="dv-grid-bg flex h-full flex-col items-center justify-center px-6 text-center">
-            <div className="dv-card max-w-sm px-7 py-7">
-              <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-[10px] bg-blue-50 text-blue-700 ring-1 ring-inset ring-blue-100">
+          <div className="dv-grid-bg font-ui-sans flex h-full flex-col items-center justify-center p-6 text-center">
+            <div className="dv-card w-full max-w-md px-7 py-7">
+              <div className="mx-auto mb-3.5 flex h-11 w-11 items-center justify-center rounded-[10px] border border-[#D4E2F4] bg-[#F4F8FF] text-[#2563EB]">
                 <ScrollText className="h-5 w-5" />
               </div>
-              <p className="text-[13px] font-bold text-slate-900">
-                {connected ? '暂无运行中或异常容器' : '尚未连接到 Docker 主机'}
+              <p className="text-[15px] font-bold tracking-tight text-slate-900">
+                暂无运行中或异常容器
               </p>
-              <p className="mt-1.5 text-xs leading-5 text-slate-500">
-                {connected
-                  ? '启动容器后，此处会自动汇总多容器实时日志流。'
-                  : '添加远程 SSH 主机后，可自由勾选最多 12 个容器同屏聚合排查。'}
+              <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
+                启动容器后，此处会自动汇总最多 12 个容器的实时日志流。
               </p>
-              {!connected && (
-                <button type="button" onClick={onOpenServers} className="dv-btn-primary mt-4">
-                  <Plus className="h-3.5 w-3.5" />
-                  添加远程 SSH 主机
-                </button>
-              )}
             </div>
           </div>
         ) : filtered.length === 0 ? (
-          <div className="flex h-full items-center justify-center text-xs text-slate-400">
+          <div className="dv-grid-bg font-ui-sans flex h-full items-center justify-center px-6 text-center text-xs text-slate-400">
             {subscribedIds.length === 0
               ? '请先在上方「选择容器」勾选要聚合的容器'
               : `暂无匹配日志行（已连接 ${activeCount} 个容器流）`}
@@ -600,14 +618,14 @@ export default function LogsView({
         })()}
       </div>
 
-      <footer className="flex h-7 shrink-0 items-center justify-between gap-3 border-t border-[#DCE5F2] bg-[#EFF5FC] px-4 text-[11px] text-slate-600">
+      <footer className="flex h-[var(--dv-footer-h)] shrink-0 items-center justify-between gap-3 border-t border-[#D4E2F4] bg-[#F7FAFE] px-5 text-xs text-slate-600">
         <span
           title={streamError || undefined}
-          className={`min-w-0 truncate ${streamError ? 'text-rose-600' : ''}`}
+          className={`min-w-0 truncate font-medium ${streamError ? 'text-rose-600' : 'text-slate-700'}`}
         >
           {streamError || (connecting ? '正在连接实时流…' : `已连接 ${activeCount} 条实时流`)}
         </span>
-        <span className="tabular-nums shrink-0 whitespace-nowrap">
+        <span className="tabular-nums shrink-0 whitespace-nowrap text-slate-500">
           显示 {filtered.length} / {lines.length} 行
         </span>
       </footer>

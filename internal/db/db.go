@@ -384,6 +384,34 @@ CREATE TABLE IF NOT EXISTS terminal_history (
 CREATE INDEX IF NOT EXISTS idx_terminal_history_srv_used ON terminal_history(server_id, last_used_at DESC);
 `
 
+const migrationV6 = `
+CREATE TABLE IF NOT EXISTS terminal_snippets (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	command TEXT NOT NULL,
+	scope TEXT NOT NULL DEFAULT 'all',
+	auto_run INTEGER NOT NULL DEFAULT 1,
+	sort_order INTEGER NOT NULL DEFAULT 0,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_terminal_snippets_scope_sort ON terminal_snippets(scope, sort_order ASC, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS file_bookmarks (
+	id TEXT PRIMARY KEY,
+	server_id TEXT NOT NULL,
+	label TEXT NOT NULL,
+	path TEXT NOT NULL,
+	created_at TEXT NOT NULL,
+	UNIQUE(server_id, path)
+);
+CREATE INDEX IF NOT EXISTS idx_file_bookmarks_srv_created ON file_bookmarks(server_id, created_at ASC);
+`
+
+const migrationV7 = `
+ALTER TABLE ai_analyses ADD COLUMN messages_json TEXT NOT NULL DEFAULT '[]';
+`
+
 func applyMigration(ctx context.Context, conn *sql.DB, version int, sqlText string) error {
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
@@ -427,5 +455,11 @@ func migrate(ctx context.Context, conn *sql.DB) error {
 	if err := applyMigration(ctx, conn, 4, migrationV4); err != nil {
 		return err
 	}
-	return applyMigration(ctx, conn, 5, migrationV5)
+	if err := applyMigration(ctx, conn, 5, migrationV5); err != nil {
+		return err
+	}
+	if err := applyMigration(ctx, conn, 6, migrationV6); err != nil {
+		return err
+	}
+	return applyMigration(ctx, conn, 7, migrationV7)
 }

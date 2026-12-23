@@ -7,7 +7,7 @@
 **轻量、免 Agent、运行在 Windows 本地的开发者远程服务与容器排查工作台**
 
 <p>
-  <a href="https://github.com/xp8950/DevDeck/blob/main/VERSION"><img src="https://img.shields.io/badge/version-0.1.0-2563EB?style=flat-square" alt="Version" /></a>
+  <a href="https://github.com/xp8950/DevDeck/blob/main/VERSION"><img src="https://img.shields.io/badge/version-0.1.1-2563EB?style=flat-square" alt="Version" /></a>
   <img src="https://img.shields.io/badge/Go-1.26.3-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go" />
   <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=0F172A" alt="React 19" />
   <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows x64" />
@@ -45,14 +45,14 @@
 
 | 模块 | 能力说明 |
 | --- | --- |
-| **总览仪表盘** | 展示主机 CPU / 内存配置、核心资源计数、异常容器提示、Compose 编排概览、镜像体积分布与一键清理入口。 |
-| **容器管理** | 异常容器置顶、批量启停 / 重启 / 删除（危险操作支持长按确认）、可视化新建容器、资源曲线、环境变量自动脱敏。 |
+| **总览仪表盘** | 展示远程 Linux 宿主机 **实时 CPU / Load / 内存 / Swap / 磁盘分区 / 运行时长**、核心资源计数、异常容器提示、Compose 编排概览、镜像体积分布与一键清理入口。 |
+| **容器管理** | 异常容器置顶、**静默定时自动刷新（关 / 10s / 30s）**、批量启停 / 重启 / 删除（危险操作支持长按确认）、可视化新建容器、资源曲线、环境变量自动脱敏。 |
 | **实时日志与聚合墙** | 单容器日志支持关键词 / 正则过滤与高亮、堆栈跟随、错误跳转、暂停 / 下载；多容器日志墙支持最多 **12 个容器** 同屏聚合、仅看报错与隐藏调试。 |
-| **容器与宿主机终端** | 容器内交互终端与底部常驻宿主机多标签 SSH 终端抽屉（``Ctrl+` ``），内置 **32px 非遮挡补全/快捷底栏**（历史命令、SFTP 路径、常用命令补全；密码提示与全屏 TUI 下自动静默）。 |
+| **容器与宿主机终端** | 容器内交互终端与底部常驻宿主机多标签 SSH 终端抽屉（``Ctrl+` ``），内置 **终端内 `Ctrl+F` 搜索高亮**、**自定义快捷命令片段库**（支持立即执行或仅填充参数）及 **32px 非遮挡补全底栏**（历史命令、SFTP 路径、常用命令补全；密码提示与全屏 TUI 下自动静默）。 |
 | **编排 / 镜像 / 数据卷 / 网络** | Compose YAML 在线部署与启停、镜像拉取与悬空清理、匿名数据卷清理、自定义网络创建与管理。 |
-| **SFTP 文件管理** | 远程目录浏览、拖拽上传（冲突覆盖确认）、下载、新建目录、重命名、文本在线编辑（自动 `.bak` 备份）、多选与大目录递归删除（优先 SSH `rm -rf --`，回退并行 SFTP 删除）。 |
-| **工作流与日志聚类** | 可视化配置采集行数、时间窗与噪声正则（支持展开编辑高级 JSON）；支持只读 Git 快照与按需 Worktree 隔离、Logback 清洗脱敏、Drain3 聚类、`新增 / 持续 / 已消退 / 激增` 自动对比，以及 FTS5 / 中文跨历史检索。 |
-| **AI 解读与只读 MCP** | 内置多供应商 AI 工作区（支持 OpenAI / Anthropic / Gemini 协议及自定义地址），对运行记录与日志聚类进行脱敏诊断并持久化报告；内置严格只读 MCP 服务（Stdio 与本机 HTTP `/mcp`）。 |
+| **SFTP 文件管理** | 远程目录浏览、**按主机置顶常用目录书签**、**可视化权限编辑器（八进制 + rwx 勾选）**、**文件与嵌套文件夹点击/拖拽上传**（4 并发、批量冲突一键全部覆盖/跳过与统一字节进度）、下载、新建目录、重命名、文本在线编辑（自动 `.bak` 备份）、多选与大目录递归删除（优先 SSH `rm -rf --`，回退并行 SFTP 删除）。 |
+| **工作流与日志聚类** | 可视化配置采集行数（默认 10000 行，流式跳过 DEBUG 预过滤）、`自上次运行` 增量时间窗、噪声正则与**只读后台定时自动巡检**（按主机自动下拉选择目标容器）；支持只读 Git 快照**按变更自动去重**与 Worktree 隔离、Logback 清洗脱敏、Drain3 聚类、`新增 / 持续 / 已恢复 / 激增` 交互筛选及 FTS5 / 中文跨历史检索。 |
+| **AI 对话与只读 MCP** | 内置多供应商 AI 工作区（支持 OpenAI / Anthropic / Gemini 协议及自定义地址），提供关联运行快照与聚类的**多轮排障对话**（支持会话持久化与按需清理）；内置严格只读 MCP 服务（Stdio 与本机 HTTP `/mcp`）。 |
 
 ### 常用快捷键
 
@@ -60,6 +60,7 @@
 | --- | --- |
 | `Ctrl+K` | 打开全局命令面板（跳转模块、主机、容器与设置） |
 | ``Ctrl+` `` | 打开 / 收起底部宿主机 SSH 终端抽屉 |
+| `Ctrl+F` | 在宿主机或容器终端内打开输出搜索条（支持大小写与正则） |
 | `/` | 在容器页快速聚焦搜索框 |
 | `1` / `2` / `3` | 切换容器详情标签（实时日志 / 容器终端 / 概览与配置） |
 | `P` | 在实时日志面板暂停 / 继续日志流 |
@@ -69,7 +70,7 @@
 ## 安全与隐私设计
 
 - **本地凭据加密**：SSH 密码 / 私钥 / 口令与 AI API Key 使用 **AES-256-GCM** 加密存储于 `%AppData%\DevDeck\`（请勿在共享环境中将 `--data-dir` 指向公共目录）。
-- **SSH 主机指纹校验**：默认启用本地持久化 TOFU `known_hosts` 指纹校验，发现远端指纹变化时主动阻断连接。
+- **SSH 主机指纹校验**：默认启用本地持久化 TOFU `known_hosts` 指纹校验，发现远端指纹变化时主动阻断连接，并在二次确认后支持一键重置重装服务器指纹。
 - **仅限本机回环访问**：HTTP / WebSocket 默认仅绑定 `127.0.0.1:18900`（端口占用自动顺延），配合 `RemoteAddr` 回环校验、随机会话 Cookie 及 `Origin` / `Host` / `Sec-Fetch-Site` 检查防护跨站请求。
 - **日志与提示词脱敏**：密码、私钥块、Cookie / Set-Cookie、JWT、常见 API Token、连接串凭据及手机号在入库和发送给大模型前均经过统一脱敏清洗。
 - **MCP 严格只读**：内置 MCP 服务仅开放查询类工具，不提供任何容器启停、文件修改或命令执行能力。
@@ -82,7 +83,7 @@
 
 ### 方式一：安装 Windows 客户端（推荐）
 
-从 [Releases](https://github.com/xp8950/DevDeck/releases) 下载或按下方步骤自行构建 `DevDeck-Setup-0.1.0.exe`：
+从 [Releases](https://github.com/xp8950/DevDeck/releases) 下载或按下方步骤自行构建 `DevDeck-Setup-0.1.1.exe`：
 
 - 默认安装到当前用户目录，**无需管理员权限**，可选创建桌面快捷方式。
 - 交互卸载时默认询问是否保留 `%AppData%\DevDeck\` 中的加密凭据、AI 配置与历史工作流数据。
@@ -166,7 +167,7 @@ pnpm --dir .\web run build
 .\scripts\build-installer.ps1
 ```
 
-产物输出在 `dist\DevDeck-Setup-0.1.0.exe`。升级版本号只需修改根目录 [VERSION](VERSION)，脚本会自动同步至 `web/package.json`、Go 编译期元数据、Windows 文件属性与安装包名称。
+产物输出在 `dist\DevDeck-Setup-0.1.1.exe`。升级版本号只需修改根目录 [VERSION](VERSION)，脚本会自动同步至 `web/package.json`、Go 编译期元数据、Windows 文件属性与安装包名称。
 
 ---
 
@@ -186,7 +187,7 @@ internal/logclean/   日志去噪、敏感信息脱敏、堆栈折叠与 Drain3 
 internal/mcpserver/  6 个严格只读的 MCP 工具（Stdio / Streamable HTTP）
 internal/procutil/   Windows 子进程隐藏控制台工具
 internal/store/      AES-256-GCM 本地凭据加密、主机与 AI / MCP 配置存储
-internal/terminal/   SSH 终端历史记录持久化与敏感命令过滤
+internal/terminal/   SSH 终端历史记录、自定义快捷命令持久化与敏感命令过滤
 internal/workflow/   工作流 DAG 校验、执行器、历史摘要与对比分析
 web/                 React 19 + TypeScript + Tailwind CSS v4 前端
 assets/              品牌图标（.ico 与多尺寸 PNG）
@@ -199,8 +200,9 @@ installer/           Inno Setup 中文安装脚本
 ## 路线图
 
 - [x] **v0.1.0** 完成容器 / 聚合日志墙 / Compose / 镜像 / 数据卷 / 网络 / SFTP / 宿主机终端抽屉、工作流聚类、多供应商 AI 与只读 MCP
+- [x] **v0.1.1** 新增总览宿主机实时监控（CPU / Load / RAM / Swap / Disk / Uptime）、终端自定义快捷命令库与 `Ctrl+F` 搜索、SFTP 置顶书签、可视化 `chmod` 与嵌套文件夹点击/拖拽上传、SSH 指纹一键重置、只读工作流定时自动巡检与 Git 快照去重、流式日志去噪与多轮 AI 排障对话
 - [ ] 支持 SSH 跳板机 / ProxyJump 与更多认证方式
-- [ ] 工作流定时触发与异常阈值本地通知
+- [ ] 工作流异常激增阈值本地系统通知
 - [ ] 中英文界面切换（i18n）
 - [ ] 发布预编译安装包与 GitHub Actions 自动化构建
 

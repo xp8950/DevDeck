@@ -1,7 +1,7 @@
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useId, useRef, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertTriangle, X } from 'lucide-react';
 import { useEscapeKey } from '../hooks/useEscapeKey';
-import { isEditableTarget } from '../utils';
 import HoldButton from './fx/HoldButton';
 
 export interface ConfirmState {
@@ -18,9 +18,14 @@ interface Props {
   onClose: () => void;
 }
 
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+
 export default function ConfirmDialog({ state, onClose }: Props) {
   const titleId = useId();
-  const cancelBtnRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const footerCancelRef = useRef<HTMLButtonElement>(null);
+  const confirmBtnRef = useRef<HTMLButtonElement>(null);
   const prevFocusRef = useRef<HTMLElement | null>(null);
 
   useEscapeKey(state !== null, () => {
@@ -41,29 +46,18 @@ export default function ConfirmDialog({ state, onClose }: Props) {
     };
   }, [isOpen]);
 
+  // 危险或长按确认默认聚焦「取消」防误触；常规确认聚焦「确定」以便回车立即确认且绝不向底层编辑器输入换行。
   useEffect(() => {
     if (!state) return;
-    if (state.danger || state.holdToConfirm) {
-      cancelBtnRef.current?.focus();
-    }
-  }, [state]);
-
-  useEffect(() => {
-    if (!state) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing) return;
-      if (e.key === 'Enter') {
-        if (state.holdToConfirm || state.danger) return;
-        const active = document.activeElement;
-        if (isEditableTarget(active) || active?.tagName === 'BUTTON') return;
-        e.preventDefault();
-        state.resolve(true);
-        onClose();
+    const raf = requestAnimationFrame(() => {
+      if (state.danger || state.holdToConfirm) {
+        footerCancelRef.current?.focus();
+      } else {
+        (confirmBtnRef.current ?? footerCancelRef.current)?.focus();
       }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [state, onClose]);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [state]);
 
   if (!state) return null;
 
@@ -76,19 +70,62 @@ export default function ConfirmDialog({ state, onClose }: Props) {
     onClose();
   };
 
+  const handleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Enter' && !state.danger && !state.holdToConfirm) {
+      const active = document.activeElement;
+      if (active === dialogRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        confirm();
+        return;
+      }
+    }
+    if (e.key !== 'Tab') return;
+    const el = dialogRef.current;
+    if (!el) return;
+    e.stopPropagation();
+    const nodes = Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+      (n) => n.offsetParent !== null || n.getClientRects().length > 0,
+    );
+    if (nodes.length === 0) {
+      e.preventDefault();
+      el.focus();
+      return;
+    }
+    const first = nodes[0];
+    const last = nodes[nodes.length - 1];
+    const active = document.activeElement as HTMLElement | null;
+    if (e.shiftKey) {
+      if (!active || active === el || active === first || !el.contains(active)) {
+        e.preventDefault();
+        last.focus();
+      }
+    } else if (!active || active === last || !el.contains(active)) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
+
   const multiline = state.message.includes('\n');
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/25 p-4"
+      onDragEnter={(e) => e.stopPropagation()}
+      onDragOver={(e) => e.stopPropagation()}
+      onDragLeave={(e) => e.stopPropagation()}
+      onDrop={(e) => e.stopPropagation()}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) cancel();
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="alertdialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className={`dv-rise-in w-full ${multiline ? 'max-w-lg' : 'max-w-sm'} overflow-hidden rounded-[8px] border border-[#D4E2F4] bg-white shadow-2xl shadow-blue-500/12`}
+        onKeyDown={handleKeyDown}
+        className={`dv-rise-in w-full ${multiline ? 'max-w-lg' : 'max-w-sm'} overflow-hidden rounded-[8px] border border-[#D4E2F4] bg-white shadow-2xl shadow-blue-500/12 focus:outline-none`}
       >
         <div className="flex items-start justify-between gap-3 border-b border-[#E7EEF7] px-5 py-4">
           <div className="flex items-center gap-2.5">
@@ -104,7 +141,6 @@ export default function ConfirmDialog({ state, onClose }: Props) {
             </h3>
           </div>
           <button
-            ref={cancelBtnRef}
             type="button"
             aria-label="关闭确认框"
             onClick={cancel}
@@ -117,13 +153,14 @@ export default function ConfirmDialog({ state, onClose }: Props) {
           <div className="whitespace-pre-line break-words">{state.message}</div>
         </div>
         <div className="flex justify-end gap-2 border-t border-[#E7EEF7] bg-[#F7FAFE] px-5 py-3">
-          <button type="button" onClick={cancel} className="dv-btn-secondary">
+          <button ref={footerCancelRef} type="button" onClick={cancel} className="dv-btn-secondary">
             取消
           </button>
           {state.holdToConfirm ? (
             <HoldButton label={state.confirmLabel || '确定'} onComplete={confirm} />
           ) : (
             <button
+              ref={confirmBtnRef}
               type="button"
               onClick={confirm}
               className={state.danger ? 'dv-btn-danger-solid' : 'dv-btn-primary'}
@@ -133,6 +170,7 @@ export default function ConfirmDialog({ state, onClose }: Props) {
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

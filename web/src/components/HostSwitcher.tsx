@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { forwardRef, useCallback, useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, Laptop, Plus, Server, ServerCog } from 'lucide-react';
 import { useClickOutside } from '../hooks/useClickOutside';
 import { useEscapeKey } from '../hooks/useEscapeKey';
@@ -24,20 +24,17 @@ interface HostMenuItemProps {
   onSelect: () => void;
 }
 
-function HostMenuItem({
-  icon: Icon,
-  title,
-  subtitle,
-  monoSubtitle = false,
-  selected,
-  onSelect,
-}: HostMenuItemProps) {
+const HostMenuItem = forwardRef<HTMLButtonElement, HostMenuItemProps>(function HostMenuItem(
+  { icon: Icon, title, subtitle, monoSubtitle = false, selected, onSelect },
+  ref,
+) {
   return (
     <button
+      ref={ref}
       type="button"
       role="menuitem"
       onClick={onSelect}
-      className={`flex w-full items-center justify-between gap-2.5 rounded-[8px] px-2.5 py-2 text-left transition ${
+      className={`flex w-full items-center justify-between gap-2.5 rounded-[8px] px-2.5 py-2 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/35 ${
         selected ? 'bg-blue-50/90 text-slate-900' : 'text-slate-700 hover:bg-slate-50'
       }`}
     >
@@ -59,7 +56,7 @@ function HostMenuItem({
       {selected && <Check className="h-3.5 w-3.5 shrink-0 text-blue-700" />}
     </button>
   );
-}
+});
 
 export default function HostSwitcher({
   activeServerId,
@@ -73,10 +70,28 @@ export default function HostSwitcher({
 }: Props) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const initialFocusLastRef = useRef(false);
 
   const close = useCallback(() => setOpen(false), []);
-  useEscapeKey(open, close);
+  const closeAndRestoreFocus = useCallback(() => {
+    setOpen(false);
+    triggerRef.current?.focus();
+  }, []);
+  useEscapeKey(open, closeAndRestoreFocus);
   useClickOutside(rootRef, open, close);
+
+  useEffect(() => {
+    if (!open) return;
+    const raf = requestAnimationFrame(() => {
+      const items = itemRefs.current.filter((el): el is HTMLButtonElement => el !== null);
+      if (items.length === 0) return;
+      const target = initialFocusLastRef.current ? items[items.length - 1] : items[0];
+      target.focus();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [open]);
 
   const isLocal = activeServerId === localId;
   const activeServer = isLocal ? null : servers.find((s) => s.id === activeServerId) ?? null;
@@ -87,14 +102,35 @@ export default function HostSwitcher({
       ? 'bg-emerald-500'
       : 'bg-slate-300';
 
+  itemRefs.current.length = servers.length + 3;
+
   return (
-    <div ref={rootRef} className="relative">
+    <div
+      ref={rootRef}
+      className="relative"
+      onBlur={(e) => {
+        if (open && !rootRef.current?.contains(e.relatedTarget as Node | null)) {
+          setOpen(false);
+        }
+      }}
+    >
       <button
+        ref={triggerRef}
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={`切换主机，当前为 ${activeLabel}`}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          initialFocusLastRef.current = false;
+          setOpen((v) => !v);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            initialFocusLastRef.current = e.key === 'ArrowUp';
+            setOpen(true);
+          }
+        }}
         className={`flex h-8 max-w-[172px] items-center gap-2 rounded-[8px] border px-2.5 text-[13px] font-semibold transition ${
           open
             ? 'border-blue-300 bg-blue-50/70 text-slate-900'
@@ -112,7 +148,29 @@ export default function HostSwitcher({
 
       {open && (
         <div
+          tabIndex={-1}
           role="menu"
+          aria-label="主机列表"
+          onKeyDown={(e) => {
+            const items = itemRefs.current.filter((el): el is HTMLButtonElement => el !== null);
+            if (items.length === 0) return;
+            const cur = items.findIndex((el) => el === document.activeElement);
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              items[(cur + 1) % items.length]?.focus();
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              items[(cur - 1 + items.length) % items.length]?.focus();
+            } else if (e.key === 'Home') {
+              e.preventDefault();
+              items[0]?.focus();
+            } else if (e.key === 'End') {
+              e.preventDefault();
+              items[items.length - 1]?.focus();
+            } else if (e.key === 'Tab') {
+              setOpen(false);
+            }
+          }}
           className="dv-rise-in absolute left-0 top-[calc(100%+6px)] z-50 w-[280px] overflow-hidden rounded-[8px] border border-[#D4E2F4] bg-white shadow-xl shadow-blue-500/10"
         >
           <div className="max-h-[320px] overflow-y-auto p-1.5">
@@ -120,6 +178,9 @@ export default function HostSwitcher({
               本机环境
             </div>
             <HostMenuItem
+              ref={(el) => {
+                itemRefs.current[0] = el;
+              }}
               icon={Laptop}
               title="本机 Docker"
               subtitle="本机 Docker 引擎"
@@ -140,9 +201,12 @@ export default function HostSwitcher({
               </div>
             ) : (
               <div className="space-y-0.5">
-                {servers.map((srv) => (
+                {servers.map((srv, idx) => (
                   <HostMenuItem
                     key={srv.id}
+                    ref={(el) => {
+                      itemRefs.current[idx + 1] = el;
+                    }}
                     icon={Server}
                     title={srv.name}
                     subtitle={`${srv.user}@${srv.host}:${srv.port}`}
@@ -160,6 +224,9 @@ export default function HostSwitcher({
 
           <div className="flex items-center gap-1 border-t border-[#E7EEF7] bg-[#F8FAFD] p-1.5">
             <button
+              ref={(el) => {
+                itemRefs.current[servers.length + 1] = el;
+              }}
               type="button"
               role="menuitem"
               onClick={() => {
@@ -173,6 +240,9 @@ export default function HostSwitcher({
             </button>
             <div className="h-4 w-px bg-[#DCE5F2]" />
             <button
+              ref={(el) => {
+                itemRefs.current[servers.length + 2] = el;
+              }}
               type="button"
               role="menuitem"
               onClick={() => {

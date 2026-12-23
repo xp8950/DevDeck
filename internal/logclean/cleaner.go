@@ -26,6 +26,86 @@ type CleanOptions struct {
 	MaxClusters   int      `json:"maxClusters,omitempty"`
 }
 
+// DropKind 标识流式预过滤或清洗阶段丢弃日志行的原因类别。
+type DropKind uint8
+
+const (
+	DropNone DropKind = iota
+	DropBlank
+	DropDebug
+	DropNoise
+)
+
+// CleanStats 汇总一次清洗与聚类的行数拆分与保留事件时间范围。
+type CleanStats struct {
+	TotalLines   int    `json:"totalLines"`
+	DroppedDebug int    `json:"droppedDebug"`
+	DroppedBlank int    `json:"droppedBlank"`
+	DroppedNoise int    `json:"droppedNoise"`
+	KeptEvents   int    `json:"keptEvents"`
+	FirstEventTS string `json:"firstEventTs,omitempty"`
+	LastEventTS  string `json:"lastEventTs,omitempty"`
+}
+
+// DroppedTotal 返回本阶段被过滤的总行数。
+func (s CleanStats) DroppedTotal() int {
+	return s.DroppedDebug + s.DroppedBlank + s.DroppedNoise
+}
+
+// StreamFilter 在流式拉取容器原始日志时即时跳过空行、PEM 块及 DEBUG 行（含跟随 DEBUG 的堆栈续行），
+// 同时完整保留 INFO/WARN/ERR 及其多行异常堆栈，避免高频 DEBUG SQL 挤占有效内存窗口。
+type StreamFilter struct {
+	dropDebug     bool
+	inPEM         bool
+	lastEventDrop DropKind
+	hasKeptEvent  bool
+}
+
+// NewStreamFilter 创建流式预过滤器。
+func NewStreamFilter(dropDebug bool) *StreamFilter {
+	return &StreamFilter{dropDebug: dropDebug}
+}
+
+// Keep 判断单条原始日志行是否应保留进入后续清洗聚类缓冲。
+// 注意：空行与 PEM 正文自身按 DropBlank 跳过，但绝不覆盖前一条日志事件的丢弃状态（lastEventDrop），
+// 从而确保 Go panic（空行后紧跟 goroutine 1 [running]:）或带空行的多行异常堆栈完整保留。
+func (sf *StreamFilter) Keep(rawLine string) (bool, DropKind) {
+	cleaned := ansiRE.ReplaceAllString(rawLine, "")
+	if sf.inPEM {
+		if pemEndRE.MatchString(cleaned) {
+			sf.inPEM = false
+			return false, DropBlank
+		}
+		if pemBodyRE.MatchString(cleaned) {
+			return false, DropBlank
+		}
+		sf.inPEM = false
+	}
+	if pemBeginRE.MatchString(cleaned) && !pemEndRE.MatchString(cleaned) {
+		sf.inPEM = true
+	}
+	if strings.TrimSpace(cleaned) == "" {
+		return false, DropBlank
+	}
+	if stackLineRE.MatchString(cleaned) {
+		if sf.lastEventDrop != DropNone {
+			return false, sf.lastEventDrop
+		}
+		if !sf.hasKeptEvent {
+			return false, DropBlank
+		}
+		return true, DropNone
+	}
+	_, sev, _, _, _ := parseStructured(cleaned, "")
+	if sf.dropDebug && sev == "DEBUG" {
+		sf.lastEventDrop = DropDebug
+		return false, DropDebug
+	}
+	sf.lastEventDrop = DropNone
+	sf.hasKeptEvent = true
+	return true, DropNone
+}
+
 // Cluster 表示经 Drain3 聚类、去重并脱敏后的日志事件分组。
 type Cluster struct {
 	Fingerprint    string `json:"fingerprint"`
@@ -112,9 +192,28 @@ func classifyMessage(explicitLevel, msg string) string {
 	return "INFO"
 }
 
+func hasExplicitTimezone(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	_, err := time.Parse(time.RFC3339Nano, s)
+	if err == nil {
+		return true
+	}
+	_, err = time.Parse(time.RFC3339, s)
+	return err == nil
+}
+
 func parseStructured(line, fallbackTS string) (ts, sev, traceID, logger, msg string) {
 	if m := logbackPipeRE.FindStringSubmatch(line); m != nil {
-		ts = strings.Replace(m[1], " ", "T", 1)
+		inlineTS := strings.Replace(m[1], " ", "T", 1)
+		// 容器日志流提供权威 Docker RFC3339 UTC 时间戳时，优先使用带时区的 fallbackTS，避免与无时区本地时间混排产生 8h 偏移。
+		if hasExplicitTimezone(fallbackTS) && !hasExplicitTimezone(inlineTS) {
+			ts = strings.TrimSpace(fallbackTS)
+		} else {
+			ts = inlineTS
+		}
 		level := m[2]
 		meta := strings.TrimSpace(m[3])
 		msg = strings.TrimSpace(m[4])
@@ -139,15 +238,18 @@ func parseLogTime(raw string) (time.Time, bool) {
 	if s == "" {
 		return time.Time{}, false
 	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, true
+		}
+	}
 	for _, layout := range []string{
-		time.RFC3339Nano,
-		time.RFC3339,
 		"2006-01-02T15:04:05.999999",
 		"2006-01-02T15:04:05,999999",
 		"2006-01-02 15:04:05.999999",
 		"2006-01-02T15:04:05",
 	} {
-		if t, err := time.Parse(layout, s); err == nil {
+		if t, err := time.ParseInLocation(layout, s, time.Local); err == nil {
 			return t, true
 		}
 	}
@@ -169,6 +271,32 @@ func isEarlierTS(a, b string) bool {
 		}
 	}
 	return a < b
+}
+
+// FormatTimeSpan 将首尾日志时间戳格式化为紧凑的人类可读时间区间（如 "13:15:00 ~ 14:05:00，跨度 50m"）。
+func FormatTimeSpan(firstRaw, lastRaw string) string {
+	t1, ok1 := parseLogTime(firstRaw)
+	t2, ok2 := parseLogTime(lastRaw)
+	if !ok1 || !ok2 {
+		return ""
+	}
+	t1 = t1.Local()
+	t2 = t2.Local()
+	if !t2.After(t1) {
+		return t1.Format("15:04:05")
+	}
+	dur := t2.Sub(t1).Round(time.Second)
+	durStr := dur.String()
+	if dur >= time.Minute && strings.HasSuffix(durStr, "m0s") {
+		durStr = strings.TrimSuffix(durStr, "0s")
+	}
+	if dur >= time.Hour && strings.HasSuffix(durStr, "h0m") {
+		durStr = strings.TrimSuffix(durStr, "0m")
+	}
+	if t1.Format("2006-01-02") != t2.Format("2006-01-02") {
+		return fmt.Sprintf("%s ~ %s，跨度 %s", t1.Format("01-02 15:04"), t2.Format("01-02 15:04"), durStr)
+	}
+	return fmt.Sprintf("%s ~ %s，跨度 %s", t1.Format("15:04:05"), t2.Format("15:04:05"), durStr)
 }
 
 func renderTemplate(t drain3.Template) string {
@@ -220,9 +348,16 @@ func matchesNoise(line string, regexes []*regexp.Regexp) bool {
 // Process 对日志执行清洗、脱敏、多行堆栈折叠、噪声过滤，并通过 Drain3 聚类。
 // 返回按严重级别与频次排序的聚类结果及丢弃行数。
 func Process(lines []RawLine, opts CleanOptions) ([]Cluster, int, error) {
+	clusters, stats, err := ProcessWithStats(lines, opts)
+	return clusters, stats.DroppedTotal(), err
+}
+
+// ProcessWithStats 对日志执行清洗、脱敏、多行堆栈折叠、噪声过滤与 Drain3 聚类，并返回详细的过滤拆分统计。
+func ProcessWithStats(lines []RawLine, opts CleanOptions) ([]Cluster, CleanStats, error) {
+	stats := CleanStats{TotalLines: len(lines)}
 	noiseREs, err := compileNoise(opts.NoisePatterns)
 	if err != nil {
-		return nil, 0, err
+		return nil, stats, err
 	}
 	maxClusters := opts.MaxClusters
 	if maxClusters <= 0 {
@@ -232,23 +367,20 @@ func Process(lines []RawLine, opts CleanOptions) ([]Cluster, int, error) {
 	}
 
 	events := make([]foldedEvent, 0, len(lines)/2)
-	dropped := 0
-	lastDropped := false
+	lastEventDrop := DropNone
 	inPEM := false
 
 	for _, raw := range lines {
 		cleaned := ansiRE.ReplaceAllString(raw.Line, "")
 		if inPEM {
 			if pemEndRE.MatchString(cleaned) {
-				dropped++
-				lastDropped = true
+				stats.DroppedBlank++
 				inPEM = false
 				continue
 			}
 			// 仅在看起来仍是 PEM 正文（base64 / 头部字段 / 空行）时丢弃，避免截断 PEM 吞掉后续正常日志。
 			if pemBodyRE.MatchString(cleaned) {
-				dropped++
-				lastDropped = true
+				stats.DroppedBlank++
 				continue
 			}
 			inPEM = false
@@ -257,15 +389,22 @@ func Process(lines []RawLine, opts CleanOptions) ([]Cluster, int, error) {
 			inPEM = true
 		}
 		if strings.TrimSpace(cleaned) == "" {
-			dropped++
-			lastDropped = true
+			stats.DroppedBlank++
 			continue
 		}
 		// 将堆栈续行折叠到前一条保留事件上；
-		// 若前一条事件已作为 DEBUG 或噪声被丢弃，则其堆栈行一并丢弃。
+		// 空行与 PEM 块不会重置 lastEventDrop，从而完整保留 Go panic 或含空行的异常堆栈。
 		if stackLineRE.MatchString(cleaned) {
-			if lastDropped || len(events) == 0 {
-				dropped++
+			if lastEventDrop != DropNone {
+				if lastEventDrop == DropDebug {
+					stats.DroppedDebug++
+				} else {
+					stats.DroppedNoise++
+				}
+				continue
+			}
+			if len(events) == 0 {
+				stats.DroppedBlank++
 				continue
 			}
 			last := &events[len(events)-1]
@@ -278,16 +417,16 @@ func Process(lines []RawLine, opts CleanOptions) ([]Cluster, int, error) {
 
 		ts, sev, traceID, logger, msg := parseStructured(cleaned, raw.Timestamp)
 		if opts.DropDebug && sev == "DEBUG" {
-			dropped++
-			lastDropped = true
+			stats.DroppedDebug++
+			lastEventDrop = DropDebug
 			continue
 		}
 		if matchesNoise(cleaned, noiseREs) {
-			dropped++
-			lastDropped = true
+			stats.DroppedNoise++
+			lastEventDrop = DropNoise
 			continue
 		}
-		lastDropped = false
+		lastEventDrop = DropNone
 		redactedMsg := Redact(msg)
 		redactedSample := Redact(cleaned)
 		key := redactedMsg
@@ -295,6 +434,14 @@ func Process(lines []RawLine, opts CleanOptions) ([]Cluster, int, error) {
 			key = logger + " | " + redactedMsg
 		}
 		norm := normalizeLine(key)
+		if ts != "" {
+			if stats.FirstEventTS == "" || isEarlierTS(ts, stats.FirstEventTS) {
+				stats.FirstEventTS = ts
+			}
+			if stats.LastEventTS == "" || isEarlierTS(stats.LastEventTS, ts) {
+				stats.LastEventTS = ts
+			}
+		}
 		events = append(events, foldedEvent{
 			timestamp: ts,
 			severity:  sev,
@@ -306,8 +453,9 @@ func Process(lines []RawLine, opts CleanOptions) ([]Cluster, int, error) {
 		})
 	}
 
+	stats.KeptEvents = len(events)
 	if len(events) == 0 {
-		return nil, dropped, nil
+		return nil, stats, nil
 	}
 
 	norms := make([]string, len(events))
@@ -320,7 +468,7 @@ func Process(lines []RawLine, opts CleanOptions) ([]Cluster, int, error) {
 	cfg.MaxClusters = maxClusters
 	matcher, err := drain3.TrainWithConfig(norms, cfg)
 	if err != nil {
-		return nil, dropped, err
+		return nil, stats, err
 	}
 
 	tmplText := make(map[int]string)
@@ -386,5 +534,5 @@ func Process(lines []RawLine, opts CleanOptions) ([]Cluster, int, error) {
 	if len(out) > maxClusters {
 		out = out[:maxClusters]
 	}
-	return out, dropped, nil
+	return out, stats, nil
 }

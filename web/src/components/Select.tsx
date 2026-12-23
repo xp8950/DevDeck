@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 import { useClickOutside } from '../hooks/useClickOutside';
 import { useEscapeKey } from '../hooks/useEscapeKey';
@@ -44,7 +44,9 @@ export default function Select({
 }: Props) {
   const [open, setOpen] = useState(false);
   const [activeIdx, setActiveIdx] = useState(0);
+  const listboxId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
+  const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const prevOpenRef = useRef(false);
 
   const close = useCallback(() => setOpen(false), []);
@@ -63,8 +65,14 @@ export default function Select({
     prevOpenRef.current = open;
   }, [open, options, value]);
 
+  useEffect(() => {
+    if (!open) return;
+    optionRefs.current[activeIdx]?.scrollIntoView({ block: 'nearest' });
+  }, [open, activeIdx]);
+
   const current = options.find((o) => o.value === value);
-  const hCls = size === 'md' ? 'h-9 px-3' : size === 'xs' ? 'h-7 px-2 text-[11px]' : 'h-8 px-2.5';
+  const hCls = size === 'md' ? 'h-9 px-3' : size === 'xs' ? 'h-7 px-2.5' : 'h-8 px-2.5';
+  const widthCls = fullWidth ? 'w-full' : size === 'xs' ? 'w-auto' : 'w-auto min-w-[76px]';
   const dark = tone === 'dark';
 
   const triggerCls = dark
@@ -72,10 +80,12 @@ export default function Select({
         open
           ? 'border-[#3B82F6] bg-[#252B37] text-slate-100 ring-2 ring-[#3B82F6]/25'
           : 'border-[#323A49] bg-[#252B37] text-slate-200 hover:border-[#4B5870] hover:text-white'
-      } ${hCls} text-left text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/50 ${mono ? 'font-mono-code' : ''}`
-    : `dv-input flex ${fullWidth ? 'w-full' : 'w-auto min-w-[84px]'} items-center justify-between gap-2 ${hCls} text-left text-xs text-slate-700 hover:border-[#2563EB]/60 ${
-        open ? 'border-[#2563EB] shadow-[0_0_0_2px_rgba(37,99,235,0.16)]' : ''
-      } ${mono ? 'font-mono-code' : ''}`;
+      } ${hCls} text-left text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/50 ${mono ? 'font-mono-code' : ''}`
+    : `flex ${widthCls} items-center justify-between gap-1.5 rounded-[6px] border ${
+        open
+          ? 'border-[#2563EB] bg-[#EFF6FF] text-[#2563EB] shadow-[0_0_0_2px_rgba(37,99,235,0.14)]'
+          : 'border-[#D4E2F4] bg-white text-slate-700 hover:border-[#2563EB] hover:bg-[#EFF6FF] hover:text-[#2563EB]'
+      } ${hCls} text-left text-xs font-medium whitespace-nowrap transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/45 ${mono ? 'font-mono-code' : ''}`;
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
     if (e.nativeEvent.isComposing) return;
@@ -105,7 +115,7 @@ export default function Select({
   };
 
   return (
-    <div ref={rootRef} className={`relative ${fullWidth ? 'w-full' : 'inline-block shrink-0'} ${className}`}>
+    <div ref={rootRef} className={`relative ${fullWidth ? 'w-full' : 'inline-flex shrink-0'} ${className}`}>
       <button
         id={id}
         type="button"
@@ -113,6 +123,8 @@ export default function Select({
         disabled={disabled}
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-controls={open ? listboxId : undefined}
+        aria-activedescendant={open && options[activeIdx] ? `${listboxId}-opt-${activeIdx}` : undefined}
         aria-label={ariaLabel}
         title={title}
         onClick={() => {
@@ -137,6 +149,7 @@ export default function Select({
 
       {open && (
         <div
+          id={listboxId}
           role="listbox"
           className={`dv-rise-in absolute ${align === 'right' ? 'right-0' : 'left-0'} z-[65] mt-1 max-h-60 min-w-full overflow-y-auto rounded-[8px] border p-1 shadow-xl ${
             dark
@@ -161,9 +174,14 @@ export default function Select({
             return (
               <button
                 key={opt.value}
+                id={`${listboxId}-opt-${idx}`}
+                ref={(el) => {
+                  optionRefs.current[idx] = el;
+                }}
                 type="button"
                 role="option"
                 aria-selected={selected}
+                onMouseDown={(e) => e.preventDefault()}
                 onMouseEnter={() => setActiveIdx(idx)}
                 onClick={() => {
                   onChange(opt.value);

@@ -68,8 +68,9 @@ type EdgeDef struct {
 
 // Definition 是存储在 workflows.definition_json 中的 DAG JSON 结构。
 type Definition struct {
-	Steps []StepDef `json:"steps"`
-	Edges []EdgeDef `json:"edges"`
+	AutoIntervalMin int       `json:"autoIntervalMin,omitempty"`
+	Steps           []StepDef `json:"steps"`
+	Edges           []EdgeDef `json:"edges"`
 }
 
 // Workflow 表示已保存的项目工作流模板。
@@ -80,6 +81,7 @@ type Workflow struct {
 	RepoPath            string     `json:"repoPath"`
 	ServerID            string     `json:"serverId"`
 	ContainerName       string     `json:"containerName"`
+	AutoIntervalMin     int        `json:"autoIntervalMin"`
 	Definition          Definition `json:"definition"`
 	CreatedAt           string     `json:"createdAt"`
 	UpdatedAt           string     `json:"updatedAt"`
@@ -93,12 +95,13 @@ type Workflow struct {
 
 // WorkflowInput 是创建或更新工作流模板的请求载荷。
 type WorkflowInput struct {
-	Name          string     `json:"name"`
-	ProjectKind   string     `json:"projectKind"`
-	RepoPath      string     `json:"repoPath"`
-	ServerID      string     `json:"serverId"`
-	ContainerName string     `json:"containerName"`
-	Definition    Definition `json:"definition"`
+	Name            string     `json:"name"`
+	ProjectKind     string     `json:"projectKind"`
+	RepoPath        string     `json:"repoPath"`
+	ServerID        string     `json:"serverId"`
+	ContainerName   string     `json:"containerName"`
+	AutoIntervalMin *int       `json:"autoIntervalMin,omitempty"`
+	Definition      Definition `json:"definition"`
 }
 
 // RunParams 携带触发工作流时可选的单次运行覆盖参数。

@@ -92,6 +92,9 @@ export function firstPortLabel(ports: string[] | null | undefined): string {
 
 export function friendlyConnError(raw: string, isLocal: boolean): string {
   if (!raw) return isLocal ? '本机 Docker 未启动' : '无法连接到远程主机';
+  if (isHostKeyMismatchError(raw)) {
+    return raw;
+  }
   if (
     isLocal &&
     (raw.includes('docker_engine') ||
@@ -385,4 +388,67 @@ export function transportLabel(transport?: string): string {
     default:
       return transport || '-';
   }
+}
+
+export function isHostKeyMismatchError(raw?: string): boolean {
+  if (!raw) return false;
+  return raw.includes('SSH 主机指纹发生变化') || raw.includes('known_hosts');
+}
+
+export function formatUptime(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return '—';
+  const totalMin = Math.floor(sec / 60);
+  if (totalMin < 1) return '< 1 分钟';
+  const days = Math.floor(totalMin / 1440);
+  const hours = Math.floor((totalMin % 1440) / 60);
+  const mins = totalMin % 60;
+  if (days > 0) {
+    return hours > 0 ? `${days} 天 ${hours} 小时` : `${days} 天`;
+  }
+  if (hours > 0) {
+    return mins > 0 ? `${hours} 小时 ${mins} 分钟` : `${hours} 小时`;
+  }
+  return `${mins} 分钟`;
+}
+
+export interface PermGroupBits {
+  r: boolean;
+  w: boolean;
+  x: boolean;
+}
+
+export interface PermBits {
+  owner: PermGroupBits;
+  group: PermGroupBits;
+  other: PermGroupBits;
+}
+
+const OCTAL_PERM_RE = /^0?([0-7])([0-7])([0-7])$/;
+
+function digitToGroup(d: number): PermGroupBits {
+  return { r: (d & 4) !== 0, w: (d & 2) !== 0, x: (d & 1) !== 0 };
+}
+
+function groupToDigit(g: PermGroupBits): number {
+  return (g.r ? 4 : 0) + (g.w ? 2 : 0) + (g.x ? 1 : 0);
+}
+
+function groupToRwx(g: PermGroupBits): string {
+  return `${g.r ? 'r' : '-'}${g.w ? 'w' : '-'}${g.x ? 'x' : '-'}`;
+}
+
+export function parseOctalPermBits(raw: string): PermBits | null {
+  const m = OCTAL_PERM_RE.exec(raw.trim());
+  if (!m) return null;
+  return {
+    owner: digitToGroup(Number(m[1])),
+    group: digitToGroup(Number(m[2])),
+    other: digitToGroup(Number(m[3])),
+  };
+}
+
+export function formatPermBits(bits: PermBits): { octal: string; rwx: string } {
+  const octal = `${groupToDigit(bits.owner)}${groupToDigit(bits.group)}${groupToDigit(bits.other)}`;
+  const rwx = `${groupToRwx(bits.owner)}${groupToRwx(bits.group)}${groupToRwx(bits.other)}`;
+  return { octal, rwx };
 }
