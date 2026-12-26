@@ -37,17 +37,14 @@ func (s *Server) handleHostTerminalWS(w http.ResponseWriter, r *http.Request) {
 	rawRows, _ := strconv.Atoi(r.URL.Query().Get("rows"))
 	cols, rows := clampTermSize(rawCols, rawRows)
 
-	ws, err := s.upgrader.Upgrade(w, r, nil)
+	ws, ctx, cancel, cleanup, err := s.upgradeAndTrackWS(w, r)
 	if err != nil {
 		return
 	}
-	defer ws.Close()
+	defer cleanup()
 	ws.SetReadLimit(64 << 10)
 
 	sendBytes, sendErr := newWSTermSenders(ws)
-
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
 
 	c, err := s.mgr.GetClient(ctx, id)
 	if err != nil {

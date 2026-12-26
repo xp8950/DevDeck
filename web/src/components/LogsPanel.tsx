@@ -8,10 +8,12 @@ import {
   Play,
   PlugZap,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
   WrapText,
 } from 'lucide-react';
 import { api } from '../api';
+import { selectDiagnosticLogs } from '../logDiagnose';
 import { useAutoScroll } from '../hooks/useAutoScroll';
 import { useClickOutside } from '../hooks/useClickOutside';
 import { useEscapeKey } from '../hooks/useEscapeKey';
@@ -28,16 +30,24 @@ import {
   logRowToneClass,
   stripAnsi,
 } from '../utils';
+import ContainerLogAIPanel from './ContainerLogAIPanel';
 import LogFontSizeControl from './LogFontSizeControl';
 import SearchInput from './SearchInput';
 import SegmentedControl from './SegmentedControl';
 import Select from './Select';
+import GradientText from './fx/GradientText';
+import GradualBlur from './fx/GradualBlur';
+import { useFxLevel } from './fx/useFxLevel';
 
 interface Props {
   serverId: string;
   containerId: string;
   containerName: string;
+  containerImage?: string;
+  containerStatus?: string;
+  aiTick?: number;
   hotkeysDisabled?: boolean;
+  onOpenAISettings?: () => void;
   onNotify: NotifyFn;
 }
 
@@ -83,7 +93,7 @@ const LogRow = memo(function LogRow({
       }
       if (m.index > last) parts.push(entry.line.slice(last, m.index));
       parts.push(
-        <mark key={m.index} className="rounded-xs bg-blue-200 px-0.5 text-blue-950">
+        <mark key={m.index} className="rounded-sm bg-warning-soft px-0.5 font-medium text-warning-fg">
           {m[0]}
         </mark>,
       );
@@ -96,25 +106,25 @@ const LogRow = memo(function LogRow({
   return (
     <div
       ref={(node) => onRef(entry.id, node)}
-      className={`dv-log-row flex items-stretch transition-colors hover:bg-blue-50/55 ${
+      className={`dv-log-row flex items-stretch transition-colors hover:bg-surface-2 ${
         wrapLines ? 'w-full' : 'w-max min-w-full'
-      } ${logRowToneClass(
+      } ${highlighted ? 'dv-row-error-flash' : ''} ${logRowToneClass(
         entry.level,
         entry.stackTrace,
         highlighted,
         rowNum % 2 === 0,
       )}`}
     >
-      <span className="w-11 shrink-0 select-none border-r border-[#E7EEF7] bg-slate-50/60 px-2 py-[2px] text-right text-[11px] text-slate-500">
+      <span className="w-11 shrink-0 select-none border-r border-line bg-surface-2/60 px-2 py-[2px] text-right text-xs text-fg-3">
         {rowNum}
       </span>
       {showTimestamps && (
-        <span className="w-[100px] shrink-0 select-none border-r border-[#E7EEF7] px-2 py-[3px] text-[11px] text-blue-700/80">
+        <span className="w-[100px] shrink-0 select-none border-r border-line px-2 py-[3px] text-xs tabular-nums text-fg-3">
           {formatShortTime(entry.ts)}
         </span>
       )}
       <span className="flex w-14 shrink-0 select-none items-start justify-center py-[3px]">
-        <span className={`rounded-[4px] px-1.5 text-[11px] font-bold leading-4 ${logLevelBadgeClass(entry.level)}`}>
+        <span className={`rounded-sm px-1.5 text-xs font-semibold leading-4 ${logLevelBadgeClass(entry.level)}`}>
           {entry.level}
         </span>
       </span>
@@ -133,7 +143,11 @@ export default function LogsPanel({
   serverId,
   containerId,
   containerName,
+  containerImage,
+  containerStatus,
+  aiTick = 0,
   hotkeysDisabled,
+  onOpenAISettings,
   onNotify,
 }: Props) {
   const [fontSize, setFontSize] = useLogFontSize();
@@ -148,12 +162,20 @@ export default function LogsPanel({
   const [levelFilter, setLevelFilter] = useState<'all' | 'ERR' | 'WARN'>('all');
   const [hideDebug, setHideDebug] = useState(false);
   const [tail, setTail] = useState(300);
+  const { enabled: fxEnabled } = useFxLevel();
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
   const [useRegex, setUseRegex] = useState(false);
   const [reconnectTick, setReconnectTick] = useState(0);
   const [downloading, setDownloading] = useState(false);
   const [highlightId, setHighlightId] = useState<number | null>(null);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiTriggerSeq, setAiTriggerSeq] = useState(0);
+
+  // 切换主机或容器时清零自动触发序号，避免侧栏开启状态下点击其他容器自动消耗大模型额度。
+  useEffect(() => {
+    setAiTriggerSeq(0);
+  }, [serverId, containerId]);
 
   const seqRef = useRef(0);
   const pausedRef = useRef(paused);
@@ -404,7 +426,9 @@ export default function LogsPanel({
   };
 
   const [moreOpen, setMoreOpen] = useState(false);
+  const [moreAlign, setMoreAlign] = useState<'left' | 'right'>('right');
   const moreRef = useRef<HTMLDivElement>(null);
+  const paneRef = useRef<HTMLDivElement>(null);
   const closeMore = useCallback(() => setMoreOpen(false), []);
   useEscapeKey(moreOpen, closeMore);
   useClickOutside(moreRef, moreOpen, closeMore);
@@ -420,12 +444,26 @@ export default function LogsPanel({
     else lineRefs.current.delete(id);
   }, []);
 
+  const latestLogsRef = useRef({ entries, filtered, levelFilter, streamFilter, search });
+  useEffect(() => {
+    latestLogsRef.current = { entries, filtered, levelFilter, streamFilter, search };
+  }, [entries, filtered, levelFilter, streamFilter, search]);
+
+  const captureDiagnosticSnapshot = useCallback(() => {
+    const cur = latestLogsRef.current;
+    return selectDiagnosticLogs(cur.entries, cur.filtered, {
+      levelFilter: cur.levelFilter,
+      streamFilter: cur.streamFilter,
+      search: cur.search,
+    });
+  }, []);
+
   const toggleClass = (active: boolean) =>
-    `dv-btn-secondary ${active ? 'border-blue-200 bg-blue-50 text-[#2563EB]' : 'text-slate-600'}`;
+    `dv-btn-secondary ${active ? 'border-accent-border bg-accent-soft text-accent-fg' : 'text-fg-2'}`;
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-white">
-      <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[#DCE5F2] bg-[#F7FAFE] px-3 py-1.5">
+    <div ref={paneRef} className="flex h-full min-h-0 flex-col bg-surface">
+      <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-1.5 border-b border-line bg-surface-2 px-3 py-1.5">
         <SearchInput
           compact
           value={search}
@@ -433,7 +471,7 @@ export default function LogsPanel({
           placeholder={useRegex ? '正则过滤…' : '搜索关键词…'}
           ariaLabel="搜索日志"
           className="min-w-[110px] max-w-[240px] flex-1"
-          inputClassName={`h-7 pr-8 text-xs ${invalidRegex ? 'border-rose-400' : ''}`}
+          inputClassName={invalidRegex ? 'border-danger/60' : ''}
           rightSlot={
             <button
               type="button"
@@ -441,8 +479,8 @@ export default function LogsPanel({
               aria-label="切换正则表达式"
               onClick={() => setUseRegex((v) => !v)}
               title="切换正则表达式"
-              className={`absolute right-1 top-1/2 -translate-y-1/2 rounded-[4px] px-1 py-0.5 font-mono-code text-[11px] font-semibold leading-none transition ${
-                useRegex ? 'bg-[#2563EB] text-white' : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
+              className={`rounded-sm px-1 py-0.5 font-mono-code text-xs font-semibold leading-none transition ${
+                useRegex ? 'bg-accent-solid text-white' : 'bg-sunken text-fg-3 hover:bg-line'
               }`}
             >
               .*
@@ -451,13 +489,14 @@ export default function LogsPanel({
         />
 
         <SegmentedControl
+          size="xs"
           ariaLabel="日志级别筛选"
           value={levelFilter}
           onChange={(lv) => setLevelFilter((cur) => (cur === lv && lv !== 'all' ? 'all' : lv))}
           options={[
-            { value: 'all', label: '全部', activeClass: 'bg-[#2563EB] text-white' },
-            { value: 'ERR', label: '错误', activeClass: 'bg-rose-600 text-white' },
-            { value: 'WARN', label: '警告', activeClass: 'bg-amber-500 text-white' },
+            { value: 'all', label: '全部' },
+            { value: 'ERR', label: '错误', activeClass: 'bg-danger-solid text-white' },
+            { value: 'WARN', label: '警告', activeClass: 'bg-warning-solid text-white' },
           ]}
         />
 
@@ -467,14 +506,16 @@ export default function LogsPanel({
           title={`跳转到最近错误（共 ${errorIds.length} 条）`}
           onClick={jumpToLatestError}
           disabled={errorIds.length === 0}
-          className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] border px-2 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
+          className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
             errorIds.length > 0
-              ? 'border-rose-200 bg-rose-50 font-semibold text-rose-700 hover:bg-rose-100'
-              : 'border-[#DCE5F2] bg-white text-slate-500'
+              ? 'border-danger-border bg-danger-soft font-semibold text-danger-fg hover:bg-danger-soft'
+              : 'border-line bg-surface text-fg-3'
           }`}
         >
           <AlertTriangle className="h-3 w-3" />
-          <span className="tabular-nums">{errorIds.length}</span>
+          <span key={errorIds.length} className={`tabular-nums ${fxEnabled && errorIds.length > 0 ? 'dv-badge-bump' : ''}`}>
+            {errorIds.length}
+          </span>
         </button>
 
         <div className="ml-auto flex shrink-0 items-center gap-1">
@@ -505,7 +546,7 @@ export default function LogsPanel({
             onClick={clearLogs}
             aria-label="清空日志"
             title="清空日志"
-            className="dv-btn-secondary h-7 w-7 px-0 text-slate-600"
+            className="dv-btn-secondary h-7 w-7 px-0 text-fg-2"
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>
@@ -517,12 +558,22 @@ export default function LogsPanel({
               aria-expanded={moreOpen}
               aria-label="更多日志选项"
               title="筛选与显示设置"
-              onClick={() => setMoreOpen((v) => !v)}
+              onClick={() => {
+                setMoreOpen((v) => {
+                  const next = !v;
+                  if (next && moreRef.current && paneRef.current) {
+                    const btnRect = moreRef.current.getBoundingClientRect();
+                    const paneRect = paneRef.current.getBoundingClientRect();
+                    setMoreAlign(btnRect.right - paneRect.left < 248 ? 'left' : 'right');
+                  }
+                  return next;
+                });
+              }}
               className={`${toggleClass(moreOpen || hasExtraFilter)} relative h-7 w-7 px-0`}
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
               {hasExtraFilter && (
-                <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-[#2563EB]" />
+                <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-accent" />
               )}
             </button>
 
@@ -530,11 +581,14 @@ export default function LogsPanel({
               <div
                 role="dialog"
                 aria-label="更多日志选项"
-                className="dv-rise-in absolute right-0 top-[calc(100%+6px)] z-30 w-[236px] space-y-3 rounded-[8px] border border-[#D4E2F4] bg-white p-3 text-xs shadow-xl shadow-blue-500/10"
+                className={`dv-rise-in dv-glass-surface absolute top-[calc(100%+6px)] z-30 w-[236px] max-w-[calc(100vw-24px)] space-y-3 rounded-lg border border-line p-3 text-xs shadow-lg ${
+                  moreAlign === 'left' ? 'left-0' : 'right-0'
+                }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium text-slate-600">输出流</span>
+                  <span className="font-medium text-fg-2">输出流</span>
                   <Select
+                    size="xs"
                     ariaLabel="输出流筛选"
                     value={streamFilter}
                     onChange={(v) => setStreamFilter(v as 'all' | 'stdout' | 'stderr')}
@@ -546,8 +600,9 @@ export default function LogsPanel({
                   />
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium text-slate-600">初始行数</span>
+                  <span className="font-medium text-fg-2">初始行数</span>
                   <Select
+                    size="xs"
                     ariaLabel="初始加载行数"
                     value={String(tail)}
                     onChange={(v) => setTail(Number(v))}
@@ -560,10 +615,10 @@ export default function LogsPanel({
                   />
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium text-slate-600">日志字号</span>
+                  <span className="font-medium text-fg-2">日志字号</span>
                   <LogFontSizeControl value={fontSize} onChange={setFontSize} />
                 </div>
-                <div className="space-y-1.5 border-t border-[#E7EEF7] pt-2.5">
+                <div className="space-y-1.5 border-t border-line pt-2.5">
                   <button
                     type="button"
                     aria-pressed={hideDebug}
@@ -572,7 +627,7 @@ export default function LogsPanel({
                     className={`${toggleClass(hideDebug && levelFilter === 'all')} h-7 w-full justify-between px-2.5 disabled:opacity-50`}
                   >
                     <span>隐藏 DEBUG / TRACE</span>
-                    <span className="tabular-nums text-[11px] opacity-80">{debugCount}</span>
+                    <span className="tabular-nums text-xs opacity-80">{debugCount}</span>
                   </button>
                   <button
                     type="button"
@@ -584,22 +639,22 @@ export default function LogsPanel({
                       <Clock className="h-3.5 w-3.5" />
                       显示时间戳
                     </span>
-                    <span className="text-[11px] opacity-80">{showTimestamps ? '开' : '关'}</span>
+                    <span className="text-xs opacity-80">{showTimestamps ? '开' : '关'}</span>
                   </button>
                 </div>
               </div>
             )}
           </div>
 
-          <span className="mx-0.5 h-4 w-px bg-[#DCE5F2]" aria-hidden="true" />
+          <span className="mx-0.5 h-4 w-px bg-line" aria-hidden="true" />
 
           <button
             type="button"
             aria-pressed={paused}
             onClick={togglePause}
             title="暂停/继续 (快捷键 P)"
-            className={`dv-btn-secondary h-7 px-2.5 ${
-              paused ? 'border-amber-300 bg-amber-50 text-amber-700' : 'text-slate-700'
+            className={`dv-btn-secondary h-7 px-2.5 text-xs ${
+              paused ? 'border-warning-border bg-warning-soft text-warning-fg' : 'text-fg-2'
             }`}
           >
             {paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
@@ -611,17 +666,40 @@ export default function LogsPanel({
             disabled={downloading}
             onClick={() => void handleDownload()}
             title={`下载最近 ${tail} 行日志`}
-            className="dv-btn-tint h-7 px-2.5"
+            className="dv-btn-tint h-7 px-2.5 text-xs"
           >
             <Download className="h-3.5 w-3.5" />
             下载
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={aiOpen}
+            onClick={() => {
+              setAiOpen((prev) => {
+                const next = !prev;
+                if (next) setAiTriggerSeq((s) => s + 1);
+                return next;
+              });
+            }}
+            title="对当前容器实时日志发起脱敏 AI 流式诊断"
+            className={`group inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2.5 text-xs font-semibold transition ${
+              aiOpen
+                ? 'border-accent-solid bg-accent-solid text-white shadow-xs'
+                : errorIds.length > 0
+                  ? 'border-accent-border bg-accent-soft text-accent-fg'
+                  : 'border-line bg-surface text-fg-2 hover:border-accent-border hover:text-fg'
+            }`}
+          >
+            <Sparkles className={`h-3.5 w-3.5 transition-transform duration-200 group-hover:rotate-12 ${aiOpen ? 'text-white' : 'text-accent-fg'}`} />
+            {aiOpen || !fxEnabled ? 'AI 诊断' : <GradientText variant="ai">AI 诊断</GradientText>}
           </button>
 
           {(status === 'ended' || status === 'error') && (
             <button
               type="button"
               onClick={() => setReconnectTick((t) => t + 1)}
-              className="dv-btn-primary h-7 px-2.5"
+              className="dv-btn-primary h-7 px-2.5 text-xs"
             >
               <PlugZap className="h-3.5 w-3.5" />
               重连
@@ -630,70 +708,95 @@ export default function LogsPanel({
         </div>
       </div>
 
-      <div
-        ref={scrollRef}
-        onScroll={onScroll}
-        style={{ fontSize }}
-        className="font-mono-code min-h-0 flex-1 overflow-auto bg-white leading-[1.5]"
-      >
-        {filtered.length === 0 ? (
-          <div className="dv-grid-bg font-ui-sans flex h-full items-center justify-center px-6 text-center text-xs text-slate-400">
-            {status === 'connecting' ? (
-              '正在建立实时日志通道…'
-            ) : status === 'error' ? (
-              <span className="text-rose-600">{errorMsg || '日志流连接异常'}</span>
-            ) : (
-              '暂无匹配日志行'
-            )}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="relative flex min-h-0 flex-1 flex-col">
+            <div
+              ref={scrollRef}
+              onScroll={onScroll}
+              style={{ fontSize }}
+              className="font-mono-code min-h-0 flex-1 overflow-auto bg-sunken leading-[1.6]"
+            >
+              {filtered.length === 0 ? (
+                <div className="dv-grid-bg font-ui-sans flex h-full items-center justify-center px-6 text-center text-xs text-fg-3">
+                  {status === 'connecting' ? (
+                    '正在建立实时日志通道…'
+                  ) : status === 'error' ? (
+                    <span className="text-danger-fg">{errorMsg || '日志流连接异常'}</span>
+                  ) : (
+                    '暂无匹配日志行'
+                  )}
+                </div>
+              ) : (
+                filtered.map((entry, idx) => (
+                  <LogRow
+                    key={entry.id}
+                    rowNum={idx + 1}
+                    entry={entry}
+                    showTimestamps={showTimestamps}
+                    wrapLines={wrapLines}
+                    highlighted={highlightId === entry.id}
+                    highlightRe={highlightRe}
+                    onRef={setRowRef}
+                  />
+                ))
+              )}
+            </div>
+            <GradualBlur scrollRef={scrollRef} position="both" size={26} fadeColor="var(--surface-sunken)" />
           </div>
-        ) : (
-          filtered.map((entry, idx) => (
-            <LogRow
-              key={entry.id}
-              rowNum={idx + 1}
-              entry={entry}
-              showTimestamps={showTimestamps}
-              wrapLines={wrapLines}
-              highlighted={highlightId === entry.id}
-              highlightRe={highlightRe}
-              onRef={setRowRef}
-            />
-          ))
+
+          <footer className="flex h-[var(--dv-footer-h)] shrink-0 items-center justify-between gap-3 border-t border-line bg-surface-2 px-4 text-xs text-fg-2">
+            <span
+              title={status === 'error' ? errorMsg || undefined : undefined}
+              className="inline-flex min-w-0 items-center gap-1.5 truncate font-medium leading-none"
+            >
+              <span
+                className={`h-1.5 w-1.5 shrink-0 self-center rounded-full ${
+                  status === 'live'
+                    ? paused
+                      ? 'bg-warning'
+                      : 'bg-success dv-pulse'
+                    : status === 'connecting'
+                      ? 'bg-accent dv-pulse'
+                      : status === 'error'
+                        ? 'bg-danger'
+                        : 'bg-fg-3'
+                }`}
+              />
+              {status === 'live'
+                ? paused
+                  ? '已暂停'
+                  : '实时流'
+                : status === 'connecting'
+                  ? '连接中…'
+                  : status === 'error'
+                    ? `异常：${errorMsg}`
+                    : '已断开'}
+            </span>
+            <span className="tabular-nums shrink-0 whitespace-nowrap">
+              显示 {filtered.length} / {entries.length} 行
+            </span>
+          </footer>
+        </div>
+
+        {aiOpen && (
+          <ContainerLogAIPanel
+            key={`${serverId}:${containerId}`}
+            serverId={serverId}
+            containerId={containerId}
+            containerName={containerName}
+            containerImage={containerImage}
+            containerStatus={containerStatus}
+            aiTick={aiTick}
+            hasLogs={entries.length > 0}
+            autoTriggerSeq={aiTriggerSeq}
+            captureLogs={captureDiagnosticSnapshot}
+            onOpenAISettings={onOpenAISettings}
+            onClose={() => setAiOpen(false)}
+            onNotify={onNotify}
+          />
         )}
       </div>
-
-      <footer className="flex h-[var(--dv-footer-h)] shrink-0 items-center justify-between gap-3 border-t border-[#D4E2F4] bg-[#F7FAFE] px-4 text-xs text-slate-600">
-        <span
-          title={status === 'error' ? errorMsg || undefined : undefined}
-          className="inline-flex min-w-0 items-center gap-1.5 truncate font-medium"
-        >
-          <span
-            className={`h-1.5 w-1.5 rounded-full ${
-              status === 'live'
-                ? paused
-                  ? 'bg-amber-500'
-                  : 'bg-emerald-500 dv-pulse'
-                : status === 'connecting'
-                  ? 'bg-blue-600 dv-pulse'
-                  : status === 'error'
-                    ? 'bg-rose-500'
-                    : 'bg-slate-400'
-            }`}
-          />
-          {status === 'live'
-            ? paused
-              ? '已暂停'
-              : '实时流'
-            : status === 'connecting'
-              ? '连接中…'
-              : status === 'error'
-                ? `异常：${errorMsg}`
-                : '已断开'}
-        </span>
-        <span className="tabular-nums shrink-0 whitespace-nowrap">
-          显示 {filtered.length} / {entries.length} 行
-        </span>
-      </footer>
     </div>
   );
 }

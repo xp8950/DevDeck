@@ -29,17 +29,28 @@ const (
 // ErrNotFound 在存储中不存在指定主机 ID 时返回。
 var ErrNotFound = errors.New("server not found")
 
+// ErrProxyInUse 在尝试删除仍被其他主机引用的 SSH 跳板机时返回。
+var ErrProxyInUse = errors.New("proxy server in use")
+
+type proxyInUseError struct {
+	msg string
+}
+
+func (e *proxyInUseError) Error() string { return e.msg }
+func (e *proxyInUseError) Unwrap() error { return ErrProxyInUse }
+
 // ServerInput 为创建、更新或测试主机时接受的请求体。
 type ServerInput struct {
-	Name       string `json:"name"`
-	Host       string `json:"host"`
-	Port       int    `json:"port"`
-	User       string `json:"user"`
-	AuthType   string `json:"authType"`
-	Password   string `json:"password,omitempty"`
-	PrivateKey string `json:"privateKey,omitempty"`
-	Passphrase string `json:"passphrase,omitempty"`
-	SocketPath string `json:"socketPath"`
+	Name          string `json:"name"`
+	Host          string `json:"host"`
+	Port          int    `json:"port"`
+	User          string `json:"user"`
+	AuthType      string `json:"authType"`
+	Password      string `json:"password,omitempty"`
+	PrivateKey    string `json:"privateKey,omitempty"`
+	Passphrase    string `json:"passphrase,omitempty"`
+	SocketPath    string `json:"socketPath"`
+	ProxyServerID string `json:"proxyServerId,omitempty"`
 }
 
 // ServerView 为可安全通过 HTTP API 返回的脱敏主机记录。
@@ -51,6 +62,7 @@ type ServerView struct {
 	User          string `json:"user"`
 	AuthType      string `json:"authType"`
 	SocketPath    string `json:"socketPath"`
+	ProxyServerID string `json:"proxyServerId,omitempty"`
 	HasPassword   bool   `json:"hasPassword"`
 	HasPrivateKey bool   `json:"hasPrivateKey"`
 	HasPassphrase bool   `json:"hasPassphrase"`
@@ -60,14 +72,15 @@ type ServerView struct {
 
 // ServerConfig 包含供内部 SSH 连接使用的已解密凭据。
 type ServerConfig struct {
-	Host       string
-	Port       int
-	User       string
-	AuthType   string
-	Password   string
-	PrivateKey string
-	Passphrase string
-	SocketPath string
+	Host          string
+	Port          int
+	User          string
+	AuthType      string
+	Password      string
+	PrivateKey    string
+	Passphrase    string
+	SocketPath    string
+	ProxyServerID string
 }
 
 type storedServer struct {
@@ -81,6 +94,7 @@ type storedServer struct {
 	PrivateKeyEnc string `json:"privateKeyEnc,omitempty"`
 	PassphraseEnc string `json:"passphraseEnc,omitempty"`
 	SocketPath    string `json:"socketPath"`
+	ProxyServerID string `json:"proxyServerId,omitempty"`
 	CreatedAt     string `json:"createdAt"`
 	UpdatedAt     string `json:"updatedAt"`
 }
@@ -93,6 +107,7 @@ type Store struct {
 	servers []storedServer
 	ai      storedAIWorkspace
 	mcp     MCPConfig
+	dbConns []storedDBConn
 }
 
 func nowUTC() string {
@@ -116,6 +131,9 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 	if err := s.loadOrInitMCP(); err != nil {
+		return nil, err
+	}
+	if err := s.loadDBConns(); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -154,6 +172,7 @@ func normalizeInput(in ServerInput) ServerInput {
 	in.User = strings.TrimSpace(in.User)
 	in.AuthType = strings.TrimSpace(strings.ToLower(in.AuthType))
 	in.SocketPath = strings.TrimSpace(in.SocketPath)
+	in.ProxyServerID = strings.TrimSpace(in.ProxyServerID)
 	if in.Port == 0 {
 		in.Port = defaultSSHPort
 	}
@@ -164,6 +183,33 @@ func normalizeInput(in ServerInput) ServerInput {
 		in.AuthType = AuthPassword
 	}
 	return in
+}
+
+func validateProxyLocked(selfID, proxyID string, list []storedServer) error {
+	if proxyID == "" {
+		return nil
+	}
+	if proxyID == "local" {
+		return errors.New("本机 Docker 不能作为 SSH 跳板机")
+	}
+	if selfID != "" && proxyID == selfID {
+		return errors.New("SSH 跳板机不能选择当前主机自身")
+	}
+	pIdx := slices.IndexFunc(list, func(r storedServer) bool { return r.ID == proxyID })
+	if pIdx == -1 {
+		return errors.New("所选 SSH 跳板机不存在")
+	}
+	if list[pIdx].ProxyServerID != "" {
+		return fmt.Errorf("不支持多级跳板嵌套（「%s」本身已配置跳板机）", list[pIdx].Name)
+	}
+	if selfID != "" {
+		for _, r := range list {
+			if r.ProxyServerID == selfID {
+				return fmt.Errorf("当前主机已被「%s」用作跳板机，不能再为其配置上级跳板机", r.Name)
+			}
+		}
+	}
+	return nil
 }
 
 func validateInput(in ServerInput, hasExistingPassword, hasExistingKey bool) error {
@@ -209,6 +255,7 @@ func toView(rec storedServer) ServerView {
 		User:          rec.User,
 		AuthType:      rec.AuthType,
 		SocketPath:    rec.SocketPath,
+		ProxyServerID: rec.ProxyServerID,
 		HasPassword:   rec.PasswordEnc != "",
 		HasPrivateKey: rec.PrivateKeyEnc != "",
 		HasPassphrase: rec.PassphraseEnc != "",
@@ -247,6 +294,22 @@ func (s *Store) Exists(id string) bool {
 	return slices.ContainsFunc(s.servers, func(r storedServer) bool { return r.ID == id })
 }
 
+// DependentServerIDs 返回所有将 proxyID 配置为 SSH 跳板机的下游主机 ID 列表。
+func (s *Store) DependentServerIDs(proxyID string) []string {
+	if strings.TrimSpace(proxyID) == "" {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var ids []string
+	for _, r := range s.servers {
+		if r.ProxyServerID == proxyID {
+			ids = append(ids, r.ID)
+		}
+	}
+	return ids
+}
+
 // Get 返回与 id 匹配的主机的已解密配置。
 func (s *Store) Get(id string) (ServerConfig, error) {
 	s.mu.RLock()
@@ -272,14 +335,15 @@ func (s *Store) decryptRecord(rec storedServer) (ServerConfig, error) {
 		return ServerConfig{}, fmt.Errorf("decrypt passphrase: %w", err)
 	}
 	return ServerConfig{
-		Host:       rec.Host,
-		Port:       rec.Port,
-		User:       rec.User,
-		AuthType:   rec.AuthType,
-		Password:   pw,
-		PrivateKey: pk,
-		Passphrase: pp,
-		SocketPath: rec.SocketPath,
+		Host:          rec.Host,
+		Port:          rec.Port,
+		User:          rec.User,
+		AuthType:      rec.AuthType,
+		Password:      pw,
+		PrivateKey:    pk,
+		Passphrase:    pp,
+		SocketPath:    rec.SocketPath,
+		ProxyServerID: rec.ProxyServerID,
 	}, nil
 }
 
@@ -319,12 +383,16 @@ func (s *Store) Create(in ServerInput) (ServerView, error) {
 		PrivateKeyEnc: pkEnc,
 		PassphraseEnc: ppEnc,
 		SocketPath:    in.SocketPath,
+		ProxyServerID: in.ProxyServerID,
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := validateProxyLocked("", in.ProxyServerID, s.servers); err != nil {
+		return ServerView{}, err
+	}
 	next := append(slices.Clone(s.servers), rec)
 	if err := s.saveSnapshot(next); err != nil {
 		return ServerView{}, err
@@ -347,6 +415,9 @@ func (s *Store) Update(id string, in ServerInput) (ServerView, error) {
 	if err := validateInput(in, rec.PasswordEnc != "", rec.PrivateKeyEnc != ""); err != nil {
 		return ServerView{}, err
 	}
+	if err := validateProxyLocked(id, in.ProxyServerID, s.servers); err != nil {
+		return ServerView{}, err
+	}
 
 	pwEnc, err := encryptIfSet(s.key, rec.PasswordEnc, in.Password)
 	if err != nil {
@@ -356,7 +427,12 @@ func (s *Store) Update(id string, in ServerInput) (ServerView, error) {
 	if err != nil {
 		return ServerView{}, err
 	}
-	ppEnc, err := encryptIfSet(s.key, rec.PassphraseEnc, in.Passphrase)
+	existingPassEnc := rec.PassphraseEnc
+	if strings.TrimSpace(in.PrivateKey) != "" {
+		// 更换新私钥时仅采用本次提交的口令（留空即表示新私钥无口令），防止沿用旧私钥口令导致解析失败。
+		existingPassEnc = ""
+	}
+	ppEnc, err := encryptIfSet(s.key, existingPassEnc, in.Passphrase)
 	if err != nil {
 		return ServerView{}, err
 	}
@@ -367,6 +443,7 @@ func (s *Store) Update(id string, in ServerInput) (ServerView, error) {
 	rec.User = in.User
 	rec.AuthType = in.AuthType
 	rec.SocketPath = in.SocketPath
+	rec.ProxyServerID = in.ProxyServerID
 	rec.PasswordEnc = pwEnc
 	rec.PrivateKeyEnc = pkEnc
 	rec.PassphraseEnc = ppEnc
@@ -396,6 +473,17 @@ func (s *Store) Delete(id string) error {
 	if idx == -1 {
 		return ErrNotFound
 	}
+	var depNames []string
+	for _, r := range s.servers {
+		if r.ProxyServerID == id {
+			depNames = append(depNames, r.Name)
+		}
+	}
+	if len(depNames) > 0 {
+		return &proxyInUseError{
+			msg: fmt.Sprintf("该主机正被「%s」用作 SSH 跳板机，请先解除关联后再删除", strings.Join(depNames, "、")),
+		}
+	}
 	next := slices.Delete(slices.Clone(s.servers), idx, idx+1)
 	if err := s.saveSnapshot(next); err != nil {
 		return err
@@ -409,38 +497,53 @@ func (s *Store) MergeForTest(id string, in ServerInput) (ServerConfig, error) {
 	in = normalizeInput(in)
 	var decrypted ServerConfig
 	sameTarget := false
+	s.mu.RLock()
 	if id != "" {
-		cfg, err := s.Get(id)
+		idx := slices.IndexFunc(s.servers, func(r storedServer) bool { return r.ID == id })
+		if idx == -1 {
+			s.mu.RUnlock()
+			return ServerConfig{}, ErrNotFound
+		}
+		cfg, err := s.decryptRecord(s.servers[idx])
 		if err != nil {
+			s.mu.RUnlock()
 			return ServerConfig{}, err
 		}
-		if strings.EqualFold(cfg.Host, in.Host) && cfg.Port == in.Port {
+		if strings.EqualFold(cfg.Host, in.Host) && cfg.Port == in.Port && cfg.ProxyServerID == in.ProxyServerID {
 			decrypted = cfg
 			sameTarget = true
 		}
 	}
+	proxyErr := validateProxyLocked(id, in.ProxyServerID, s.servers)
+	s.mu.RUnlock()
 	if err := validateInput(in, sameTarget && decrypted.Password != "", sameTarget && decrypted.PrivateKey != ""); err != nil {
 		return ServerConfig{}, err
 	}
+	if proxyErr != nil {
+		return ServerConfig{}, proxyErr
+	}
 	cfg := ServerConfig{
-		Host:       in.Host,
-		Port:       in.Port,
-		User:       in.User,
-		AuthType:   in.AuthType,
-		Password:   in.Password,
-		PrivateKey: in.PrivateKey,
-		Passphrase: in.Passphrase,
-		SocketPath: in.SocketPath,
+		Host:          in.Host,
+		Port:          in.Port,
+		User:          in.User,
+		AuthType:      in.AuthType,
+		Password:      in.Password,
+		PrivateKey:    in.PrivateKey,
+		Passphrase:    in.Passphrase,
+		SocketPath:    in.SocketPath,
+		ProxyServerID: in.ProxyServerID,
 	}
 	if sameTarget {
 		if cfg.Password == "" {
 			cfg.Password = decrypted.Password
 		}
-		if cfg.PrivateKey == "" {
-			cfg.PrivateKey = decrypted.PrivateKey
-		}
-		if cfg.Passphrase == "" {
-			cfg.Passphrase = decrypted.Passphrase
+		if strings.TrimSpace(in.PrivateKey) == "" {
+			if cfg.PrivateKey == "" {
+				cfg.PrivateKey = decrypted.PrivateKey
+			}
+			if cfg.Passphrase == "" {
+				cfg.Passphrase = decrypted.Passphrase
+			}
 		}
 	}
 	return cfg, nil

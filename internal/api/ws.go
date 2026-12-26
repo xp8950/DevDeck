@@ -83,15 +83,12 @@ func (s *Server) handleLogsWS(w http.ResponseWriter, r *http.Request) {
 	tail := parseTail(r.URL.Query().Get("tail"), 300)
 	timestamps := r.URL.Query().Get("timestamps") != "false"
 
-	ws, err := s.upgrader.Upgrade(w, r, nil)
+	ws, ctx, cancel, cleanup, err := s.upgradeAndTrackWS(w, r)
 	if err != nil {
 		return
 	}
-	defer ws.Close()
+	defer cleanup()
 	ws.SetReadLimit(64 << 10)
-
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
 
 	go func() {
 		for {
@@ -114,7 +111,7 @@ func (s *Server) handleLogsWS(w http.ResponseWriter, r *http.Request) {
 		if invalidate {
 			s.maybeInvalidateClient(id, c, err)
 		}
-		_ = sendJSON(map[string]string{"type": "error", "message": err.Error()})
+		_ = sendJSON(map[string]string{"type": "error", "message": friendlyError(err)})
 	}
 
 	c, err = s.mgr.GetClient(ctx, id)
@@ -205,7 +202,73 @@ func sanitizeTermText(msg string) string {
 	return b.String()
 }
 
-// pumpPTYWebSocket 在 WebSocket 与交互式 PTY 流之间双向转发数据，并处理 resize 控制帧。
+type termSize struct {
+	cols int
+	rows int
+}
+
+// startAsyncResizer 启动单协程终端尺寸合并器：读取循环以 O(1) 非阻塞方式提交最新尺寸，
+// 后台串行应用最新一帧（自动合并拖拽期间的中间帧与重复尺寸），防止阻塞键盘输入或在 ssh-dial-stdio 下引发会话风暴。
+func startAsyncResizer(parentCtx context.Context, apply func(cols, rows int)) (enqueue func(cols, rows int), stop func()) {
+	if apply == nil {
+		return func(int, int) {}, func() {}
+	}
+	ctx, cancel := context.WithCancel(parentCtx)
+	var (
+		mu          sync.Mutex
+		pending     termSize
+		hasPending  bool
+		lastApplied termSize
+		notifyCh    = make(chan struct{}, 1)
+	)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-notifyCh:
+				for {
+					if ctx.Err() != nil {
+						return
+					}
+					mu.Lock()
+					if !hasPending {
+						mu.Unlock()
+						break
+					}
+					target := pending
+					hasPending = false
+					if target == lastApplied {
+						mu.Unlock()
+						continue
+					}
+					lastApplied = target
+					mu.Unlock()
+					apply(target.cols, target.rows)
+				}
+			}
+		}
+	}()
+
+	enqueue = func(cols, rows int) {
+		mu.Lock()
+		if (hasPending && pending.cols == cols && pending.rows == rows) ||
+			(!hasPending && lastApplied.cols == cols && lastApplied.rows == rows) {
+			mu.Unlock()
+			return
+		}
+		pending = termSize{cols: cols, rows: rows}
+		hasPending = true
+		mu.Unlock()
+		select {
+		case notifyCh <- struct{}{}:
+		default:
+		}
+	}
+	return enqueue, cancel
+}
+
+// pumpPTYWebSocket 在 WebSocket 与交互式 PTY 流之间双向转发数据，并以非阻塞合并方式处理 resize 控制帧。
 func pumpPTYWebSocket(
 	ctx context.Context,
 	cancel context.CancelFunc,
@@ -216,6 +279,9 @@ func pumpPTYWebSocket(
 	sendBytes func([]byte) error,
 	resizeFn func(cols, rows int),
 ) {
+	enqueueResize, stopResize := startAsyncResizer(ctx, resizeFn)
+	defer stopResize()
+
 	// 取消时关闭两端，避免 stdout 协程或 ws.ReadMessage 阻塞。
 	go func() {
 		<-ctx.Done()
@@ -252,10 +318,8 @@ func pumpPTYWebSocket(
 				Rows int    `json:"rows"`
 			}
 			if json.Unmarshal(data, &ctrl) == nil && ctrl.Type == "resize" {
-				if resizeFn != nil {
-					rc, rr := clampTermSize(ctrl.Cols, ctrl.Rows)
-					resizeFn(rc, rr)
-				}
+				rc, rr := clampTermSize(ctrl.Cols, ctrl.Rows)
+				enqueueResize(rc, rr)
 				continue
 			}
 		}
@@ -275,7 +339,7 @@ func newWSTermSenders(ws *websocket.Conn) (sendBytes func([]byte) error, sendErr
 		return ws.WriteMessage(websocket.BinaryMessage, data)
 	}
 	sendErr = func(msg string) {
-		_ = sendBytes([]byte("\r\n\x1b[31m[DevDeck] " + sanitizeTermText(msg) + "\x1b[0m\r\n"))
+		_ = sendBytes([]byte("\r\n\x1b[31m[DevDeck] " + sanitizeTermText(friendlyErrorMessage(msg)) + "\x1b[0m\r\n"))
 	}
 	return sendBytes, sendErr
 }
@@ -288,17 +352,14 @@ func (s *Server) handleExecWS(w http.ResponseWriter, r *http.Request) {
 	rawRows, _ := strconv.Atoi(r.URL.Query().Get("rows"))
 	cols, rows := clampTermSize(rawCols, rawRows)
 
-	ws, err := s.upgrader.Upgrade(w, r, nil)
+	ws, ctx, cancel, cleanup, err := s.upgradeAndTrackWS(w, r)
 	if err != nil {
 		return
 	}
-	defer ws.Close()
+	defer cleanup()
 	ws.SetReadLimit(64 << 10)
 
 	sendBytes, sendErr := newWSTermSenders(ws)
-
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
 
 	c, err := s.mgr.GetClient(ctx, id)
 	if err != nil {
@@ -315,12 +376,13 @@ func (s *Server) handleExecWS(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 
-	resize := func(rc, rr int) {
-		rCtx, rCancel := context.WithTimeout(ctx, 5*time.Second)
+	enqueueResize, stopResize := startAsyncResizer(ctx, func(rc, rr int) {
+		rCtx, rCancel := context.WithTimeout(ctx, 2*time.Second)
 		_ = c.ResizeExec(rCtx, execID, rc, rr)
 		rCancel()
-	}
-	resize(cols, rows)
+	})
+	defer stopResize()
+	enqueueResize(cols, rows)
 
-	pumpPTYWebSocket(ctx, cancel, ws, conn, br, conn, sendBytes, resize)
+	pumpPTYWebSocket(ctx, cancel, ws, conn, br, conn, sendBytes, enqueueResize)
 }

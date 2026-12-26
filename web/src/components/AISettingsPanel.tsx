@@ -26,6 +26,10 @@ import InlineAlert from './InlineAlert';
 import ProviderIcon from './ProviderIcon';
 import SecretInput from './SecretInput';
 import Select from './Select';
+import { AnimatedList, AnimatedListItem } from './fx/AnimatedList';
+import GradualBlur from './fx/GradualBlur';
+import ScrubField from './fx/ScrubField';
+import SpecularButton from './fx/SpecularButton';
 
 interface Props {
   onNotify: NotifyFn;
@@ -74,6 +78,7 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
   const mountedRef = useRef(true);
   const selectedIdRef = useRef(selectedId);
   const addModelInputRef = useRef<HTMLInputElement>(null);
+  const detailScrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -228,21 +233,36 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
 
   const handleSetActive = async (providerId: string, modelId?: string) => {
     try {
-      // 若旧数据中该供应商或模型曾被单独停用，设为默认时自动激活，避免无开关可恢复。
       const targetProv = workspace?.providers.find((p) => p.id === providerId);
-      if (
-        targetProv &&
-        targetProv.baseUrl.trim() &&
-        (!targetProv.enabled || targetProv.models.some((m) => !m.enabled))
-      ) {
-        await api.updateAIProvider(providerId, {
-          presetKey: targetProv.presetKey,
-          name: targetProv.name,
-          format: targetProv.format,
-          baseUrl: targetProv.baseUrl,
-          enabled: true,
-          models: targetProv.models.map((m) => ({ ...m, enabled: true })),
-        });
+      const isEditingTarget = selectedProvider?.id === providerId;
+      if (targetProv) {
+        const effectiveName = isEditingTarget ? name.trim() || targetProv.name : targetProv.name;
+        const effectiveFmt = isEditingTarget ? format : targetProv.format;
+        const effectiveUrl = isEditingTarget ? baseUrl.trim() || targetProv.baseUrl : targetProv.baseUrl;
+        const trimmedKey = isEditingTarget ? apiKey.trim() : (targetProv.apiKey ?? '').trim();
+        const keyChanged = isEditingTarget && trimmedKey !== (targetProv.apiKey ?? '').trim();
+        const draftChanged =
+          isEditingTarget &&
+          (effectiveName !== targetProv.name ||
+            effectiveFmt !== targetProv.format ||
+            effectiveUrl !== targetProv.baseUrl ||
+            keyChanged);
+        // 若存在未保存草稿，或旧数据中该供应商/模型曾被单独停用，设为默认时一并保留当前草稿并激活。
+        if (
+          effectiveUrl &&
+          (draftChanged || !targetProv.enabled || targetProv.models.some((m) => !m.enabled))
+        ) {
+          const sourceModels = isEditingTarget ? models : targetProv.models;
+          await api.updateAIProvider(providerId, {
+            presetKey: targetProv.presetKey,
+            name: effectiveName,
+            format: effectiveFmt,
+            baseUrl: effectiveUrl,
+            ...(keyChanged ? { apiKey: trimmedKey || undefined, clearApiKey: trimmedKey === '' } : {}),
+            enabled: true,
+            models: sourceModels.map((m) => ({ ...m, enabled: true })),
+          });
+        }
       }
       const patch = modelId
         ? { activeProviderId: providerId, activeModelId: modelId }
@@ -260,14 +280,19 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
     if (!selectedProvider) return null;
     const targetId = selectedProvider.id;
     const normalized = nextModels.map((m) => ({ ...m, enabled: true }));
+    const effectiveName = name.trim() || selectedProvider.name;
+    const effectiveUrl = baseUrl.trim() || selectedProvider.baseUrl;
+    const trimmedKey = apiKey.trim();
+    const keyChanged = trimmedKey !== (selectedProvider.apiKey ?? '').trim();
     setMutatingModels(true);
     try {
       const updated = await api.updateAIProvider(targetId, {
         presetKey: selectedProvider.presetKey,
-        name: selectedProvider.name,
-        format: selectedProvider.format,
-        baseUrl: selectedProvider.baseUrl,
-        enabled: Boolean(selectedProvider.baseUrl.trim()),
+        name: effectiveName,
+        format,
+        baseUrl: effectiveUrl,
+        ...(keyChanged ? { apiKey: trimmedKey || undefined, clearApiKey: trimmedKey === '' } : {}),
+        enabled: Boolean(effectiveUrl),
         models: normalized,
       });
       const ws = await api.getAIWorkspace();
@@ -473,11 +498,11 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
   if (loading) {
     return (
       <div className="flex min-h-0 flex-1 flex-col text-xs">
-        <div className="flex h-64 flex-1 items-center justify-center gap-2 text-slate-500">
-          <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
+        <div className="flex h-64 flex-1 items-center justify-center gap-2 text-fg-3">
+          <Loader2 className="h-4 w-4 animate-spin text-accent-fg" />
           <span>正在读取 AI 配置…</span>
         </div>
-        <div className="flex shrink-0 justify-end border-t border-[#E7EEF7] bg-[#F7FAFE] px-5 py-3">
+        <div className="flex shrink-0 justify-end border-t border-line bg-surface-2 px-5 py-3">
           <button type="button" onClick={onClose} className="dv-btn-secondary">
             关闭
           </button>
@@ -495,7 +520,7 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
             重试读取
           </button>
         </div>
-        <div className="flex shrink-0 justify-end border-t border-[#E7EEF7] bg-[#F7FAFE] px-5 py-3">
+        <div className="flex shrink-0 justify-end border-t border-line bg-surface-2 px-5 py-3">
           <button type="button" onClick={onClose} className="dv-btn-secondary">
             关闭
           </button>
@@ -508,24 +533,24 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
   if (mode === 'picker') {
     return (
       <div className="flex min-h-0 flex-1 flex-col text-xs">
-        <div className="flex shrink-0 items-center gap-2 border-b border-[#E7EEF7] bg-white px-5 py-3">
+        <div className="flex shrink-0 items-center gap-2 border-b border-line bg-surface px-5 py-3">
           {workspace.providers.length > 0 && (
             <button
               type="button"
               onClick={() => setMode('detail')}
               aria-label="返回供应商列表"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-3 hover:bg-sunken hover:text-fg"
             >
               <ArrowLeft className="h-4 w-4" />
             </button>
           )}
-          <h3 className="text-[13px] font-bold text-slate-900">选择要添加的供应商</h3>
+          <h3 className="text-sm font-semibold text-fg">选择要添加的供应商</h3>
         </div>
 
-        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto bg-[#F7FAFE] p-5">
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto bg-surface-2 p-5">
           {groupedPresets.map(({ group, items }) => (
             <section key={group} className="space-y-2.5">
-              <h4 className="text-xs font-semibold text-slate-500">{group}</h4>
+              <h4 className="text-xs font-semibold text-fg-3">{group}</h4>
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 {items.map((preset) => {
                   const busy = addingPresetKey === preset.key;
@@ -536,25 +561,25 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
                       type="button"
                       disabled={addingPresetKey !== null}
                       onClick={() => void handleAddPreset(preset)}
-                      className="group flex items-center justify-between gap-3 rounded-[8px] border border-[#DCE5F2] bg-white px-3.5 py-3 text-left transition hover:border-[#2563EB] hover:bg-blue-50/40 disabled:cursor-not-allowed disabled:opacity-60"
+                      className="group flex items-center justify-between gap-3 rounded-md border border-line bg-surface px-3.5 py-3 text-left transition hover:border-accent-border hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-60"
                     >
                       <div className="flex min-w-0 items-center gap-3">
                         <ProviderIcon presetKey={preset.key} />
                         <div className="flex min-w-0 items-center gap-1.5">
-                          <span className="truncate text-[13px] font-semibold text-slate-900 group-hover:text-[#2563EB]">
+                          <span className="truncate text-sm font-semibold text-fg group-hover:text-accent-fg">
                             {preset.label}
                           </span>
                           {alreadyCount > 0 && preset.key !== 'custom' && (
-                            <span className="inline-flex h-5 shrink-0 items-center rounded-[4px] bg-blue-50 px-1.5 text-[11px] font-medium text-[#2563EB]">
+                            <span className="inline-flex h-5 shrink-0 items-center rounded-sm bg-accent-soft px-1.5 text-xs font-medium text-accent-fg ring-1 ring-inset ring-accent-border">
                               已添加
                             </span>
                           )}
                         </div>
                       </div>
                       {busy ? (
-                        <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#2563EB]" />
+                        <Loader2 className="h-4 w-4 shrink-0 animate-spin text-accent-fg" />
                       ) : (
-                        <ChevronRight className="h-4 w-4 shrink-0 text-slate-400 transition group-hover:translate-x-0.5 group-hover:text-[#2563EB]" />
+                        <ChevronRight className="h-4 w-4 shrink-0 text-fg-3 transition group-hover:translate-x-0.5 group-hover:text-fg" />
                       )}
                     </button>
                   );
@@ -564,7 +589,7 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
           ))}
         </div>
 
-        <div className="flex shrink-0 items-center justify-end border-t border-[#E7EEF7] bg-[#F7FAFE] px-5 py-3">
+        <div className="flex shrink-0 items-center justify-end border-t border-line bg-surface-2 px-5 py-3">
           <button type="button" disabled={isPanelBusy} onClick={onClose} className="dv-btn-secondary">
             关闭
           </button>
@@ -579,108 +604,106 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
     <form onSubmit={(e) => void handleSave(e)} className="flex min-h-0 flex-1 flex-col text-xs">
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:grid md:grid-cols-[224px_1fr]">
         {/* 左栏：已添加供应商列表与推理参数 */}
-        <aside className="flex max-md:max-h-[34vh] flex-col border-b border-[#DCE5F2] bg-[#F7FAFE] p-3 md:border-b-0 md:border-r">
+        <aside className="flex max-md:max-h-[34vh] flex-col border-b border-line bg-surface-2 p-3 md:border-b-0 md:border-r">
           <button
             type="button"
             onClick={() => setMode('picker')}
-            className="mb-2.5 flex h-8 w-full shrink-0 items-center justify-center gap-1.5 rounded-[6px] border border-dashed border-blue-300 bg-white text-xs font-semibold text-[#2563EB] transition hover:bg-blue-50"
+            className="mb-2.5 flex h-8 w-full shrink-0 items-center justify-center gap-1.5 rounded-md border border-dashed border-line-strong bg-surface text-xs font-medium text-fg transition hover:border-accent-border hover:bg-surface-2"
           >
-            <Plus className="h-3.5 w-3.5" />
-            添加供应商
+            <Plus className="h-3.5 w-3.5 text-fg-2" />
+            <span>添加供应商</span>
           </button>
 
-          <div className="min-h-0 flex-1 space-y-1 overflow-y-auto">
-            {workspace.providers.map((p) => {
-              const selected = p.id === selectedId;
-              const active = p.id === workspace.activeProviderId;
-              const configured = p.hasApiKey || (p.presetKey === 'custom' && Boolean(p.baseUrl.trim()));
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => selectProvider(p)}
-                  className={`flex w-full items-center gap-2.5 rounded-[6px] px-2.5 py-2 text-left transition ${
-                    selected
-                      ? 'bg-white text-slate-900 shadow-xs ring-1 ring-inset ring-blue-200'
-                      : 'text-slate-700 hover:bg-white/70'
-                  }`}
-                >
-                  <ProviderIcon presetKey={p.presetKey} size="sm" />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                          configured ? 'bg-emerald-500' : 'bg-amber-400'
-                        }`}
-                        title={configured ? '已配置' : '待填 API Key'}
-                      />
-                      <span className="truncate text-xs font-semibold">{p.name}</span>
-                      {active && (
-                        <span className="ml-auto inline-flex h-5 shrink-0 items-center rounded-[4px] bg-blue-50 px-1.5 text-[11px] font-semibold text-[#2563EB]">
-                          默认
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <AnimatedList
+              activeIndex={workspace.providers.findIndex((p) => p.id === selectedId)}
+              indicatorClassName="rounded-md bg-surface shadow-xs ring-1 ring-inset ring-accent-border"
+              className="space-y-1"
+            >
+              {workspace.providers.map((p, idx) => {
+                const selected = p.id === selectedId;
+                const active = p.id === workspace.activeProviderId;
+                const configured = p.hasApiKey || (p.presetKey === 'custom' && Boolean(p.baseUrl.trim()));
+                return (
+                  <AnimatedListItem key={p.id} index={idx}>
+                    <button
+                      type="button"
+                      onClick={() => selectProvider(p)}
+                      className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left transition ${
+                        selected
+                          ? 'text-fg'
+                          : 'text-fg-2 hover:bg-surface/60 hover:text-fg'
+                      }`}
+                    >
+                      <ProviderIcon presetKey={p.presetKey} size="sm" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`h-1.5 w-1.5 shrink-0 self-center rounded-full ${
+                              configured ? 'bg-success' : 'bg-warning'
+                            }`}
+                            title={configured ? '已配置' : '待填 API Key'}
+                          />
+                          <span className="truncate text-xs font-semibold leading-none">{p.name}</span>
+                          {active && (
+                            <span className="ml-auto inline-flex h-[20px] shrink-0 items-center rounded-sm bg-accent-soft px-1.5 text-caption font-medium leading-none text-accent-fg ring-1 ring-inset ring-accent-border">
+                              默认
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  </AnimatedListItem>
+                );
+              })}
+            </AnimatedList>
           </div>
 
-          <div className="mt-2 border-t border-[#E7EEF7] pt-2">
+          <div className="mt-2 border-t border-line pt-2">
             <button
               type="button"
               onClick={() => setAdvancedOpen((v) => !v)}
-              className="flex w-full items-center justify-between rounded-[6px] px-2 py-1.5 text-xs font-medium text-slate-600 hover:bg-white hover:text-slate-900"
+              className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-xs font-medium text-fg-2 hover:bg-surface hover:text-fg"
             >
               <span className="inline-flex items-center gap-1.5">
-                <SlidersHorizontal className="h-3.5 w-3.5 text-slate-400" />
+                <SlidersHorizontal className="h-3.5 w-3.5 text-fg-3" />
                 推理参数
               </span>
-              <span className="font-mono-code text-slate-400">{maxTokensText}</span>
+              <span className="font-mono-code text-fg-3">{maxTokensText}</span>
             </button>
             {advancedOpen && (
               <div className="mt-2 grid grid-cols-2 gap-2 px-1">
-                <div>
-                  <label htmlFor="ai-max-tokens" className="mb-1 block text-[11px] text-slate-500">
-                    最大 Token
-                  </label>
-                  <input
-                    id="ai-max-tokens"
-                    type="number"
-                    min={256}
-                    max={16384}
-                    step={1}
-                    value={maxTokensText}
-                    onChange={(e) => setMaxTokensText(e.target.value)}
-                    className="dv-input font-mono-code h-8 w-full px-2"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="ai-timeout" className="mb-1 block text-[11px] text-slate-500">
-                    超时（秒）
-                  </label>
-                  <input
-                    id="ai-timeout"
-                    type="number"
-                    min={10}
-                    max={180}
-                    value={timeoutSecText}
-                    onChange={(e) => setTimeoutSecText(e.target.value)}
-                    className="dv-input font-mono-code h-8 w-full px-2"
-                  />
-                </div>
+                <ScrubField
+                  id="ai-max-tokens"
+                  label="最大 Token"
+                  value={Math.min(16384, Math.max(256, Number.parseInt(maxTokensText, 10) || 4096))}
+                  min={256}
+                  max={16384}
+                  step={64}
+                  onChange={(v) => setMaxTokensText(String(v))}
+                />
+                <ScrubField
+                  id="ai-timeout"
+                  label="超时"
+                  value={Math.min(180, Math.max(10, Number.parseInt(timeoutSecText, 10) || 90))}
+                  min={10}
+                  max={180}
+                  step={5}
+                  unit="s"
+                  onChange={(v) => setTimeoutSecText(String(v))}
+                />
               </div>
             )}
           </div>
         </aside>
 
         {/* 右栏：简洁直观的供应商配置区 */}
-        <div className="min-h-0 flex-1 overflow-y-auto bg-white p-5">
+        <div className="relative flex min-h-0 flex-1 flex-col bg-surface">
+          <div ref={detailScrollRef} className="min-h-0 flex-1 overflow-y-auto bg-surface p-5">
           {selectedProvider && (
             <div className="space-y-4">
               {/* 供应商标题栏 */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E7EEF7] pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3">
                 <div className="flex min-w-0 flex-1 items-center gap-2.5">
                   <ProviderIcon presetKey={selectedProvider.presetKey} />
                   <input
@@ -688,7 +711,7 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
                     aria-label="供应商名称"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    className="h-8 min-w-[120px] flex-1 rounded-[6px] border border-transparent bg-transparent px-1.5 text-[15px] font-bold text-slate-900 transition hover:border-[#DCE5F2] focus:border-[#2563EB] focus:bg-white focus:outline-none focus:shadow-[0_0_0_2px_rgba(37,99,235,0.16)]"
+                    className="h-8 min-w-[120px] flex-1 rounded-md border border-transparent bg-transparent px-1.5 text-base font-semibold text-fg transition hover:border-line focus:border-accent focus:bg-surface focus:outline-none focus:ring-2 ring-accent-ring"
                   />
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
@@ -696,13 +719,13 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
                     <button
                       type="button"
                       onClick={() => void handleSetActive(selectedProvider.id)}
-                      className="dv-btn-tint-xs h-7 px-2.5 text-xs"
+                      className="dv-btn-secondary h-7 px-2.5 text-xs"
                     >
-                      <Sparkles className="h-3 w-3" />
-                      设为默认
+                      <Sparkles className="h-3 w-3 text-accent-fg" />
+                      <span>设为默认</span>
                     </button>
                   ) : (
-                    <span className="inline-flex h-6 items-center rounded-[4px] bg-blue-50 px-2 text-xs font-semibold text-[#2563EB] ring-1 ring-inset ring-blue-200/80">
+                    <span className="inline-flex h-7 items-center rounded-md bg-accent-soft px-2.5 text-xs font-medium leading-none text-accent-fg ring-1 ring-inset ring-accent-border">
                       默认供应商
                     </span>
                   )}
@@ -711,7 +734,7 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
                     onClick={() => void handleDeleteProvider()}
                     title="删除该供应商"
                     aria-label={`删除供应商 ${name || '当前供应商'}`}
-                    className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-3 transition hover:bg-danger-soft hover:text-danger-fg"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -721,7 +744,7 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
               {/* Base URL 与 API 格式 */}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_220px]">
                 <div className="space-y-1.5">
-                  <label htmlFor="ai-base-url" className="block font-semibold text-slate-700">
+                  <label htmlFor="ai-base-url" className="block font-semibold text-fg-2">
                     Base URL
                   </label>
                   <input
@@ -735,7 +758,7 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
                 </div>
 
                 <div className="space-y-1.5">
-                  <label htmlFor="ai-format" className="block font-semibold text-slate-700">
+                  <label htmlFor="ai-format" className="block font-semibold text-fg-2">
                     接口协议
                   </label>
                   <Select
@@ -757,7 +780,7 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
               {/* API Key：直接显示真实掩码值，支持小眼睛查看与一键清空，无任何“留空保留”逻辑 */}
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
-                  <label htmlFor="ai-api-key" className="font-semibold text-slate-700">
+                  <label htmlFor="ai-api-key" className="font-semibold text-fg-2">
                     API Key
                   </label>
                   {selectedProvider.apiKeyUrl && (
@@ -765,7 +788,7 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
                       href={selectedProvider.apiKeyUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-xs font-medium text-[#2563EB] hover:underline"
+                      className="inline-flex items-center gap-1 text-xs font-medium text-accent-fg transition hover:underline"
                     >
                       获取 API Key
                       <ExternalLink className="h-3 w-3" />
@@ -786,8 +809,8 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
               {/* 模型列表 */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="font-semibold text-slate-700">
-                    模型 <span className="tabular-nums font-normal text-slate-400">({models.length})</span>
+                  <span className="font-semibold text-fg-2">
+                    模型 <span className="tabular-nums font-normal text-fg-3">({models.length})</span>
                   </span>
                   {!showInlineAddModel && (
                     <button
@@ -796,10 +819,10 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
                         setAddingModelOpen(true);
                         requestAnimationFrame(() => addModelInputRef.current?.focus());
                       }}
-                      className="dv-btn-tint-xs h-7 px-2.5 text-xs"
+                      className="dv-btn-secondary h-7 px-2.5 text-xs"
                     >
                       <Plus className="h-3 w-3" />
-                      添加模型
+                      <span>添加模型</span>
                     </button>
                   )}
                 </div>
@@ -858,7 +881,7 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
                 )}
 
                 {models.length > 0 && (
-                  <div className="divide-y divide-[#E7EEF7] overflow-hidden rounded-[8px] border border-[#DCE5F2] bg-white">
+                  <div className="divide-y divide-line overflow-hidden rounded-md border border-line bg-surface">
                     {models.map((m) => {
                       const isActiveModel = effectiveActiveModelId === m.id;
                       const latencyKey = `${selectedProvider.id}:${m.id}`;
@@ -867,21 +890,21 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
                       return (
                         <div
                           key={m.id}
-                          className="flex items-center justify-between gap-2 px-3.5 py-2 transition hover:bg-blue-50/30"
+                          className="flex items-center justify-between gap-2 px-3.5 py-2 transition hover:bg-surface-2"
                         >
                           <div className="flex min-w-0 flex-1 items-center gap-2">
-                            <span className="font-mono-code truncate text-xs font-semibold text-slate-900">
+                            <span className="font-mono-code truncate text-xs font-semibold text-fg">
                               {m.id}
                             </span>
                             {isActiveModel && (
-                              <span className="inline-flex h-5 shrink-0 items-center rounded-[4px] bg-blue-50 px-1.5 text-[11px] font-semibold text-[#2563EB] ring-1 ring-inset ring-blue-200/80">
+                              <span className="inline-flex h-[20px] shrink-0 items-center rounded-sm bg-accent-soft px-1.5 text-caption font-medium leading-none text-accent-fg ring-1 ring-inset ring-accent-border">
                                 默认
                               </span>
                             )}
                             {testInfo && (
                               <span
-                                className={`font-mono-code inline-flex h-5 shrink-0 items-center rounded-[4px] px-1.5 text-[11px] font-semibold ${
-                                  testInfo.ok ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
+                                className={`font-mono-code inline-flex h-[20px] shrink-0 items-center rounded-sm px-1.5 text-caption font-medium leading-none ${
+                                  testInfo.ok ? 'bg-success-soft text-success-fg' : 'bg-danger-soft text-danger-fg'
                                 }`}
                               >
                                 {testInfo.text}
@@ -895,7 +918,7 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
                                 type="button"
                                 disabled={mutatingModels}
                                 onClick={() => void handleSetActive(selectedProvider.id, m.id)}
-                                className="rounded-[5px] px-2 py-1 text-xs font-medium text-[#2563EB] transition hover:bg-blue-50 disabled:opacity-40"
+                                className="inline-flex h-7 items-center rounded-sm px-2 text-xs font-medium text-fg-2 transition hover:bg-surface-2 hover:text-accent-fg disabled:opacity-40"
                               >
                                 设为默认
                               </button>
@@ -905,10 +928,10 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
                               disabled={testingModel !== null || mutatingModels}
                               onClick={() => void handleTestModel(m.id)}
                               title={`测试模型 ${m.id}`}
-                              className="inline-flex h-7 items-center gap-1 rounded-[6px] px-2 text-xs font-medium text-slate-600 transition hover:bg-blue-50 hover:text-[#2563EB] disabled:opacity-40"
+                              className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-fg-2 transition hover:bg-surface-2 hover:text-fg disabled:opacity-40"
                             >
                               {testingThis ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#2563EB]" />
+                                <Loader2 className="h-3.5 w-3.5 animate-spin text-accent-fg" />
                               ) : (
                                 <PlugZap className="h-3.5 w-3.5" />
                               )}
@@ -920,7 +943,7 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
                               onClick={() => void handleDeleteModel(m)}
                               title="移除模型"
                               aria-label={`移除模型 ${m.id}`}
-                              className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-3 transition hover:bg-danger-soft hover:text-danger-fg disabled:opacity-40"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
@@ -935,11 +958,13 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
               {errorMsg && <InlineAlert tone="error" mono={false} message={errorMsg} />}
             </div>
           )}
+          </div>
+          <GradualBlur scrollRef={detailScrollRef} position="both" size={24} fadeColor="var(--surface)" />
         </div>
       </div>
 
       {/* 底部操作栏 */}
-      <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[#E7EEF7] bg-[#F7FAFE] px-5 py-3">
+      <div className="flex shrink-0 items-center justify-end gap-2 border-t border-line bg-surface-2 px-5 py-3">
         <button
           type="button"
           disabled={isPanelBusy}
@@ -948,10 +973,10 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
         >
           关闭
         </button>
-        <button type="submit" disabled={!selectedProvider || isPanelBusy} className="dv-btn-primary">
+        <SpecularButton type="submit" disabled={!selectedProvider || isPanelBusy}>
           {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-          保存配置
-        </button>
+          <span>保存配置</span>
+        </SpecularButton>
       </div>
     </form>
   );

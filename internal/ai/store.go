@@ -37,10 +37,15 @@ type Analysis struct {
 	CreatedAt      string        `json:"createdAt"`
 }
 
-func newAnalysisID() string {
+// NewAnalysisID 生成全局唯一的 AI 诊断会话主键（供流式接口在首帧 meta 事件提前分配）。
+func NewAnalysisID() string {
 	var buf [8]byte
 	_, _ = rand.Read(buf[:])
 	return "ai-" + hex.EncodeToString(buf[:])
+}
+
+func newAnalysisID() string {
+	return NewAnalysisID()
 }
 
 func marshalMessages(msgs []ChatMessage) string {

@@ -11,7 +11,7 @@ interface Props {
   onChange?: () => void;
 }
 
-/** 借鉴 React Bits SpringCheck：保留原生 checkbox 可访问性与 shiftKey，叠加 SVG 描边画入动效。 */
+/** 保留原生 checkbox 可访问性与 shiftKey，叠加平滑 SVG 描边勾选动效。 */
 const SpringCheck = forwardRef<HTMLInputElement, Props>(function SpringCheck(
   {
     checked,
@@ -44,13 +44,13 @@ const SpringCheck = forwardRef<HTMLInputElement, Props>(function SpringCheck(
       />
       <span
         aria-hidden="true"
-        className={`flex h-[15px] w-[15px] items-center justify-center rounded-[4px] border transition-[background-color,border-color,transform,box-shadow] duration-150 peer-focus-visible:ring-2 peer-focus-visible:ring-[#2563EB]/45 peer-focus-visible:ring-offset-1 ${
+        className={`flex h-4 w-4 items-center justify-center rounded-sm border transition-[background-color,border-color,transform,box-shadow] duration-150 peer-focus-visible:ring-2 peer-focus-visible:ring-accent-ring peer-focus-visible:ring-offset-1 ${
           active
-            ? 'border-[#2563EB] bg-[#2563EB]'
-            : 'border-slate-300 bg-white hover:border-[#2563EB]/75'
+            ? 'border-accent bg-accent'
+            : 'border-line-strong bg-surface hover:border-fg-3'
         } ${boxClassName}`}
       >
-        <svg viewBox="0 0 12 12" className="h-[10px] w-[10px] fill-none stroke-white stroke-[2]">
+        <svg viewBox="0 0 12 12" className="h-2.5 w-2.5 fill-none stroke-white stroke-[2]">
           {indeterminate ? (
             <line x1="2.5" y1="6" x2="9.5" y2="6" strokeLinecap="round" />
           ) : (
@@ -61,7 +61,7 @@ const SpringCheck = forwardRef<HTMLInputElement, Props>(function SpringCheck(
               style={{
                 strokeDasharray: 14,
                 strokeDashoffset: checked ? 0 : 14,
-                transition: 'stroke-dashoffset 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+                transition: 'stroke-dashoffset 180ms var(--ease-out)',
               }}
             />
           )}

@@ -1,4 +1,4 @@
-import type { ContainerAction, LogLevel, NotifyFn, StackSummary } from './types';
+import type { ContainerAction, LogLevel, NotifyFn, ServerInput, ServerView, StackSummary } from './types';
 
 export function errorMessage(err: unknown, fallback = '操作失败'): string {
   const raw = err instanceof Error && err.message ? err.message : typeof err === 'string' && err ? err : '';
@@ -148,10 +148,10 @@ export async function copyWithNotify(text: string, okMsg: string, onNotify: Noti
 }
 
 export function stackRatioBadgeClass(st: Pick<StackSummary, 'total' | 'running' | 'abnormal'>): string {
-  if (st.total === 0) return 'bg-slate-100 text-slate-600';
-  if (st.running === 0) return 'bg-rose-50 text-rose-700';
-  if (st.running < st.total || st.abnormal > 0) return 'bg-amber-50 text-amber-700';
-  return 'bg-emerald-50 text-emerald-700';
+  if (st.total === 0) return 'bg-sunken text-fg-2 ring-1 ring-inset ring-line';
+  if (st.running === 0) return 'bg-danger-soft text-danger-fg ring-1 ring-inset ring-danger-border';
+  if (st.running < st.total || st.abnormal > 0) return 'bg-warning-soft text-warning-fg ring-1 ring-inset ring-warning-border';
+  return 'bg-success-soft text-success-fg ring-1 ring-inset ring-success-border';
 }
 
 export function isEditableTarget(target: EventTarget | null): boolean {
@@ -253,10 +253,10 @@ export function isStackTraceLine(line: string): boolean {
 }
 
 export function logLevelBadgeClass(level: LogLevel): string {
-  if (level === 'ERR') return 'bg-rose-100 text-rose-700';
-  if (level === 'WARN') return 'bg-amber-100 text-amber-700';
-  if (level === 'DEBUG') return 'bg-slate-100 text-slate-500';
-  return 'bg-blue-50/75 text-blue-700/80';
+  if (level === 'ERR') return 'bg-danger-soft text-danger-fg ring-1 ring-inset ring-danger-border';
+  if (level === 'WARN') return 'bg-warning-soft text-warning-fg ring-1 ring-inset ring-warning-border';
+  if (level === 'DEBUG') return 'bg-sunken text-fg-3 ring-1 ring-inset ring-line';
+  return 'bg-info-soft text-info-fg ring-1 ring-inset ring-info-border';
 }
 
 export function logRowToneClass(
@@ -267,28 +267,28 @@ export function logRowToneClass(
 ): string {
   const gutter =
     level === 'ERR'
-      ? 'border-l-rose-500'
+      ? 'border-l-danger'
       : level === 'WARN'
-        ? 'border-l-amber-400'
+        ? 'border-l-warning'
         : stackTrace
-          ? 'border-l-rose-200'
+          ? 'border-l-danger/35'
           : level === 'DEBUG'
-            ? 'border-l-slate-200/80'
-            : 'border-l-transparent hover:border-l-blue-400';
+            ? 'border-l-line-strong'
+            : 'border-l-transparent hover:border-l-accent/50';
   const surface = highlighted
-    ? 'bg-amber-100/90'
+    ? 'bg-warning-soft text-fg'
     : level === 'ERR'
-      ? 'bg-rose-50/70 text-rose-950'
+      ? 'bg-danger-soft/45 text-fg'
       : level === 'WARN'
-        ? 'bg-amber-50/55 text-amber-950'
+        ? 'bg-warning-soft/30 text-fg'
         : level === 'DEBUG'
           ? zebra
-            ? 'bg-[#F8FAFC] text-slate-500'
-            : 'bg-white text-slate-500'
+            ? 'bg-surface/40 text-fg-3'
+            : 'bg-transparent text-fg-3'
           : zebra
-            ? 'bg-[#FAFCFF] text-slate-800'
-            : 'bg-white text-slate-800';
-  return `border-l-[3px] ${gutter} ${surface}`;
+            ? 'bg-surface/40 text-fg'
+            : 'bg-transparent text-fg';
+  return `border-l-2 ${gutter} ${surface}`;
 }
 
 const MAX_SEARCH_REGEX_LEN = 200;
@@ -324,53 +324,53 @@ export function stateBadge(state: string, status = ''): {
   if (s === 'running' && unhealthy) {
     return {
       label: '不健康',
-      dot: 'bg-rose-500 dv-pulse',
-      rail: 'bg-rose-500',
-      badge: 'bg-rose-50 text-rose-700 border-rose-200',
+      dot: 'bg-danger dv-pulse',
+      rail: 'bg-danger',
+      badge: 'bg-danger-soft text-danger-fg border-danger-border',
     };
   }
   switch (s) {
     case 'running':
       return {
         label: '运行中',
-        dot: 'bg-emerald-500',
-        rail: 'bg-emerald-500',
-        badge: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+        dot: 'bg-success',
+        rail: 'bg-success',
+        badge: 'bg-success-soft text-success-fg border-success-border',
       };
     case 'restarting':
       return {
         label: '重启中',
-        dot: 'bg-amber-500 dv-pulse',
-        rail: 'bg-amber-500',
-        badge: 'bg-amber-50 text-amber-700 border-amber-200',
+        dot: 'bg-warning dv-pulse',
+        rail: 'bg-warning',
+        badge: 'bg-warning-soft text-warning-fg border-warning-border',
       };
     case 'exited':
       return {
         label: '已退出',
-        dot: 'bg-rose-500',
-        rail: 'bg-rose-500',
-        badge: 'bg-rose-50 text-rose-700 border-rose-200',
+        dot: 'bg-fg-3',
+        rail: 'bg-fg-3',
+        badge: 'bg-sunken text-fg-2 border-line',
       };
     case 'dead':
       return {
         label: '已死亡',
-        dot: 'bg-rose-600',
-        rail: 'bg-rose-600',
-        badge: 'bg-rose-50 text-rose-800 border-rose-300',
+        dot: 'bg-danger',
+        rail: 'bg-danger',
+        badge: 'bg-danger-soft text-danger-fg border-danger-border',
       };
     case 'paused':
       return {
         label: '已暂停',
-        dot: 'bg-amber-500',
-        rail: 'bg-amber-400',
-        badge: 'bg-amber-50 text-amber-700 border-amber-200',
+        dot: 'bg-warning',
+        rail: 'bg-warning',
+        badge: 'bg-warning-soft text-warning-fg border-warning-border',
       };
     default:
       return {
         label: state || '未知',
-        dot: 'bg-slate-400',
-        rail: 'bg-slate-300',
-        badge: 'bg-slate-100 text-slate-600 border-slate-200',
+        dot: 'bg-fg-3',
+        rail: 'bg-line-strong',
+        badge: 'bg-sunken text-fg-2 border-line',
       };
   }
 }
@@ -390,9 +390,65 @@ export function transportLabel(transport?: string): string {
   }
 }
 
+const HOST_KEY_MISMATCH_ADDR_RE = /SSH 主机指纹发生变化 \(([^()\s]+)\)/;
+
 export function isHostKeyMismatchError(raw?: string): boolean {
   if (!raw) return false;
   return raw.includes('SSH 主机指纹发生变化') || raw.includes('known_hosts');
+}
+
+export function extractHostKeyMismatchAddr(
+  raw?: string,
+): { host: string; port: number; scopedKey?: string } | null {
+  if (!raw) return null;
+  const m = HOST_KEY_MISMATCH_ADDR_RE.exec(raw);
+  if (!m) return null;
+  const token = m[1].trim();
+  const arrowIdx = token.indexOf('->');
+  const addr = arrowIdx > 0 ? token.slice(arrowIdx + 2).trim() : token;
+  const colonIdx = addr.lastIndexOf(':');
+  if (colonIdx <= 0) return null;
+  const host = addr.slice(0, colonIdx).replace(/^\[|\]$/g, '').trim();
+  const port = Number(addr.slice(colonIdx + 1));
+  if (!host || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return arrowIdx > 0 ? { host, port, scopedKey: token } : { host, port };
+}
+
+export function findProxyDependents(servers: ServerView[], serverId: string | null | undefined): ServerView[] {
+  if (!serverId) return [];
+  return servers.filter((s) => s.proxyServerId === serverId);
+}
+
+export function buildProxyJumpOptions(
+  servers: ServerView[],
+  editingId: string | null | undefined,
+  currentProxyId?: string,
+): { value: string; label: string }[] {
+  const opts: { value: string; label: string }[] = [{ value: '', label: '直连（不使用跳板机）' }];
+  for (const srv of servers) {
+    if (editingId && srv.id === editingId) continue;
+    if (srv.proxyServerId && srv.id !== currentProxyId) continue;
+    opts.push({
+      value: srv.id,
+      label: `${srv.name} (${srv.user}@${srv.host}:${srv.port})`,
+    });
+  }
+  return opts;
+}
+
+export function cloneServerDraft(srv: ServerView): ServerInput {
+  return {
+    name: `${srv.name} - 副本`,
+    host: '',
+    port: srv.port || 22,
+    user: srv.user || 'root',
+    authType: srv.authType,
+    password: '',
+    privateKey: '',
+    passphrase: '',
+    socketPath: srv.socketPath || '/var/run/docker.sock',
+    proxyServerId: srv.proxyServerId ?? '',
+  };
 }
 
 export function formatUptime(sec: number): string {

@@ -71,6 +71,174 @@ func (c *sshStdioConn) Close() error {
 }
 func (c *sshStdioConn) RemoteAddr() net.Addr { return dummyAddr("ssh-dial-stdio") }
 
+// sshDeadlineConn 为不支持 Set*Deadline 的 SSH direct-tcpip *ssh.chanConn 提供基于定时器的读写超时控制。
+type sshDeadlineConn struct {
+	conn net.Conn
+
+	mu           sync.Mutex
+	closed       bool
+	readGen      uint64
+	readTimer    *time.Timer
+	readExpired  atomic.Bool
+	writeGen     uint64
+	writeTimer   *time.Timer
+	writeExpired atomic.Bool
+}
+
+func wrapSSHDeadlineConn(conn net.Conn) net.Conn {
+	if conn == nil {
+		return nil
+	}
+	if _, ok := conn.(*sshDeadlineConn); ok {
+		return conn
+	}
+	return &sshDeadlineConn{conn: conn}
+}
+
+func (c *sshDeadlineConn) Read(p []byte) (int, error) {
+	if c.readExpired.Load() {
+		return 0, os.ErrDeadlineExceeded
+	}
+	n, err := c.conn.Read(p)
+	if err != nil && c.readExpired.Load() {
+		return n, os.ErrDeadlineExceeded
+	}
+	return n, err
+}
+
+func (c *sshDeadlineConn) Write(p []byte) (int, error) {
+	if c.writeExpired.Load() {
+		return 0, os.ErrDeadlineExceeded
+	}
+	n, err := c.conn.Write(p)
+	if err != nil && c.writeExpired.Load() {
+		return n, os.ErrDeadlineExceeded
+	}
+	return n, err
+}
+
+func (c *sshDeadlineConn) Close() error {
+	c.mu.Lock()
+	c.closed = true
+	c.readGen++
+	c.writeGen++
+	if c.readTimer != nil {
+		c.readTimer.Stop()
+		c.readTimer = nil
+	}
+	if c.writeTimer != nil {
+		c.writeTimer.Stop()
+		c.writeTimer = nil
+	}
+	c.mu.Unlock()
+	return c.conn.Close()
+}
+
+func (c *sshDeadlineConn) CloseWrite() error {
+	if cw, ok := c.conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
+}
+
+func (c *sshDeadlineConn) LocalAddr() net.Addr {
+	if addr := c.conn.LocalAddr(); addr != nil {
+		return addr
+	}
+	return dummyAddr("ssh-local")
+}
+
+func (c *sshDeadlineConn) RemoteAddr() net.Addr {
+	if addr := c.conn.RemoteAddr(); addr != nil {
+		return addr
+	}
+	return dummyAddr("ssh-remote")
+}
+
+func (c *sshDeadlineConn) SetDeadline(t time.Time) error {
+	_ = c.SetReadDeadline(t)
+	_ = c.SetWriteDeadline(t)
+	return nil
+}
+
+func (c *sshDeadlineConn) SetReadDeadline(t time.Time) error {
+	c.mu.Lock()
+	c.readGen++
+	gen := c.readGen
+	if c.readTimer != nil {
+		c.readTimer.Stop()
+		c.readTimer = nil
+	}
+	if c.closed {
+		c.mu.Unlock()
+		return nil
+	}
+	if t.IsZero() {
+		c.readExpired.Store(false)
+		c.mu.Unlock()
+		return nil
+	}
+	d := time.Until(t)
+	if d <= 0 {
+		c.readExpired.Store(true)
+		c.mu.Unlock()
+		_ = c.conn.Close()
+		return nil
+	}
+	c.readExpired.Store(false)
+	c.readTimer = time.AfterFunc(d, func() {
+		c.mu.Lock()
+		if c.closed || c.readGen != gen {
+			c.mu.Unlock()
+			return
+		}
+		c.readExpired.Store(true)
+		c.mu.Unlock()
+		_ = c.conn.Close()
+	})
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *sshDeadlineConn) SetWriteDeadline(t time.Time) error {
+	c.mu.Lock()
+	c.writeGen++
+	gen := c.writeGen
+	if c.writeTimer != nil {
+		c.writeTimer.Stop()
+		c.writeTimer = nil
+	}
+	if c.closed {
+		c.mu.Unlock()
+		return nil
+	}
+	if t.IsZero() {
+		c.writeExpired.Store(false)
+		c.mu.Unlock()
+		return nil
+	}
+	d := time.Until(t)
+	if d <= 0 {
+		c.writeExpired.Store(true)
+		c.mu.Unlock()
+		_ = c.conn.Close()
+		return nil
+	}
+	c.writeExpired.Store(false)
+	c.writeTimer = time.AfterFunc(d, func() {
+		c.mu.Lock()
+		if c.closed || c.writeGen != gen {
+			c.mu.Unlock()
+			return
+		}
+		c.writeExpired.Store(true)
+		c.mu.Unlock()
+		_ = c.conn.Close()
+	})
+	c.mu.Unlock()
+	return nil
+}
+
 var knownHostsMu sync.Mutex
 
 // newTOFUHostKeyCallback 实现本地持久化的首次信任（TOFU）SSH 主机密钥校验。
@@ -128,6 +296,18 @@ func newTOFUHostKeyCallback(filePath string) ssh.HostKeyCallback {
 	}
 }
 
+// ScopedKnownHostKey 生成本地 known_hosts 指纹键：
+// 直连主机使用 host:port，经由跳板机的主机使用 jumpHost:jumpPort->host:port，避免不同内网 VPC 同私网 IP 互相冲突。
+func ScopedKnownHostKey(jumpHost string, jumpPort int, host string, port int) string {
+	target := strings.ToLower(net.JoinHostPort(strings.TrimSpace(host), strconv.Itoa(port)))
+	jh := strings.TrimSpace(jumpHost)
+	if jh == "" || jumpPort <= 0 {
+		return target
+	}
+	jump := strings.ToLower(net.JoinHostPort(jh, strconv.Itoa(jumpPort)))
+	return jump + "->" + target
+}
+
 // RemoveKnownHost 从本地 TOFU known_hosts 文件中安全移除指定 host:port 的指纹记录。
 // 保留其他主机记录与注释行，并通过同目录临时文件原子替换（0600 权限）。
 func RemoveKnownHost(filePath, host string, port int) (bool, error) {
@@ -139,6 +319,15 @@ func RemoveKnownHost(filePath, host string, port int) (bool, error) {
 		return false, &BadInputError{Message: "SSH 端口须在 1–65535 之间"}
 	}
 	target := strings.ToLower(net.JoinHostPort(trimmedHost, strconv.Itoa(port)))
+	return RemoveKnownHostKey(filePath, target)
+}
+
+// RemoveKnownHostKey 按精确指纹键（如 host:port 或 jumpHost:jumpPort->host:port）移除本地 known_hosts 记录。
+func RemoveKnownHostKey(filePath, rawKey string) (bool, error) {
+	target := strings.ToLower(strings.TrimSpace(rawKey))
+	if target == "" || strings.ContainsAny(target, " \t\r\n\x00") {
+		return false, &BadInputError{Message: "主机指纹标识无效"}
+	}
 
 	knownHostsMu.Lock()
 	defer knownHostsMu.Unlock()
@@ -249,6 +438,10 @@ func shellSingleQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+func wrapPOSIXShell(script string) string {
+	return "/bin/sh -c " + shellSingleQuote(script)
+}
+
 func dialStreamLocal(sshClient *ssh.Client, socketPath string) (net.Conn, error) {
 	payload := ssh.Marshal(streamLocalOpenData{SocketPath: socketPath})
 	ch, reqs, err := sshClient.OpenChannel("direct-streamlocal@openssh.com", payload)
@@ -274,6 +467,7 @@ func dialStdio(sshClient *ssh.Client, socketPath string) (net.Conn, error) {
 		_ = sess.Close()
 		return nil, err
 	}
+	sess.Stderr = io.Discard
 	cmd := "docker system dial-stdio"
 	sock := strings.TrimPrefix(strings.TrimSpace(socketPath), "unix://")
 	if sock != "" && sock != store.DefaultSocketPath {
@@ -332,8 +526,11 @@ func startSSHKeepalive(sshClient *ssh.Client, done <-chan struct{}, onFail func(
 
 const maxSSHCmdOutputBytes = 128 << 10
 
-func runSSHSession(ctx context.Context, sshClient *ssh.Client, cmd string, stdin io.Reader) (string, error) {
-	sess, err := sshClient.NewSession()
+func runSSHSession(ctx context.Context, sshClient *ssh.Client, lim *sshChannelLimiter, cmd string, stdin io.Reader) (string, error) {
+	prio := sshChannelPriorityFromContext(ctx)
+	sess, rel, err := acquireAndOpenSSH(ctx, lim, prio, func() (*ssh.Session, error) {
+		return sshClient.NewSession()
+	})
 	if err != nil {
 		return "", err
 	}
@@ -341,6 +538,9 @@ func runSSHSession(ctx context.Context, sshClient *ssh.Client, cmd string, stdin
 	closeSess := func() {
 		closeOnce.Do(func() {
 			_ = sess.Close()
+			if rel != nil {
+				rel()
+			}
 		})
 	}
 	defer closeSess()
@@ -369,26 +569,46 @@ func runSSHSession(ctx context.Context, sshClient *ssh.Client, cmd string, stdin
 	return out.String(), err
 }
 
-func sshCommandRunner(sshClient *ssh.Client) func(context.Context, string) (string, error) {
+func sshCommandRunner(sshClient *ssh.Client, lim *sshChannelLimiter) func(context.Context, string) (string, error) {
 	return func(ctx context.Context, cmd string) (string, error) {
-		return runSSHSession(ctx, sshClient, cmd, nil)
+		return runSSHSession(ctx, sshClient, lim, cmd, nil)
 	}
 }
 
-func sshComposeDeployer(sshClient *ssh.Client) func(context.Context, string, string, string) (string, error) {
-	return func(ctx context.Context, project, dir, yamlContent string) (string, error) {
-		qDir := shellSingleQuote(dir)
-		if dir == "~" {
+func sshComposeExecutor(sshClient *ssh.Client, lim *sshChannelLimiter) func(context.Context, composeExecOptions) (string, error) {
+	return func(ctx context.Context, opts composeExecOptions) (string, error) {
+		qDir := shellSingleQuote(opts.Dir)
+		if opts.Dir == "~" {
 			qDir = `"$HOME"`
-		} else if strings.HasPrefix(dir, "~/") {
-			qDir = `"$HOME"/` + shellSingleQuote(dir[2:])
+		} else if strings.HasPrefix(opts.Dir, "~/") {
+			qDir = `"$HOME"/` + shellSingleQuote(opts.Dir[2:])
 		}
-		qProj := shellSingleQuote(project)
-		cmd := fmt.Sprintf(
-			"set -e; mkdir -p -- %s; tmp=%s/.docker-compose.yml.tmp.$$; trap 'rm -f -- \"$tmp\"' EXIT; cat > \"$tmp\" && mv -f -- \"$tmp\" %s/docker-compose.yml; trap - EXIT; cd -- %s; if docker compose version >/dev/null 2>&1; then docker compose -p %s up -d 2>&1; else docker-compose -p %s up -d 2>&1; fi",
-			qDir, qDir, qDir, qDir, qProj, qProj,
+		fileName := opts.FileName
+		if fileName == "" {
+			fileName = "docker-compose.yml"
+		}
+		qFile := shellSingleQuote(fileName)
+		qTmpPrefix := shellSingleQuote("." + fileName + ".tmp.")
+		qProj := shellSingleQuote(opts.Project)
+
+		var composeRun string
+		if opts.Pull {
+			composeRun = fmt.Sprintf(
+				"if docker compose version >/dev/null 2>&1; then docker compose -f %s -p %s pull 2>&1 && docker compose -f %s -p %s up -d --remove-orphans 2>&1; else docker-compose -f %s -p %s pull 2>&1 && docker-compose -f %s -p %s up -d --remove-orphans 2>&1; fi",
+				qFile, qProj, qFile, qProj, qFile, qProj, qFile, qProj,
+			)
+		} else {
+			composeRun = fmt.Sprintf(
+				"if docker compose version >/dev/null 2>&1; then docker compose -f %s -p %s up -d --remove-orphans 2>&1; else docker-compose -f %s -p %s up -d --remove-orphans 2>&1; fi",
+				qFile, qProj, qFile, qProj,
+			)
+		}
+
+		script := fmt.Sprintf(
+			"set -e; mkdir -p -- %s; tmp=%s/%s$$; trap 'rm -f -- \"$tmp\"' EXIT; cat > \"$tmp\" && mv -f -- \"$tmp\" %s/%s; trap - EXIT; cd -- %s; %s",
+			qDir, qDir, qTmpPrefix, qDir, qFile, qDir, composeRun,
 		)
-		out, err := runSSHSession(ctx, sshClient, cmd, strings.NewReader(yamlContent))
+		out, err := runSSHSession(withSSHChannelPriority(ctx, sshPriorityHigh), sshClient, lim, wrapPOSIXShell(script), strings.NewReader(opts.YAML))
 		if err != nil {
 			return out, fmt.Errorf("部署 Compose 失败: %w\n%s", err, strings.TrimSpace(out))
 		}
@@ -396,9 +616,17 @@ func sshComposeDeployer(sshClient *ssh.Client) func(context.Context, string, str
 	}
 }
 
-// ConnectSSH 建立 SSH 连接并返回 Docker Engine API 客户端。
-// 优先使用 direct-streamlocal 转发至 docker.sock，失败时回退至 `docker system dial-stdio`。
-func ConnectSSH(ctx context.Context, cfg store.ServerConfig, knownHostsPath string) (*Client, error) {
+// JumpSSHClient 封装纯 SSH 跳板机长连接（仅负责 TOFU 校验、保活与 direct-tcpip 转发，不要求跳板机安装 Docker）。
+type JumpSSHClient struct {
+	sshClient *ssh.Client
+	rawConn   net.Conn
+	done      chan struct{}
+	closed    atomic.Bool
+	closeOnce sync.Once
+}
+
+// ConnectJumpSSH 建立到跳板机的纯 SSH 传输连接（无需探测 Docker Engine）。
+func ConnectJumpSSH(ctx context.Context, cfg store.ServerConfig, knownHostsPath string) (*JumpSSHClient, error) {
 	sshCfg, err := buildSSHConfig(cfg, knownHostsPath)
 	if err != nil {
 		return nil, err
@@ -426,6 +654,103 @@ func ConnectSSH(ctx context.Context, cfg store.ServerConfig, knownHostsPath stri
 		}
 		return nil, fmt.Errorf("SSH 握手/认证失败 (%s): %w", addr, err)
 	}
+	sc := ssh.NewClient(ncc, chans, reqs)
+	jc := &JumpSSHClient{
+		sshClient: sc,
+		rawConn:   rawConn,
+		done:      make(chan struct{}),
+	}
+	startSSHKeepalive(sc, jc.done, func() { _ = jc.Close() })
+	return jc, nil
+}
+
+// IsClosed 返回跳板机 SSH 连接是否已关闭。
+func (j *JumpSSHClient) IsClosed() bool {
+	return j == nil || j.closed.Load()
+}
+
+// DialRemoteTCP 通过跳板机 direct-tcpip 通道拨号内网目标地址。
+func (j *JumpSSHClient) DialRemoteTCP(ctx context.Context, addr string) (net.Conn, error) {
+	if j.IsClosed() {
+		return nil, fmt.Errorf("跳板机 SSH 连接已关闭: %w", net.ErrClosed)
+	}
+	conn, err := j.sshClient.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	return wrapSSHDeadlineConn(conn), nil
+}
+
+// Close 关闭跳板机 SSH 连接与底层 TCP 套接字。
+func (j *JumpSSHClient) Close() error {
+	if j == nil {
+		return nil
+	}
+	var closeErr error
+	j.closeOnce.Do(func() {
+		j.closed.Store(true)
+		close(j.done)
+		closeErr = j.sshClient.Close()
+		_ = j.rawConn.Close()
+	})
+	return closeErr
+}
+
+// ContextDialer 用于建立底层 TCP 连接（直连或通过跳板机 SSH 通道转发）。
+type ContextDialer func(ctx context.Context, addr string) (net.Conn, error)
+
+// ConnectSSH 建立直连 SSH 连接并返回 Docker Engine API 客户端。
+// 优先使用 direct-streamlocal 转发至 docker.sock，失败时回退至 `docker system dial-stdio`。
+func ConnectSSH(ctx context.Context, cfg store.ServerConfig, knownHostsPath string) (*Client, error) {
+	return ConnectSSHWithOptions(ctx, cfg, knownHostsPath, nil, "")
+}
+
+// ConnectSSHWithOptions 使用自定义底层拨号器与可选作用域 knownHostKey 建立 SSH 与 Docker Engine 客户端。
+func ConnectSSHWithOptions(
+	ctx context.Context,
+	cfg store.ServerConfig,
+	knownHostsPath string,
+	dialTCP ContextDialer,
+	knownHostKey string,
+) (*Client, error) {
+	sshCfg, err := buildSSHConfig(cfg, knownHostsPath)
+	if err != nil {
+		return nil, err
+	}
+	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
+	hostKeyIdentity := strings.TrimSpace(knownHostKey)
+	if hostKeyIdentity == "" {
+		hostKeyIdentity = addr
+	}
+	if dialTCP == nil {
+		netDialer := &net.Dialer{Timeout: 12 * time.Second}
+		dialTCP = func(dCtx context.Context, target string) (net.Conn, error) {
+			return netDialer.DialContext(dCtx, "tcp", target)
+		}
+	}
+	tcpDialCtx, tcpDialCancel := context.WithTimeout(ctx, 15*time.Second)
+	rawConn, err := dialTCP(tcpDialCtx, addr)
+	tcpDialCancel()
+	if err != nil {
+		return nil, fmt.Errorf("连接 %s 失败: %w", addr, err)
+	}
+	handshakeDone := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = rawConn.Close()
+		case <-handshakeDone:
+		}
+	}()
+	ncc, chans, reqs, err := ssh.NewClientConn(rawConn, hostKeyIdentity, sshCfg)
+	close(handshakeDone)
+	if err != nil {
+		_ = rawConn.Close()
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("SSH 握手已取消 (%s): %w", hostKeyIdentity, ctx.Err())
+		}
+		return nil, fmt.Errorf("SSH 握手/认证失败 (%s): %w", hostKeyIdentity, err)
+	}
 	sshClient := ssh.NewClient(ncc, chans, reqs)
 
 	done := make(chan struct{})
@@ -439,6 +764,7 @@ func ConnectSSH(ctx context.Context, cfg store.ServerConfig, knownHostsPath stri
 				c.MarkClosed()
 			}
 			closeErr = sshClient.Close()
+			_ = rawConn.Close()
 		})
 		return closeErr
 	}
@@ -490,11 +816,31 @@ func ConnectSSH(ctx context.Context, cfg store.ServerConfig, knownHostsPath stri
 	}
 	close(probeCancelDone)
 
-	dialFn := func(_ context.Context, _, _ string) (net.Conn, error) {
-		if useStdio {
-			return dialStdio(sshClient, socketPath)
+	onPressure := func() {
+		if c := clientRef.Load(); c != nil {
+			c.httpClient.CloseIdleConnections()
 		}
-		return dialStreamLocal(sshClient, socketPath)
+	}
+	// 按主机限制 SSH Session 并发，始终为终端/手动操作预留 2 个高优先级槽位，防止聚合日志与后台监控打满 MaxSessions。
+	sessionLim := newSSHChannelLimiter(8, 2, 5, onPressure)
+	dockerLim := sessionLim
+	if !useStdio {
+		// direct-streamlocal 不占 sshd MaxSessions，仍施加有界限流与退避重试以防突发冲垮远端通道。
+		dockerLim = newSSHChannelLimiter(14, 2, 10, onPressure)
+	}
+
+	dialFn := func(dialCtx context.Context, _, _ string) (net.Conn, error) {
+		prio := sshChannelPriorityFromContext(dialCtx)
+		conn, rel, err := acquireAndOpenSSH(dialCtx, dockerLim, prio, func() (net.Conn, error) {
+			if useStdio {
+				return dialStdio(sshClient, socketPath)
+			}
+			return dialStreamLocal(sshClient, socketPath)
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &releaseConn{Conn: conn, release: rel}, nil
 	}
 	client := NewClient(dialFn, transportName, closeFn)
 	clientRef.Store(client)
@@ -505,11 +851,117 @@ func ConnectSSH(ctx context.Context, cfg store.ServerConfig, knownHostsPath stri
 		return nil, fmt.Errorf("SSH 连接在初始化期间已断开 (%s)", addr)
 	default:
 	}
-	client.execShell = sshComposeDeployer(sshClient)
-	client.runCmd = sshCommandRunner(sshClient)
-	client.SetSFTPOpener(func() (*sftp.Client, error) {
-		return sftp.NewClient(sshClient, sftp.MaxConcurrentRequestsPerFile(16))
+	client.execCompose = sshComposeExecutor(sshClient, sessionLim)
+	client.runCmd = sshCommandRunner(sshClient, sessionLim)
+	client.SetRemoteTCPDialer(func(dialCtx context.Context, targetAddr string) (net.Conn, error) {
+		conn, err := retrySSHOpen(dialCtx, onPressure, func() (net.Conn, error) {
+			return sshClient.DialContext(dialCtx, "tcp", targetAddr)
+		})
+		if err != nil {
+			return nil, err
+		}
+		return wrapSSHDeadlineConn(conn), nil
 	})
-	client.SetShellOpener(sshShellOpener(sshClient))
+	client.SetCmdStreamOpener(sshCommandStreamOpener(sshClient, sessionLim))
+	client.SetSFTPOpener(func() (*sftp.Client, error) {
+		return retrySSHOpen(context.Background(), onPressure, func() (*sftp.Client, error) {
+			return sftp.NewClient(sshClient, sftp.MaxConcurrentRequestsPerFile(16))
+		})
+	})
+	client.SetShellOpener(sshShellOpener(sshClient, sessionLim))
 	return client, nil
+}
+
+type sshStreamReadCloser struct {
+	stdout   io.Reader
+	stderr   *capped.Buffer
+	sess     *ssh.Session
+	cancel   func()
+	release  func()
+	once     sync.Once
+	waitOnce sync.Once
+	waitErr  error
+}
+
+func (r *sshStreamReadCloser) waitSession() error {
+	r.waitOnce.Do(func() {
+		if wErr := r.sess.Wait(); wErr != nil {
+			errText := strings.TrimSpace(r.stderr.String())
+			if errText != "" {
+				r.waitErr = fmt.Errorf("%w: %s", wErr, errText)
+			} else {
+				r.waitErr = wErr
+			}
+		}
+	})
+	return r.waitErr
+}
+
+func (r *sshStreamReadCloser) Read(p []byte) (int, error) {
+	n, err := r.stdout.Read(p)
+	if errors.Is(err, io.EOF) {
+		// 等待远端进程退出码（含最后一块携带数据的 EOF），防止 tar 报错退出时将空流或截断包当作成功下载。
+		if wErr := r.waitSession(); wErr != nil {
+			return n, wErr
+		}
+	}
+	return n, err
+}
+
+func (r *sshStreamReadCloser) Close() error {
+	var err error
+	r.once.Do(func() {
+		if r.cancel != nil {
+			r.cancel()
+		}
+		_ = r.sess.Signal(ssh.SIGTERM)
+		err = r.sess.Close()
+		if r.release != nil {
+			r.release()
+		}
+	})
+	return err
+}
+
+func sshCommandStreamOpener(sshClient *ssh.Client, lim *sshChannelLimiter) func(context.Context, string) (io.ReadCloser, error) {
+	return func(ctx context.Context, cmd string) (io.ReadCloser, error) {
+		sess, rel, err := acquireAndOpenSSH(ctx, lim, sshPriorityHigh, func() (*ssh.Session, error) {
+			return sshClient.NewSession()
+		})
+		if err != nil {
+			return nil, err
+		}
+		stdout, err := sess.StdoutPipe()
+		if err != nil {
+			_ = sess.Close()
+			if rel != nil {
+				rel()
+			}
+			return nil, err
+		}
+		stderr := capped.New(16 << 10)
+		sess.Stderr = stderr
+		if err := sess.Start(cmd); err != nil {
+			_ = sess.Close()
+			if rel != nil {
+				rel()
+			}
+			errText := strings.TrimSpace(stderr.String())
+			if errText != "" {
+				return nil, fmt.Errorf("%w: %s", err, errText)
+			}
+			return nil, err
+		}
+		rc := &sshStreamReadCloser{
+			stdout:  stdout,
+			stderr:  stderr,
+			sess:    sess,
+			release: rel,
+		}
+		stopAfter := context.AfterFunc(ctx, func() {
+			_ = rc.Close()
+		})
+		rc.cancel = func() { stopAfter() }
+		return rc, nil
+	}
 }

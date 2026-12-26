@@ -1,25 +1,49 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { m } from 'motion/react';
 import {
+  ArrowLeftRight,
   Container,
+  Database,
+  Disc3,
   FolderOpen,
-  HardDrive,
+  Gauge,
+  Globe,
+  Laptop,
   Layers,
-  LayoutDashboard,
-  Network,
-  Package,
   Plus,
   ScrollText,
   Search,
   Server,
+  ServerCog,
   Settings,
   Sparkles,
   SquareTerminal,
+  Table2,
   Terminal,
+  TextSearch,
   Workflow,
 } from 'lucide-react';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import type { ContainerSummary, Module, ServerView, SettingsTab, Tab } from '../types';
+import Badge from './Badge';
+import { useFxLevel } from './fx/useFxLevel';
+
+function highlightMatch(text: string, rawQuery: string) {
+  const q = rawQuery.trim();
+  if (!q) return text;
+  const idx = text.toLowerCase().indexOf(q.toLowerCase());
+  if (idx < 0) return text;
+  return (
+    <>
+      {text.slice(0, idx)}
+      <span className="font-semibold text-accent-fg underline decoration-accent-fg/50 underline-offset-2">
+        {text.slice(idx, idx + q.length)}
+      </span>
+      {text.slice(idx + q.length)}
+    </>
+  );
+}
 
 type GroupKey = '主机' | '常用' | '页面' | '容器' | '设置';
 
@@ -49,6 +73,7 @@ interface Props {
   onOpenCreateContainer: () => void;
   onOpenSettings: (tab: SettingsTab) => void;
   onToggleHostTerminal: () => void;
+  onOpenPortForward?: () => void;
 }
 
 const GROUP_ORDER: ReadonlyArray<GroupKey> = ['主机', '常用', '容器', '页面', '设置'];
@@ -67,30 +92,31 @@ export default function CommandPalette({
   onOpenCreateContainer,
   onOpenSettings,
   onToggleHostTerminal,
+  onOpenPortForward,
 }: Props) {
+  const { enabled, isVivid } = useFxLevel();
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const prevActiveRef = useRef<HTMLElement | null>(null);
+  const executedActionRef = useRef(false);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const [highlight, setHighlight] = useState<{ top: number; height: number; ready: boolean }>({
-    top: 0,
-    height: 0,
-    ready: false,
-  });
 
   useEffect(() => {
     if (!open) return;
+    executedActionRef.current = false;
     prevActiveRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setQuery('');
     setActiveIdx(0);
     const timer = window.setTimeout(() => inputRef.current?.focus(), 20);
     return () => {
       window.clearTimeout(timer);
+      const didExecute = executedActionRef.current;
+      executedActionRef.current = false;
       const prev = prevActiveRef.current;
       prevActiveRef.current = null;
-      if (prev && prev.isConnected) {
+      if (!didExecute && prev && prev.isConnected) {
         prev.focus();
       }
     };
@@ -118,7 +144,7 @@ export default function CommandPalette({
         label: '本机 Docker',
         keywords: 'local',
         meta: activeServerId === 'local' ? '当前' : undefined,
-        icon: Server,
+        icon: Laptop,
         searchOnly: activeServerId === 'local',
         action: () => onSelectServer('local'),
       });
@@ -134,6 +160,18 @@ export default function CommandPalette({
         icon: Terminal,
         action: onToggleHostTerminal,
       },
+      ...(connected && activeServerId !== 'local' && onOpenPortForward
+        ? [
+            {
+              id: 'act-port-forward',
+              group: '常用' as const,
+              label: 'SSH 本地端口转发',
+              keywords: 'tunnel port forward 隧道 端口 映射 mysql redis',
+              icon: ArrowLeftRight,
+              action: onOpenPortForward,
+            },
+          ]
+        : []),
       ...(connected
         ? [
             {
@@ -151,20 +189,26 @@ export default function CommandPalette({
         group: '常用',
         label: '管理主机',
         keywords: '添加 ssh server host',
-        icon: Server,
+        icon: ServerCog,
         action: onOpenServersModal,
       },
     );
 
     const pages: Array<{ key: Module; label: string; keywords: string; icon: typeof Container }> = [
-      { key: 'dashboard', label: '总览', keywords: 'dashboard 仪表盘', icon: LayoutDashboard },
+      { key: 'dashboard', label: '总览', keywords: 'dashboard 仪表盘 进程 端口', icon: Gauge },
       { key: 'containers', label: '容器', keywords: 'containers docker', icon: Container },
-      { key: 'logs', label: '日志', keywords: 'logs 聚合', icon: ScrollText },
+      { key: 'logs', label: '日志', keywords: 'logs 聚合', icon: TextSearch },
       { key: 'stacks', label: '编排', keywords: 'compose stacks', icon: Layers },
-      { key: 'images', label: '镜像', keywords: 'images', icon: Package },
-      { key: 'volumes', label: '数据卷', keywords: 'volumes', icon: HardDrive },
-      { key: 'networks', label: '网络', keywords: 'networks', icon: Network },
-      { key: 'files', label: '文件', keywords: 'files sftp 上传 下载', icon: FolderOpen },
+      { key: 'images', label: '镜像', keywords: 'images', icon: Disc3 },
+      { key: 'volumes', label: '数据卷', keywords: 'volumes', icon: Database },
+      { key: 'networks', label: '网络', keywords: 'networks', icon: Globe },
+      { key: 'files', label: '文件', keywords: 'files sftp 上传 下载 解压', icon: FolderOpen },
+      {
+        key: 'database',
+        label: '数据库',
+        keywords: 'database mysql redis sql key 表 查询 缓存 数据库',
+        icon: Table2,
+      },
       { key: 'workflows', label: '工作流', keywords: 'workflows 聚类 快照', icon: Workflow },
     ];
     for (const p of pages) {
@@ -237,6 +281,7 @@ export default function CommandPalette({
     onOpenCreateContainer,
     onOpenSettings,
     onToggleHostTerminal,
+    onOpenPortForward,
   ]);
 
   const filtered = useMemo(() => {
@@ -277,21 +322,8 @@ export default function CommandPalette({
 
   const activeItemId = grouped.flat[clampedIdx]?.id ?? '';
   useEffect(() => {
-    const listEl = listRef.current;
-    if (!open || !listEl || grouped.flat.length === 0) {
-      setHighlight((h) => (h.ready ? { ...h, ready: false } : h));
-      return;
-    }
-    const el = itemRefs.current[clampedIdx];
-    if (!el) return;
-    el.scrollIntoView({ block: 'nearest' });
-    const listRect = listEl.getBoundingClientRect();
-    const elRect = el.getBoundingClientRect();
-    setHighlight({
-      top: Math.round((elRect.top - listRect.top + listEl.scrollTop) * 10) / 10,
-      height: Math.round(elRect.height * 10) / 10,
-      ready: true,
-    });
+    if (!open || grouped.flat.length === 0) return;
+    itemRefs.current[clampedIdx]?.scrollIntoView({ block: 'nearest' });
   }, [open, clampedIdx, grouped.flat.length, activeItemId, query]);
 
   useEscapeKey(open, onClose);
@@ -308,6 +340,7 @@ export default function CommandPalette({
         setActiveIdx(Math.max(0, clampedIdx - 1));
       } else if (e.key === 'Enter' && grouped.flat[clampedIdx]) {
         e.preventDefault();
+        executedActionRef.current = true;
         grouped.flat[clampedIdx].action();
         onClose();
       }
@@ -320,7 +353,7 @@ export default function CommandPalette({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[70] flex items-start justify-center bg-slate-900/25 px-4 pt-[12vh]"
+      className="fixed inset-0 z-[70] flex items-start justify-center bg-[var(--overlay)] px-4 pt-[12vh] backdrop-blur-sm"
       onDragEnter={(e) => e.stopPropagation()}
       onDragOver={(e) => e.stopPropagation()}
       onDrop={(e) => e.stopPropagation()}
@@ -339,10 +372,12 @@ export default function CommandPalette({
             inputRef.current?.focus();
           }
         }}
-        className="dv-rise-in w-full max-w-[480px] overflow-hidden rounded-[8px] border border-[#D4E2F4] bg-white shadow-xl shadow-blue-500/10"
+        className={`dv-modal-in w-full max-w-[520px] overflow-hidden rounded-xl border border-line shadow-lg ${
+          isVivid ? 'dv-glass-surface' : 'bg-surface'
+        }`}
       >
-        <div className="flex items-center gap-2.5 border-b border-[#DCE5F2] px-3.5 py-2.5">
-          <Search className="h-4 w-4 shrink-0 text-[#2563EB]" aria-hidden="true" />
+        <div className="flex items-center gap-2.5 border-b border-line px-4 py-3">
+          <Search className="h-4 w-4 shrink-0 text-fg-3" aria-hidden="true" />
           <input
             ref={inputRef}
             type="text"
@@ -359,9 +394,9 @@ export default function CommandPalette({
               setQuery(e.target.value);
               setActiveIdx(0);
             }}
-            className="w-full bg-transparent text-[13px] text-slate-900 placeholder:text-slate-400 focus:outline-none"
+            className="w-full bg-transparent text-base text-fg placeholder:text-fg-3 focus:outline-none"
           />
-          <kbd className="shrink-0 rounded-[4px] border border-[#DCE5F2] bg-[#F7FAFE] px-1.5 py-0.5 font-mono-code text-[10px] leading-none text-slate-500">
+          <kbd className="shrink-0 rounded-sm border border-line bg-sunken px-1.5 py-0.5 font-mono-code text-caption leading-none text-fg-3">
             Esc
           </kbd>
         </div>
@@ -370,24 +405,14 @@ export default function CommandPalette({
           ref={listRef}
           id="dv-command-listbox"
           role="listbox"
-          className="relative max-h-[380px] overflow-y-auto px-1.5 pb-2 pt-1"
+          className="relative max-h-[380px] overflow-y-auto p-1.5"
         >
-          {highlight.ready && grouped.flat.length > 0 && (
-            <span
-              aria-hidden="true"
-              style={{
-                height: `${highlight.height}px`,
-                transform: `translate3d(0, ${highlight.top}px, 0)`,
-              }}
-              className="pointer-events-none absolute left-1.5 right-1.5 top-0 rounded-[6px] bg-blue-50 transition-[transform,height] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
-            />
-          )}
           {grouped.flat.length === 0 ? (
-            <div className="py-10 text-center text-xs text-slate-400">无匹配结果</div>
+            <div className="py-10 text-center text-xs text-fg-3">无匹配结果</div>
           ) : (
             grouped.sections.map(([groupName, rows]) => (
               <div key={groupName} className="relative z-10">
-                <div className="px-2.5 pb-1 pt-2.5 text-[11px] font-medium text-slate-400">
+                <div className="px-2.5 pb-1 pt-2.5 text-caption font-medium text-fg-3">
                   {groupName}
                 </div>
                 {rows.map(({ item, flatIdx }) => {
@@ -405,37 +430,52 @@ export default function CommandPalette({
                       type="button"
                       onMouseEnter={() => setActiveIdx(flatIdx)}
                       onClick={() => {
+                        executedActionRef.current = true;
                         item.action();
                         onClose();
                       }}
-                      className={`relative flex h-8 w-full items-center justify-between gap-3 rounded-[6px] px-2.5 text-left text-[12.5px] transition-colors duration-100 ${
-                        active ? 'text-[#2563EB]' : 'text-slate-700'
+                      className={`relative flex h-8 w-full items-center justify-between gap-3 rounded-sm px-2.5 text-left text-sm transition-colors duration-100 ${
+                        active ? 'text-fg' : 'text-fg-2'
                       }`}
                     >
-                      <span className="flex min-w-0 flex-1 items-center gap-2.5">
+                      {active &&
+                        (enabled ? (
+                          <m.span
+                            layoutId="dv-cmd-active-pill"
+                            transition={{ type: 'spring', stiffness: 520, damping: 40 }}
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-0 rounded-sm bg-surface-2 ring-1 ring-inset ring-line/70"
+                          />
+                        ) : (
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-0 rounded-sm bg-surface-2"
+                          />
+                        ))}
+                      <span className="relative z-10 flex min-w-0 flex-1 items-center gap-2.5">
                         <Icon
-                          className={`h-3.5 w-3.5 shrink-0 ${
-                            active ? 'text-[#2563EB]' : 'text-slate-400'
+                          className={`h-4 w-4 shrink-0 ${
+                            active ? 'text-accent-fg' : 'text-fg-3'
                           }`}
                         />
-                        <span className={`truncate ${active ? 'font-semibold' : 'font-medium'}`}>
-                          {item.label}
+                        <span className={`truncate ${active ? 'font-medium text-fg' : 'font-normal'}`}>
+                          {highlightMatch(item.label, query)}
                         </span>
                       </span>
                       {item.shortcut ? (
-                        <kbd className="font-mono-code shrink-0 rounded-[4px] border border-[#DCE5F2] bg-white px-1.5 py-0.5 text-[10px] leading-none text-slate-500">
+                        <kbd className="font-mono-code relative z-10 shrink-0 rounded-sm border border-line bg-sunken px-1.5 py-0.5 text-caption leading-none text-fg-3">
                           {item.shortcut}
                         </kbd>
                       ) : item.meta ? (
-                        <span
-                          className={`font-mono-code shrink-0 truncate text-[11px] ${
-                            item.meta === '当前'
-                              ? 'rounded-[4px] bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700'
-                              : 'max-w-[160px] text-slate-400'
-                          }`}
-                        >
-                          {item.meta}
-                        </span>
+                        item.meta === '当前' ? (
+                          <span className="relative z-10">
+                            <Badge tone="success">当前</Badge>
+                          </span>
+                        ) : (
+                          <span className="font-mono-code relative z-10 max-w-[160px] shrink-0 truncate text-caption text-fg-3">
+                            {item.meta}
+                          </span>
+                        )
                       ) : null}
                     </button>
                   );
@@ -445,9 +485,9 @@ export default function CommandPalette({
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-[#E7EEF7] bg-[#F7FAFE] px-3.5 py-1.5 text-[11px] text-slate-400">
+        <div className="flex items-center justify-between border-t border-line bg-surface-2 px-4 py-2 text-caption text-fg-3">
           <span>↑↓ 选择 · Enter 打开</span>
-          <span>Esc 关闭</span>
+          <span className="font-mono-code">Ctrl K</span>
         </div>
       </div>
     </div>,

@@ -20,20 +20,20 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
   };
 
   return (
-    <div className="group relative my-2 overflow-hidden rounded-[6px] border border-[#E7EEF7] bg-[#F4F8FF]">
+    <div className="group relative my-2 overflow-hidden rounded-md border border-line bg-bg">
       {(lang || code) && (
-        <div className="flex items-center justify-between border-b border-[#E7EEF7] bg-[#EEF4FC] px-2.5 py-1 text-[11px] text-slate-500">
+        <div className="flex items-center justify-between border-b border-line bg-sunken px-2.5 py-1 text-xs text-fg-3">
           <span className="font-mono-code">{lang || 'text'}</span>
           <button
             type="button"
             title="复制代码"
             onClick={() => void handleCopy()}
-            className={`inline-flex h-6 items-center gap-1 rounded-[5px] px-2 text-[11px] font-medium transition ${
+            className={`inline-flex h-6 items-center gap-1 rounded-sm px-2 text-xs font-medium transition ${
               copyState === 'ok'
-                ? 'bg-emerald-50 text-emerald-700'
+                ? 'bg-success-soft text-success-fg'
                 : copyState === 'fail'
-                  ? 'bg-rose-50 text-rose-700'
-                  : 'text-slate-600 hover:bg-white hover:text-[#2563EB]'
+                  ? 'bg-danger-soft text-danger-fg'
+                  : 'text-fg-2 hover:bg-surface hover:text-accent-fg'
             }`}
           >
             {copyState === 'ok' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
@@ -41,7 +41,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
           </button>
         </div>
       )}
-      <pre className="font-mono-code overflow-x-auto p-3 text-xs leading-relaxed text-slate-800">
+      <pre className="font-mono-code overflow-x-auto p-3 text-xs leading-relaxed text-fg">
         {code}
       </pre>
     </div>
@@ -62,19 +62,19 @@ function renderInline(text: string): ReactNode[] {
     const tok = m[0];
     if (tok.startsWith('`') && tok.endsWith('`')) {
       parts.push(
-        <code key={key++} className="font-mono-code rounded bg-slate-100 px-1 py-0.5 text-[11px] text-blue-700">
+        <code key={key++} className="font-mono-code rounded bg-sunken px-1 py-0.5 text-xs text-accent-fg">
           {tok.slice(1, -1)}
         </code>,
       );
     } else if (tok.startsWith('**') && tok.endsWith('**')) {
       parts.push(
-        <strong key={key++} className="font-semibold text-slate-900">
+        <strong key={key++} className="font-semibold text-fg">
           {renderInline(tok.slice(2, -2))}
         </strong>,
       );
     } else if (tok.startsWith('*') && tok.endsWith('*')) {
       parts.push(
-        <em key={key++} className="italic text-slate-500">
+        <em key={key++} className="italic text-fg-3">
           {renderInline(tok.slice(1, -1))}
         </em>,
       );
@@ -116,7 +116,7 @@ export default function SimpleMarkdown({ content }: { content: string }) {
     }
 
     if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
-      nodes.push(<hr key={key++} className="my-3 border-[#E7EEF7]" />);
+      nodes.push(<hr key={key++} className="my-3 border-line" />);
       i++;
       continue;
     }
@@ -126,8 +126,8 @@ export default function SimpleMarkdown({ content }: { content: string }) {
       const level = heading[1].length;
       const cls =
         level <= 2
-          ? 'mt-3.5 mb-1.5 text-[13px] font-bold text-slate-900 first:mt-0'
-          : 'mt-2.5 mb-1 text-xs font-bold text-slate-800 first:mt-0';
+          ? 'mt-3.5 mb-1.5 text-sm font-semibold text-fg first:mt-0'
+          : 'mt-2.5 mb-1 text-xs font-semibold text-fg first:mt-0';
       nodes.push(
         <h4 key={key++} className={cls}>
           {renderInline(heading[2])}
@@ -146,7 +146,7 @@ export default function SimpleMarkdown({ content }: { content: string }) {
       nodes.push(
         <blockquote
           key={key++}
-          className="my-2 border-l-2 border-[#2563EB]/40 bg-[#F4F8FF] px-3 py-1.5 text-xs leading-6 text-slate-600"
+          className="my-2 border-l-2 border-accent-border bg-bg px-3 py-1.5 text-xs leading-6 text-fg-2"
         >
           {qLines.map((ql, idx) => (
             <p key={idx}>{renderInline(ql)}</p>
@@ -168,7 +168,7 @@ export default function SimpleMarkdown({ content }: { content: string }) {
       }
       if (ordered) {
         nodes.push(
-          <ol key={key++} start={startNum} className="my-1.5 list-decimal space-y-1 pl-5 text-xs leading-6 text-slate-700">
+          <ol key={key++} start={startNum} className="my-1.5 list-decimal space-y-1 pl-5 text-xs leading-6 text-fg-2">
             {items.map((it, idx) => (
               <li key={idx}>{renderInline(it)}</li>
             ))}
@@ -176,7 +176,7 @@ export default function SimpleMarkdown({ content }: { content: string }) {
         );
       } else {
         nodes.push(
-          <ul key={key++} className="my-1.5 list-disc space-y-1 pl-5 text-xs leading-6 text-slate-700">
+          <ul key={key++} className="my-1.5 list-disc space-y-1 pl-5 text-xs leading-6 text-fg-2">
             {items.map((it, idx) => (
               <li key={idx}>{renderInline(it)}</li>
             ))}
@@ -187,7 +187,7 @@ export default function SimpleMarkdown({ content }: { content: string }) {
     }
 
     nodes.push(
-      <p key={key++} className="my-1.5 text-xs leading-6 text-slate-700">
+      <p key={key++} className="my-1.5 text-xs leading-6 text-fg-2">
         {renderInline(trimmed)}
       </p>,
     );

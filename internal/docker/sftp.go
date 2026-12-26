@@ -134,6 +134,10 @@ func (c *Client) getSFTP(ctx context.Context) (*sftp.Client, error) {
 			return nil, err
 		}
 		c.sftpMu.Lock()
+		if c.IsClosed() {
+			c.sftpMu.Unlock()
+			return nil, fmt.Errorf("SSH 连接已关闭: %w", os.ErrClosed)
+		}
 		if c.openSFTP == nil {
 			c.sftpMu.Unlock()
 			return nil, ErrSFTPUnsupported

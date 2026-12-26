@@ -16,28 +16,28 @@ interface Props {
 }
 
 const ICON_MAP: Record<string, { src: string; surface: string }> = {
-  openai: { src: openaiIcon, surface: 'bg-white ring-1 ring-inset ring-[#DCE5F2]' },
-  claude: { src: claudeIcon, surface: 'bg-white ring-1 ring-inset ring-[#DCE5F2]' },
-  gemini: { src: geminiIcon, surface: 'bg-white ring-1 ring-inset ring-[#DCE5F2]' },
-  openrouter: { src: openrouterIcon, surface: 'bg-slate-900' },
-  deepseek: { src: deepseekIcon, surface: 'bg-white ring-1 ring-inset ring-[#DCE5F2]' },
-  qwen: { src: qwenIcon, surface: 'bg-white ring-1 ring-inset ring-[#DCE5F2]' },
-  zhipu: { src: zhipuIcon, surface: 'bg-white ring-1 ring-inset ring-[#DCE5F2]' },
-  kimi: { src: kimiIcon, surface: 'bg-slate-900' },
-  doubao: { src: doubaoIcon, surface: 'bg-white ring-1 ring-inset ring-[#DCE5F2]' },
-  minimax: { src: minimaxIcon, surface: 'bg-white ring-1 ring-inset ring-[#DCE5F2]' },
+  openai: { src: openaiIcon, surface: 'bg-white ring-1 ring-inset ring-line' },
+  claude: { src: claudeIcon, surface: 'bg-white ring-1 ring-inset ring-line' },
+  gemini: { src: geminiIcon, surface: 'bg-white ring-1 ring-inset ring-line' },
+  openrouter: { src: openrouterIcon, surface: 'bg-term-bg ring-1 ring-inset ring-line' },
+  deepseek: { src: deepseekIcon, surface: 'bg-white ring-1 ring-inset ring-line' },
+  qwen: { src: qwenIcon, surface: 'bg-white ring-1 ring-inset ring-line' },
+  zhipu: { src: zhipuIcon, surface: 'bg-white ring-1 ring-inset ring-line' },
+  kimi: { src: kimiIcon, surface: 'bg-term-bg ring-1 ring-inset ring-line' },
+  doubao: { src: doubaoIcon, surface: 'bg-white ring-1 ring-inset ring-line' },
+  minimax: { src: minimaxIcon, surface: 'bg-white ring-1 ring-inset ring-line' },
 };
 
 /** 简洁统一的 AI 供应商矢量品牌图标（内嵌自 MIT 开源库 @lobehub/icons-static-svg）。 */
 export default function ProviderIcon({ presetKey, size = 'md' }: Props) {
-  const box = size === 'sm' ? 'h-6 w-6 rounded-[6px]' : 'h-8 w-8 rounded-[6px]';
+  const box = size === 'sm' ? 'h-6 w-6 rounded-sm' : 'h-8 w-8 rounded-md';
   const imgSize = size === 'sm' ? 'h-4 w-4' : 'h-5 w-5';
 
   if (presetKey === 'custom') {
     return (
       <span
         aria-hidden="true"
-        className={`inline-flex shrink-0 items-center justify-center border border-dashed border-blue-300 bg-blue-50/70 text-[#2563EB] ${box}`}
+        className={`inline-flex shrink-0 items-center justify-center border border-dashed border-line-strong bg-surface-2 text-fg-2 ${box}`}
       >
         <Plus className={size === 'sm' ? 'h-3.5 w-3.5' : 'h-4 w-4'} />
       </span>
@@ -48,7 +48,7 @@ export default function ProviderIcon({ presetKey, size = 'md' }: Props) {
     return (
       <span
         aria-hidden="true"
-        className={`inline-flex shrink-0 items-center justify-center bg-blue-50 text-[#2563EB] ring-1 ring-inset ring-blue-200 ${box}`}
+        className={`inline-flex shrink-0 items-center justify-center bg-accent-soft text-accent-fg ring-1 ring-inset ring-accent-border ${box}`}
       >
         <Sparkles className={size === 'sm' ? 'h-3 w-3' : 'h-3.5 w-3.5'} />
       </span>

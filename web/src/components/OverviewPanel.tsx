@@ -1,8 +1,31 @@
-import { useEffect, useState } from 'react';
-import { AlertCircle, ArrowRight, Copy, FolderSearch, HardDrive, Network } from 'lucide-react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  AlertCircle,
+  ArrowLeftRight,
+  ArrowRight,
+  Copy,
+  ExternalLink,
+  FolderSearch,
+  HardDrive,
+  Loader2,
+  Network,
+  Plus,
+  X,
+} from 'lucide-react';
 import { api } from '../api';
-import type { ContainerDetail, ContainerStats, NotifyFn } from '../types';
-import { copyWithNotify, formatBytes, formatDateTime } from '../utils';
+import {
+  extractContainerForwardTargets,
+  findActiveTunnel,
+  isLikelyHttpPort,
+} from '../portForward';
+import type {
+  ContainerDetail,
+  ContainerStats,
+  NotifyFn,
+  TunnelCreateInput,
+  TunnelView,
+} from '../types';
+import { copyWithNotify, errorMessage, formatBytes, formatDateTime } from '../utils';
 import EnvSection from './EnvSection';
 import InlineAlert from './InlineAlert';
 import { Counter } from './fx/AnimatedText';
@@ -13,8 +36,12 @@ interface Props {
   isLocal?: boolean;
   detail: ContainerDetail | null;
   error?: string;
+  tunnels?: TunnelView[];
+  onCreateTunnel?: (serverId: string, input: TunnelCreateInput) => Promise<TunnelView>;
+  onStopTunnel?: (tunnelId: string) => Promise<void>;
   onRetry?: () => void;
   onOpenPath?: (path: string) => void;
+  onOpenDatabase?: (containerId: string) => void;
   onNotify: NotifyFn;
 }
 
@@ -49,10 +76,49 @@ function Sparkline({ data, stroke }: { data: number[]; stroke: string }) {
   );
 }
 
-export default function OverviewPanel({ serverId, isLocal, detail, error, onRetry, onOpenPath, onNotify }: Props) {
+export default function OverviewPanel({
+  serverId,
+  isLocal,
+  detail,
+  error,
+  tunnels = [],
+  onCreateTunnel,
+  onStopTunnel,
+  onRetry,
+  onOpenPath,
+  onNotify,
+}: Props) {
   const [stats, setStats] = useState<ContainerStats | null>(null);
   const [cpuHistory, setCpuHistory] = useState<number[]>([]);
   const [memHistory, setMemHistory] = useState<number[]>([]);
+  const [tunnelBusyKey, setTunnelBusyKey] = useState<string | null>(null);
+  const [customForwardOpen, setCustomForwardOpen] = useState(false);
+  const [customHost, setCustomHost] = useState('');
+  const [customRemotePort, setCustomRemotePort] = useState('');
+  const [customLocalPort, setCustomLocalPort] = useState('');
+
+  const firstNetworkIp = detail?.networks.find((n) => Boolean(n.ip))?.ip ?? '';
+  const forwardTargets = useMemo(
+    () => (detail ? extractContainerForwardTargets(detail.ports, firstNetworkIp) : []),
+    [detail, firstNetworkIp],
+  );
+  const nonForwardPorts = useMemo(() => {
+    if (!detail) return [];
+    return detail.ports.filter((raw) => {
+      const t = raw.trim();
+      if (/^(?:.+:)?\d+->\d+\/tcp$/i.test(t)) return false;
+      if (firstNetworkIp && /^\d+\/tcp$/i.test(t)) return false;
+      return true;
+    });
+  }, [detail, firstNetworkIp]);
+
+  useEffect(() => {
+    setCustomForwardOpen(false);
+    setCustomHost('');
+    setCustomRemotePort('');
+    setCustomLocalPort('');
+    setTunnelBusyKey(null);
+  }, [serverId, detail?.id]);
 
   useEffect(() => {
     setStats(null);
@@ -102,7 +168,7 @@ export default function OverviewPanel({ serverId, isLocal, detail, error, onRetr
       );
     }
     return (
-      <div className="dv-grid-bg flex h-full items-center justify-center gap-2.5 text-xs text-slate-400">
+      <div className="dv-grid-bg flex h-full items-center justify-center gap-2.5 text-xs text-fg-3">
         <LatticeLoader />
         <span>正在加载容器详情…</span>
       </div>
@@ -114,10 +180,10 @@ export default function OverviewPanel({ serverId, isLocal, detail, error, onRetr
   };
 
   return (
-    <div className="h-full overflow-y-auto bg-white">
+    <div className="h-full overflow-y-auto bg-surface">
       {detail.oomKilled && (
-        <div className="flex items-center gap-2.5 border-b border-rose-200 bg-rose-50 px-5 py-2.5 text-xs text-rose-800">
-          <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
+        <div className="flex items-center gap-2.5 border-b border-danger-border bg-danger-soft px-5 py-2.5 text-xs text-danger-fg">
+          <AlertCircle className="h-4 w-4 shrink-0 text-danger-fg" />
           <span>
             该容器曾触发 <strong>内存溢出强杀（OOM）</strong>，建议优先排查内存上限与泄漏。
           </span>
@@ -125,75 +191,75 @@ export default function OverviewPanel({ serverId, isLocal, detail, error, onRetr
       )}
 
       {/* 响应式指标条（1280px 视口下 976px 面板内保持 2x2 规整排布） */}
-      <div className="grid grid-cols-1 divide-y divide-[#DCE5F2] border-b border-[#DCE5F2] md:grid-cols-2 md:divide-y-0 2xl:grid-cols-4 2xl:divide-x">
+      <div className="grid grid-cols-1 divide-y divide-line border-b border-line md:grid-cols-2 md:divide-y-0 2xl:grid-cols-4 2xl:divide-x">
         <div className="min-w-0 px-5 py-4">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-slate-500">
+            <span className="text-xs font-semibold text-fg-3">
               CPU 使用率
             </span>
-            <Sparkline data={cpuHistory} stroke="#1D4ED8" />
+            <Sparkline data={cpuHistory} stroke="var(--accent)" />
           </div>
-          <div className="tabular-nums mt-1.5 text-2xl font-bold text-slate-900">
+          <div className="tabular-nums mt-1.5 text-2xl font-semibold text-fg">
             {stats ? <Counter value={stats.cpuPercent} decimals={1} suffix="%" /> : detail.running ? '—' : '已停止'}
           </div>
         </div>
 
-        <div className="min-w-0 px-5 py-4 md:border-l md:border-[#DCE5F2] 2xl:border-l-0">
+        <div className="min-w-0 px-5 py-4 md:border-l md:border-line 2xl:border-l-0">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-slate-500">
+            <span className="text-xs font-semibold text-fg-3">
               内存占用
             </span>
-            <Sparkline data={memHistory} stroke={(stats?.memoryPercent ?? 0) > 85 ? '#E11D48' : '#2563EB'} />
+            <Sparkline data={memHistory} stroke={(stats?.memoryPercent ?? 0) > 85 ? 'var(--danger)' : 'var(--accent)'} />
           </div>
           <div
-            className={`tabular-nums mt-1.5 text-2xl font-bold ${
-              (stats?.memoryPercent ?? 0) > 85 ? 'text-rose-600' : 'text-slate-900'
+            className={`tabular-nums mt-1.5 text-2xl font-semibold ${
+              (stats?.memoryPercent ?? 0) > 85 ? 'text-danger-fg' : 'text-fg'
             }`}
           >
             {stats ? <Counter value={stats.memoryPercent} decimals={1} suffix="%" /> : detail.running ? '—' : '已停止'}
           </div>
-          <div className="font-mono-code mt-0.5 truncate text-[11px] text-slate-500">
+          <div className="font-mono-code mt-0.5 truncate text-xs text-fg-3">
             {stats ? `${formatBytes(stats.memoryUsage)} / ${formatBytes(stats.memoryLimit)}` : '-'}
           </div>
         </div>
 
-        <div className="min-w-0 px-5 py-4 md:border-t md:border-[#DCE5F2] 2xl:border-t-0">
-          <div className="text-xs font-semibold text-slate-500">
+        <div className="min-w-0 px-5 py-4 md:border-t md:border-line 2xl:border-t-0">
+          <div className="text-xs font-semibold text-fg-3">
             网络累计流量
           </div>
-          <div className="font-mono-code mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-slate-700">
+          <div className="font-mono-code mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-fg-2">
             <span>
-              <span className="text-blue-600">↓</span>{' '}
+              <span className="text-accent-fg">↓</span>{' '}
               <strong>{stats ? formatBytes(stats.netRxBytes) : '-'}</strong>
             </span>
             <span>
-              <span className="text-slate-400">↑</span>{' '}
+              <span className="text-fg-3">↑</span>{' '}
               <strong>{stats ? formatBytes(stats.netTxBytes) : '-'}</strong>
             </span>
           </div>
         </div>
 
-        <div className="min-w-0 px-5 py-4 md:border-l md:border-t md:border-[#DCE5F2] 2xl:border-l-0 2xl:border-t-0">
-          <div className="text-xs font-semibold text-slate-500">
+        <div className="min-w-0 px-5 py-4 md:border-l md:border-t md:border-line 2xl:border-l-0 2xl:border-t-0">
+          <div className="text-xs font-semibold text-fg-3">
             进程 / 退出 / 重启
           </div>
           <div className="tabular-nums mt-1.5 flex items-baseline gap-2 text-sm">
-            <span className="text-2xl font-bold text-slate-900">
+            <span className="text-2xl font-semibold text-fg">
               {stats ? <Counter value={stats.pids} /> : '-'}
             </span>
-            <span className="text-xs text-slate-500">进程</span>
+            <span className="text-xs text-fg-3">进程</span>
           </div>
-          <div className="mt-0.5 text-xs text-slate-500">
-            退出码 <strong className={detail.exitCode !== 0 ? 'text-rose-600' : 'text-slate-700'}>{detail.exitCode}</strong>
+          <div className="mt-0.5 text-xs text-fg-3">
+            退出码 <strong className={detail.exitCode !== 0 ? 'text-danger-fg' : 'text-fg-2'}>{detail.exitCode}</strong>
             {' · '}
-            重启 <strong className={detail.restartCount > 0 ? 'text-amber-600' : 'text-slate-700'}>{detail.restartCount}</strong> 次
+            重启 <strong className={detail.restartCount > 0 ? 'text-warning-fg' : 'text-fg-2'}>{detail.restartCount}</strong> 次
           </div>
         </div>
       </div>
 
-      <div className="divide-y divide-[#DCE5F2]">
+      <div className="divide-y divide-line">
         <section className="px-5 py-4">
-          <h3 className="mb-3 text-xs font-bold text-slate-900">
+          <h3 className="mb-3 text-xs font-semibold text-fg">
             运行参数与元数据
           </h3>
           <div className="grid grid-cols-1 gap-x-8 gap-y-2.5 text-xs md:grid-cols-2">
@@ -202,12 +268,12 @@ export default function OverviewPanel({ serverId, isLocal, detail, error, onRetr
               { label: '镜像', value: detail.image, mono: true },
               { label: '重启策略', value: detail.restartPolicy || 'no', mono: true },
               { label: '工作目录', value: detail.workingDir || '/', mono: true },
-              { label: '启动时间', value: formatDateTime(detail.startedAt) },
-              { label: '结束时间', value: formatDateTime(detail.finishedAt) },
+              { label: '启动时间', value: formatDateTime(detail.startedAt), tabular: true },
+              { label: '结束时间', value: formatDateTime(detail.finishedAt), tabular: true },
             ].map((row) => (
               <div key={row.label} className="grid grid-cols-[88px_1fr] items-start gap-2">
-                <span className="text-slate-400">{row.label}</span>
-                <div className={`flex min-w-0 items-center gap-1.5 text-slate-800 ${row.mono ? 'font-mono-code' : ''}`}>
+                <span className="text-fg-3">{row.label}</span>
+                <div className={`flex min-w-0 items-center gap-1.5 text-fg ${row.mono ? 'font-mono-code' : row.tabular ? 'tabular-nums' : ''}`}>
                   <span className="break-all">{row.value}</span>
                   {row.copyable && (
                     <button
@@ -215,7 +281,7 @@ export default function OverviewPanel({ serverId, isLocal, detail, error, onRetr
                       title="复制完整容器 ID"
                       aria-label="复制容器 ID"
                       onClick={() => void copyId()}
-                      className="-m-1 shrink-0 rounded-[4px] p-1 text-blue-600 hover:bg-blue-50 hover:text-blue-800"
+                      className="-m-1 shrink-0 rounded-sm p-1 text-accent-fg hover:bg-accent-soft hover:text-accent-fg"
                     >
                       <Copy className="h-3.5 w-3.5" />
                     </button>
@@ -224,57 +290,288 @@ export default function OverviewPanel({ serverId, isLocal, detail, error, onRetr
               </div>
             ))}
             <div className="grid grid-cols-[88px_1fr] items-start gap-2 md:col-span-2">
-              <span className="text-slate-400">启动命令</span>
-              <code className="font-mono-code break-all rounded-[6px] border border-[#E7EEF7] bg-[#F7FAFE] px-2.5 py-1.5 text-xs text-slate-800">
+              <span className="text-fg-3">启动命令</span>
+              <code className="font-mono-code break-all rounded-md border border-line bg-surface-2 px-2.5 py-1.5 text-xs text-fg">
                 {detail.cmd?.join(' ') || '-'}
               </code>
             </div>
           </div>
         </section>
 
-        <section className="grid grid-cols-1 divide-y divide-[#DCE5F2] lg:grid-cols-2 lg:divide-x lg:divide-y-0">
+        <section className="grid grid-cols-1 divide-y divide-line lg:grid-cols-2 lg:divide-x lg:divide-y-0">
           <div className="px-5 py-4">
-            <h3 className="mb-2.5 text-xs font-bold text-slate-900">
-              端口映射 ({detail.ports.length})
-            </h3>
+            <div className="mb-2.5 flex min-h-6 items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-fg">
+                端口映射 ({detail.ports.length})
+              </h3>
+              <div className="flex items-center gap-1.5">
+                {!isLocal && onCreateTunnel && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!customForwardOpen && !customHost) {
+                        setCustomHost(firstNetworkIp || '127.0.0.1');
+                      }
+                      setCustomForwardOpen((v) => !v);
+                    }}
+                    className="dv-btn-tint-xs"
+                  >
+                    {customForwardOpen ? <X className="h-3 w-3" /> : <Plus className="h-3 w-3" />}
+                    {customForwardOpen ? '收起' : '自定义转发'}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {!isLocal && onCreateTunnel && customForwardOpen && (
+              <form
+                onSubmit={async (e: FormEvent) => {
+                  e.preventDefault();
+                  if (tunnelBusyKey) return;
+                  const rPort = Number(customRemotePort.trim());
+                  if (!Number.isInteger(rPort) || rPort < 1 || rPort > 65535) {
+                    onNotify(false, '请输入有效的远端端口（1-65535）');
+                    return;
+                  }
+                  let lPort = 0;
+                  if (customLocalPort.trim()) {
+                    lPort = Number(customLocalPort.trim());
+                    if (!Number.isInteger(lPort) || lPort < 1 || lPort > 65535) {
+                      onNotify(false, '本机端口须为 1-65535');
+                      return;
+                    }
+                  }
+                  const targetHost = customHost.trim() || firstNetworkIp || '127.0.0.1';
+                  setTunnelBusyKey('custom');
+                  try {
+                    const created = await onCreateTunnel(serverId, {
+                      remoteHost: targetHost,
+                      remotePort: rPort,
+                      localPort: lPort > 0 ? lPort : undefined,
+                      label: `${detail.name}:${rPort}`,
+                    });
+                    setCustomRemotePort('');
+                    setCustomLocalPort('');
+                    setCustomForwardOpen(false);
+                    onNotify(true, `已映射至本机 ${created.localAddr}`);
+                  } catch (err) {
+                    onNotify(false, errorMessage(err, '创建端口转发失败'));
+                  } finally {
+                    setTunnelBusyKey(null);
+                  }
+                }}
+                className="mb-2.5 flex flex-wrap items-center gap-1.5 rounded-md border border-line bg-surface-2 p-2 text-xs"
+              >
+                <input
+                  type="text"
+                  value={customHost}
+                  onChange={(e) => setCustomHost(e.target.value)}
+                  placeholder={firstNetworkIp || '127.0.0.1'}
+                  aria-label="转发目标地址"
+                  className="dv-input font-mono-code h-7 w-32 bg-surface px-2 text-xs"
+                />
+                <input
+                  type="number"
+                  min={1}
+                  max={65535}
+                  required
+                  autoFocus
+                  value={customRemotePort}
+                  onChange={(e) => setCustomRemotePort(e.target.value)}
+                  placeholder="远端端口"
+                  aria-label="远端端口"
+                  className="dv-input font-mono-code h-7 w-24 bg-surface px-2 text-xs"
+                />
+                <input
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={customLocalPort}
+                  onChange={(e) => setCustomLocalPort(e.target.value)}
+                  placeholder="本机(同上)"
+                  aria-label="本机端口（可选）"
+                  className="dv-input font-mono-code h-7 w-24 bg-surface px-2 text-xs"
+                />
+                <button
+                  type="submit"
+                  disabled={tunnelBusyKey !== null || !customRemotePort.trim()}
+                  className="dv-btn-primary h-7 px-2.5"
+                >
+                  {tunnelBusyKey === 'custom' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : '映射'}
+                </button>
+              </form>
+            )}
+
             {detail.ports.length === 0 ? (
-              <p className="text-xs text-slate-400">无端口映射</p>
-            ) : (
+              <p className="text-xs text-fg-3">
+                无公开端口映射
+                {!isLocal && firstNetworkIp
+                  ? `（可点右上角「自定义转发」经 ${firstNetworkIp} 直连容器内网端口）`
+                  : ''}
+              </p>
+            ) : isLocal || !onCreateTunnel ? (
               <div className="flex flex-wrap gap-2">
                 {detail.ports.map((p) => {
                   const [hostSide, containerSide] = p.split('->');
                   return (
                     <div
                       key={p}
-                      className="font-mono-code inline-flex items-center gap-1.5 rounded-[6px] border border-blue-200 bg-blue-50/70 px-2 py-1 text-[11px]"
+                      className="font-mono-code inline-flex items-center gap-1.5 rounded-md border border-accent-border bg-accent-soft px-2 py-1 text-xs"
                     >
-                      <span className="font-semibold text-blue-800">{hostSide}</span>
+                      <span className="font-semibold text-accent-fg">{hostSide}</span>
                       {containerSide && (
                         <>
-                          <ArrowRight className="h-3 w-3 text-blue-400" />
-                          <span className="text-slate-600">{containerSide}</span>
+                          <ArrowRight className="h-3 w-3 text-fg-3" />
+                          <span className="text-fg-2">{containerSide}</span>
                         </>
                       )}
                     </div>
                   );
                 })}
               </div>
+            ) : (
+              <div className="space-y-1.5">
+                {forwardTargets.map((target) => {
+                  const active = findActiveTunnel(
+                    tunnels,
+                    serverId,
+                    target.remoteHost,
+                    target.remotePort,
+                  );
+                  const busy = tunnelBusyKey === target.key;
+                  const isHttp = isLikelyHttpPort(target.remotePort);
+                  return (
+                    <div
+                      key={target.key}
+                      className={`flex flex-wrap items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs ${
+                        active
+                          ? 'border-success-border bg-success-soft'
+                          : 'border-line bg-surface-2'
+                      }`}
+                    >
+                      <div className="font-mono-code flex min-w-0 items-center gap-1.5 text-xs">
+                        <span className="font-semibold text-fg">{target.displayHost}</span>
+                        <ArrowRight className="h-3 w-3 shrink-0 text-fg-3" />
+                        <span className="text-accent-fg">{target.displayContainer}</span>
+                      </div>
+
+                      {active ? (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void copyWithNotify(
+                                active.localAddr,
+                                `已复制本机映射地址：${active.localAddr}`,
+                                onNotify,
+                              )
+                            }
+                            title="点击复制本机连接地址"
+                            className="font-mono-code inline-flex h-6 items-center gap-1 rounded-sm border border-success-border bg-surface px-2 text-xs font-semibold text-success-fg hover:bg-success-soft"
+                          >
+                            <span className="h-1.5 w-1.5 rounded-full bg-success" />
+                            {active.localAddr}
+                            <Copy className="h-3 w-3 text-success-fg" />
+                          </button>
+                          {isHttp && (
+                            <a
+                              href={`http://${active.localAddr}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              title={`浏览器打开 http://${active.localAddr}`}
+                              aria-label={`在浏览器打开 http://${active.localAddr}`}
+                              className="inline-flex h-6 w-6 items-center justify-center rounded-sm border border-success-border bg-surface text-success-fg hover:bg-success-soft"
+                            >
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
+                          )}
+                          {onStopTunnel && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={async () => {
+                                setTunnelBusyKey(target.key);
+                                try {
+                                  await onStopTunnel(active.id);
+                                  onNotify(true, `已断开 ${active.localAddr}`);
+                                } catch (err) {
+                                  onNotify(false, errorMessage(err, '断开转发失败'));
+                                } finally {
+                                  setTunnelBusyKey(null);
+                                }
+                              }}
+                              title="断开本地转发"
+                              className="inline-flex h-6 items-center rounded-sm px-1.5 text-xs font-medium text-danger-fg hover:bg-danger-soft disabled:opacity-50"
+                            >
+                              {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : '断开'}
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={tunnelBusyKey !== null}
+                          onClick={async () => {
+                            setTunnelBusyKey(target.key);
+                            try {
+                              const created = await onCreateTunnel(serverId, {
+                                remoteHost: target.remoteHost,
+                                remotePort: target.remotePort,
+                                label: `${detail.name}:${target.remotePort}`,
+                              });
+                              onNotify(true, `已映射至本机 ${created.localAddr}`);
+                            } catch (err) {
+                              onNotify(false, errorMessage(err, '创建端口转发失败'));
+                            } finally {
+                              setTunnelBusyKey(null);
+                            }
+                          }}
+                          title={`通过 SSH 将 ${target.remoteHost}:${target.remotePort} 转发到本机 127.0.0.1`}
+                          className="inline-flex h-6 items-center gap-1 rounded-sm border border-accent-border bg-surface px-2 text-xs font-semibold text-accent-fg transition hover:border-accent hover:bg-accent-soft disabled:opacity-50"
+                        >
+                          {busy ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <ArrowLeftRight className="h-3 w-3" />
+                          )}
+                          转发到本机
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {nonForwardPorts.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {nonForwardPorts.map((p) => (
+                      <span
+                        key={p}
+                        className="font-mono-code inline-flex items-center rounded-sm border border-line bg-surface-2 px-2 py-0.5 text-xs text-fg-3"
+                      >
+                        {p}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
             )}
           </div>
 
           <div className="px-5 py-4">
-            <h3 className="mb-2.5 flex items-center gap-1.5 text-xs font-bold text-slate-900">
-              <Network className="h-3.5 w-3.5 text-blue-700" />
-              网络 ({detail.networks.length})
-            </h3>
+            <div className="mb-2.5 flex min-h-6 items-center justify-between gap-2">
+              <h3 className="flex items-center gap-1.5 text-xs font-semibold text-fg">
+                <Network className="h-3.5 w-3.5 text-fg-3" />
+                网络 ({detail.networks.length})
+              </h3>
+            </div>
             {detail.networks.length === 0 ? (
-              <p className="text-xs text-slate-400">无网络连接</p>
+              <p className="text-xs text-fg-3">无网络连接</p>
             ) : (
-              <div className="divide-y divide-[#E7EEF7] rounded-[6px] border border-[#E7EEF7]">
+              <div className="divide-y divide-line rounded-md border border-line">
                 {detail.networks.map((n) => (
                   <div key={n.name} className="flex items-center justify-between px-3 py-1.5 text-xs">
-                    <span className="font-medium text-slate-800">{n.name}</span>
-                    <span className="font-mono-code text-blue-700">{n.ip || '-'}</span>
+                    <span className="font-medium text-fg">{n.name}</span>
+                    <span className="font-mono-code text-accent-fg">{n.ip || '-'}</span>
                   </div>
                 ))}
               </div>
@@ -283,16 +580,16 @@ export default function OverviewPanel({ serverId, isLocal, detail, error, onRetr
         </section>
 
         <section className="px-5 py-4">
-          <h3 className="mb-2.5 flex items-center gap-1.5 text-xs font-bold text-slate-900">
-            <HardDrive className="h-3.5 w-3.5 text-blue-700" />
+          <h3 className="mb-2.5 flex items-center gap-1.5 text-xs font-semibold text-fg">
+            <HardDrive className="h-3.5 w-3.5 text-fg-3" />
             挂载卷 ({detail.mounts.length})
           </h3>
           {detail.mounts.length === 0 ? (
-            <p className="text-xs text-slate-400">无挂载卷</p>
+            <p className="text-xs text-fg-3">无挂载卷</p>
           ) : (
-            <div className="overflow-x-auto rounded-[6px] border border-[#E7EEF7]">
+            <div className="overflow-x-auto rounded-md border border-line">
               <table className="w-full text-left text-xs">
-                <thead className="bg-[#F7FAFE] text-xs text-slate-500">
+                <thead className="bg-surface-2 text-xs text-fg-3">
                   <tr>
                     <th className="px-3 py-2 font-semibold">类型</th>
                     <th className="px-3 py-2 font-semibold">宿主机路径 / 卷名</th>
@@ -300,11 +597,11 @@ export default function OverviewPanel({ serverId, isLocal, detail, error, onRetr
                     <th className="px-3 py-2 font-semibold">模式</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E7EEF7]">
+                <tbody className="divide-y divide-line">
                   {detail.mounts.map((m) => (
-                    <tr key={`${m.type}:${m.source}:${m.destination}`} className="hover:bg-blue-50/35">
-                      <td className="px-3 py-2 text-slate-500 whitespace-nowrap">{m.type}</td>
-                      <td className="font-mono-code break-all px-3 py-2 text-slate-800">
+                    <tr key={`${m.type}:${m.source}:${m.destination}`} className="hover:bg-surface-2">
+                      <td className="px-3 py-2 text-fg-3 whitespace-nowrap">{m.type}</td>
+                      <td className="font-mono-code break-all px-3 py-2 text-fg">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="break-all">{m.source}</span>
                           {!isLocal && onOpenPath && m.source.startsWith('/') && (
@@ -312,7 +609,7 @@ export default function OverviewPanel({ serverId, isLocal, detail, error, onRetr
                               type="button"
                               onClick={() => onOpenPath(m.source)}
                               title={`在文件管理中打开 ${m.source}`}
-                              className="inline-flex h-5 shrink-0 items-center gap-1 rounded-[4px] border border-blue-200 bg-blue-50 px-1.5 font-ui-sans text-[11px] font-medium text-[#2563EB] transition hover:bg-blue-100"
+                              className="inline-flex h-5 shrink-0 items-center gap-1 rounded-sm border border-accent-border bg-accent-soft px-1.5 font-ui-sans text-xs font-medium text-accent-fg transition hover:bg-accent-soft"
                             >
                               <FolderSearch className="h-3 w-3" />
                               浏览
@@ -320,12 +617,12 @@ export default function OverviewPanel({ serverId, isLocal, detail, error, onRetr
                           )}
                         </div>
                       </td>
-                      <td className="font-mono-code break-all px-3 py-2 text-blue-700">{m.destination}</td>
+                      <td className="font-mono-code break-all px-3 py-2 text-accent-fg">{m.destination}</td>
                       <td className="px-3 py-2 whitespace-nowrap">
                         <span
                           title={m.rw ? '读写挂载' : '只读挂载'}
-                          className={`rounded-[4px] px-1.5 py-0.5 text-[11px] font-semibold ${
-                            m.rw ? 'bg-blue-50 text-blue-700' : 'bg-slate-100 text-slate-600'
+                          className={`rounded-sm px-1.5 py-0.5 text-xs font-semibold ${
+                            m.rw ? 'bg-accent-soft text-accent-fg' : 'bg-sunken text-fg-2'
                           }`}
                         >
                           {m.rw ? '读写' : '只读'}

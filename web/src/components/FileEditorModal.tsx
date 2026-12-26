@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Download, FileCode2, FileWarning, Loader2, Save, ShieldCheck } from 'lucide-react';
+import { isAbortError } from '../aiStream';
 import { api } from '../api';
 import type { ConfirmFn, FileReadResult, NotifyFn } from '../types';
 import { errorMessage, formatBytes, formatDateTime } from '../utils';
@@ -49,8 +50,11 @@ export default function FileEditorModal({
 
   useEffect(() => {
     activeKeyRef.current = open && filePath ? `${serverId}:${filePath}` : '';
-    if (!open || !filePath) return;
-    let cancelled = false;
+    if (!open || !filePath) {
+      setLoading(false);
+      return;
+    }
+    const ctrl = new AbortController();
     setLoading(true);
     setLoadError('');
     setSaveError('');
@@ -58,21 +62,22 @@ export default function FileEditorModal({
     setDraft('');
     setBackup(true);
     api
-      .readFile(serverId, filePath)
+      .readFile(serverId, filePath, ctrl.signal)
       .then((res) => {
-        if (cancelled) return;
+        if (ctrl.signal.aborted) return;
         setMeta(res);
         setDraft(res.content);
       })
       .catch((e) => {
-        if (cancelled) return;
+        if (ctrl.signal.aborted || isAbortError(e)) return;
         setLoadError(errorMessage(e, '读取远端文件失败'));
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!ctrl.signal.aborted) setLoading(false);
       });
     return () => {
-      cancelled = true;
+      ctrl.abort();
+      setLoading(false);
     };
   }, [open, serverId, filePath]);
 
@@ -174,10 +179,10 @@ export default function FileEditorModal({
       closeDisabled={saving}
       onClose={() => void handleRequestClose()}
     >
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-surface">
         {loading ? (
-          <div className="flex flex-1 items-center justify-center gap-2 text-xs text-slate-500">
-            <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
+          <div className="flex flex-1 items-center justify-center gap-2 text-xs text-fg-3">
+            <Loader2 className="h-4 w-4 animate-spin text-accent-fg" />
             <span>正在从宿主机读取文件…</span>
           </div>
         ) : loadError ? (
@@ -189,11 +194,11 @@ export default function FileEditorModal({
         ) : meta?.isBinary ? (
           <div className="dv-grid-bg font-ui-sans flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
             <div className="dv-card w-full max-w-md px-7 py-7">
-              <div className="mx-auto mb-3.5 flex h-11 w-11 items-center justify-center rounded-[10px] border border-amber-200 bg-amber-50 text-amber-600">
+              <div className="mx-auto mb-3.5 flex h-11 w-11 items-center justify-center rounded-lg border border-warning-border bg-warning-soft text-warning-fg">
                 <FileWarning className="h-5 w-5" />
               </div>
-              <p className="text-[15px] font-bold tracking-tight text-slate-900">检测到二进制文件</p>
-              <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
+              <p className="text-base font-semibold tracking-tight text-fg">检测到二进制文件</p>
+              <p className="mt-1.5 text-xs leading-relaxed text-fg-3">
                 文件大小 {formatBytes(meta.size)}，包含非文本字节，暂不支持在线编辑。请直接下载到本地查看。
               </p>
               <a href={downloadHref} download={fileName} className="dv-btn-primary mt-5">
@@ -204,29 +209,29 @@ export default function FileEditorModal({
           </div>
         ) : meta ? (
           <>
-            <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[#DCE5F2] bg-[#F7FAFE] px-5 py-2 text-[11px] text-slate-600">
-              <span className="font-mono-code rounded-[4px] border border-[#DCE5F2] bg-white px-1.5 py-0.5 font-semibold text-slate-700">
+            <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-surface-2 px-5 py-2 text-xs text-fg-2">
+              <span className="font-mono-code rounded-sm border border-line bg-surface px-1.5 py-0.5 font-semibold text-fg-2">
                 {meta.mode} ({meta.modeOctal})
               </span>
               <span className="tabular-nums">{formatBytes(meta.size)}</span>
-              <span className="text-slate-300">·</span>
+              <span className="text-fg-3">·</span>
               <span className="tabular-nums">{lineCount} 行</span>
-              <span className="text-slate-300">·</span>
+              <span className="text-fg-3">·</span>
               <span>更新于 {formatDateTime(meta.modTime)}</span>
               {dirty && (
-                <span className="ml-1 inline-flex h-5 items-center rounded-[4px] bg-amber-100 px-1.5 text-[11px] font-semibold text-amber-700">
+                <span className="ml-1 inline-flex h-5 items-center rounded-sm bg-warning-soft px-1.5 text-xs font-semibold text-warning-fg">
                   未保存
                 </span>
               )}
               {meta.truncated && (
-                <span className="ml-auto inline-flex items-center gap-1 rounded-[4px] border border-amber-200 bg-amber-50 px-2 py-0.5 font-semibold text-amber-700">
+                <span className="ml-auto inline-flex items-center gap-1 rounded-sm border border-warning-border bg-warning-soft px-2 py-0.5 font-semibold text-warning-fg">
                   超过 2 MiB，仅只读展示前 2 MiB 内容（已禁存防截断）
                 </span>
               )}
             </div>
 
             {saveError && (
-              <div className="shrink-0 border-b border-rose-200 bg-white px-5 py-2.5">
+              <div className="shrink-0 border-b border-danger-border bg-surface px-5 py-2.5">
                 <InlineAlert message={saveError} mono={false} />
               </div>
             )}
@@ -240,23 +245,23 @@ export default function FileEditorModal({
               }}
               readOnly={!meta.writable}
               spellCheck={false}
-              className="font-mono-code min-h-[180px] w-full flex-1 resize-none border-0 bg-white px-5 py-3.5 text-xs leading-[1.6] text-slate-800 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2563EB]/30"
+              className="dv-term-panel font-mono-code min-h-[180px] w-full flex-1 resize-none border-0 px-5 py-3.5 text-xs leading-[1.6] caret-accent placeholder:text-term-muted outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/35"
             />
           </>
         ) : null}
       </div>
 
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-[#E7EEF7] bg-[#F7FAFE] px-5 py-3">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-line bg-surface-2 px-5 py-3">
         <div className="flex items-center gap-3">
           {meta?.writable && (
-            <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-600 select-none">
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-fg-2 select-none">
               <input
                 type="checkbox"
                 checked={backup}
                 onChange={(e) => setBackup(e.target.checked)}
-                className="h-3.5 w-3.5 rounded accent-[#2563EB]"
+                className="h-3.5 w-3.5 rounded accent-accent"
               />
-              <ShieldCheck className="h-3.5 w-3.5 text-blue-600" />
+              <ShieldCheck className="h-3.5 w-3.5 text-accent-fg" />
               保存前生成 .bak 备份
             </label>
           )}

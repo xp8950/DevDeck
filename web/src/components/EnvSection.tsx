@@ -53,7 +53,7 @@ export default function EnvSection({ containerId, env, onNotify }: Props) {
   return (
     <section className="px-5 py-4">
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-xs font-bold text-slate-900">
+        <h3 className="text-xs font-semibold text-fg">
           环境变量 ({envPairs.length}/{(env ?? []).length})
         </h3>
         <div className="flex items-center gap-2">
@@ -77,20 +77,20 @@ export default function EnvSection({ containerId, env, onNotify }: Props) {
       </div>
 
       {envPairs.length === 0 ? (
-        <p className="rounded border border-[#E7EEF7] py-6 text-center text-xs text-slate-400">
+        <p className="rounded border border-line py-6 text-center text-xs text-fg-3">
           {(env ?? []).length === 0 ? '无环境变量' : '无匹配变量'}
         </p>
       ) : (
-        <div className="divide-y divide-[#EFF3F9] rounded border border-[#E7EEF7]">
+        <div className="divide-y divide-line rounded border border-line">
           {envPairs.map((ev) => {
             const masked = isSensitiveEnv(ev.key, ev.value) && !showSecrets;
             return (
               <div
                 key={ev.id}
-                className="grid grid-cols-1 items-center gap-2 px-3 py-1.5 text-xs hover:bg-blue-50/40 sm:grid-cols-[240px_1fr_auto]"
+                className="grid grid-cols-1 items-center gap-2 px-3 py-1.5 text-xs hover:bg-surface-2 sm:grid-cols-[240px_1fr_auto]"
               >
-                <span className="font-mono-code break-all font-medium text-slate-900">{ev.key}</span>
-                <span className="font-mono-code break-all text-slate-700">
+                <span className="font-mono-code break-all font-medium text-fg">{ev.key}</span>
+                <span className="font-mono-code break-all text-fg-2">
                   {masked ? '••••••••••••' : ev.value}
                 </span>
                 <button
@@ -98,7 +98,7 @@ export default function EnvSection({ containerId, env, onNotify }: Props) {
                   disabled={masked}
                   title={masked ? '请先点击「显示敏感值」再复制' : '复制键值对'}
                   onClick={() => void handleCopy(ev.id, `${ev.key}=${ev.value}`)}
-                  className="hidden text-xs font-medium text-blue-600 hover:text-blue-800 disabled:text-slate-300 sm:inline-flex"
+                  className="hidden text-xs font-medium text-accent-fg hover:text-accent-fg disabled:text-fg-3 sm:inline-flex"
                 >
                   {copiedKey === ev.id ? '已复制' : masked ? '已掩码' : '复制'}
                 </button>

@@ -21,8 +21,11 @@ const (
 )
 
 func escapeCodeFence(s string) string {
-	// 防止样本或 diff 中的三反引号提前闭合 Prompt 代码围栏。
-	return strings.ReplaceAll(s, "```", "``\u200b`")
+	// 循环替换直至不存在连续三个反引号，防止 5+ 个连续反引号绕过单轮替换提前闭合代码围栏。
+	for strings.Contains(s, "```") {
+		s = strings.ReplaceAll(s, "```", "``\u200b`")
+	}
+	return s
 }
 
 func severityCN(sev string) string {

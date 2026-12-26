@@ -1,6 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Search, X } from 'lucide-react';
-import { Terminal } from '@xterm/xterm';
+import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon, type ISearchOptions } from '@xterm/addon-search';
 import { compileSearchRegex } from '../utils';
@@ -24,29 +24,50 @@ interface Props {
   customKeyEventHandler?: (ev: KeyboardEvent) => boolean;
 }
 
-const XTERM_THEME = {
-  background: '#181C24',
-  foreground: '#E5E7EB',
-  cursor: '#60A5FA',
-  selectionBackground: '#2563EB66',
-  black: '#1F2937',
-  red: '#F87171',
-  green: '#4ADE80',
-  yellow: '#FBBF24',
-  blue: '#60A5FA',
-  magenta: '#C084FC',
-  cyan: '#22D3EE',
-  white: '#F8FAFC',
-};
+function readCssVar(name: string, fallback: string): string {
+  if (typeof document === 'undefined') return fallback;
+  const val = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return val || fallback;
+}
 
-const SEARCH_DECORATIONS: NonNullable<ISearchOptions['decorations']> = {
-  matchBackground: '#1E3A5F',
-  matchBorder: '#60A5FA',
-  matchOverviewRuler: '#60A5FA',
-  activeMatchBackground: '#B45309',
-  activeMatchBorder: '#FBBF24',
-  activeMatchColorOverviewRuler: '#FBBF24',
-};
+function buildXtermTheme(): ITheme {
+  return {
+    background: readCssVar('--term-bg', 'rgb(13, 16, 20)'),
+    foreground: readCssVar('--term-fg', 'rgb(215, 218, 224)'),
+    cursor: readCssVar('--term-cursor', 'rgb(91, 140, 255)'),
+    cursorAccent: readCssVar('--term-bg', 'rgb(13, 16, 20)'),
+    selectionBackground: readCssVar('--term-selection', 'rgba(91, 140, 255, 0.25)'),
+    black: readCssVar('--term-black', 'rgb(27, 31, 39)'),
+    red: readCssVar('--term-red', 'rgb(224, 108, 117)'),
+    green: readCssVar('--term-green', 'rgb(126, 198, 153)'),
+    yellow: readCssVar('--term-yellow', 'rgb(229, 192, 123)'),
+    blue: readCssVar('--term-blue', 'rgb(97, 175, 239)'),
+    magenta: readCssVar('--term-magenta', 'rgb(198, 120, 221)'),
+    cyan: readCssVar('--term-cyan', 'rgb(86, 182, 194)'),
+    white: readCssVar('--term-white', 'rgb(171, 178, 191)'),
+    brightBlack: readCssVar('--term-bright-black', 'rgb(92, 99, 112)'),
+    brightRed: readCssVar('--term-bright-red', 'rgb(240, 128, 138)'),
+    brightGreen: readCssVar('--term-bright-green', 'rgb(152, 214, 173)'),
+    brightYellow: readCssVar('--term-bright-yellow', 'rgb(240, 206, 142)'),
+    brightBlue: readCssVar('--term-bright-blue', 'rgb(124, 194, 250)'),
+    brightMagenta: readCssVar('--term-bright-magenta', 'rgb(214, 149, 235)'),
+    brightCyan: readCssVar('--term-bright-cyan', 'rgb(114, 203, 214)'),
+    brightWhite: readCssVar('--term-bright-white', 'rgb(230, 237, 243)'),
+  };
+}
+
+function buildSearchDecorations(): NonNullable<ISearchOptions['decorations']> {
+  const accent = readCssVar('--term-cursor', 'rgb(91, 140, 255)');
+  const warn = readCssVar('--term-yellow', 'rgb(229, 192, 123)');
+  return {
+    matchBackground: 'rgba(91, 140, 255, 0.25)',
+    matchBorder: accent,
+    matchOverviewRuler: accent,
+    activeMatchBackground: 'rgba(229, 192, 123, 0.4)',
+    activeMatchBorder: warn,
+    activeMatchColorOverviewRuler: warn,
+  };
+}
 
 const XTermSession = forwardRef<XTermSessionHandle, Props>(function XTermSession(
   {
@@ -77,7 +98,6 @@ const XTermSession = forwardRef<XTermSessionHandle, Props>(function XTermSession
     count: 0,
   });
 
-  // 通过 ref 保存易变回调，避免切换提示/状态时重连 WebSocket。
   const buildWsUrlRef = useRef(buildWsUrl);
   const onStateChangeRef = useRef(onStateChange);
   const onInputRef = useRef(onInput);
@@ -97,7 +117,16 @@ const XTermSession = forwardRef<XTermSessionHandle, Props>(function XTermSession
   const safeFit = () => {
     const el = containerRef.current;
     const fit = fitRef.current;
-    if (!el || !fit || el.clientWidth < 10 || el.clientHeight < 10) return;
+    const term = termRef.current;
+    if (!el || !fit || !term || !term.element?.isConnected) return;
+    if (el.offsetParent === null || el.clientWidth < 16 || el.clientHeight < 16) return;
+    // xterm v5 在渲染核心尚未完成首帧初始化或隐藏销毁时，fit() 读取 dimensions 会抛 TypeError
+    const core = (
+      term as unknown as {
+        _core?: { _renderService?: { dimensions?: unknown } };
+      }
+    )._core;
+    if (!core?._renderService?.dimensions) return;
     try {
       fit.fit();
     } catch {
@@ -147,7 +176,7 @@ const XTermSession = forwardRef<XTermSessionHandle, Props>(function XTermSession
         caseSensitive,
         regex: useRegex,
         incremental,
-        decorations: SEARCH_DECORATIONS,
+        decorations: buildSearchDecorations(),
       };
       try {
         if (direction === 'prev') {
@@ -171,7 +200,6 @@ const XTermSession = forwardRef<XTermSessionHandle, Props>(function XTermSession
     searchQueryRef.current = searchQuery;
   }, [runSearch, searchOpen, searchQuery]);
 
-  // 搜索条件变动时即时增量查找。
   useEffect(() => {
     if (!searchOpen) return;
     runSearch('next', searchQuery, true);
@@ -190,19 +218,25 @@ const XTermSession = forwardRef<XTermSessionHandle, Props>(function XTermSession
     isAlternateBuffer: () => termRef.current?.buffer.active.type === 'alternate',
   }));
 
-  // 从隐藏标签页切回时重新适配终端尺寸并聚焦。
   useEffect(() => {
     if (!visible || !fitRef.current || !containerRef.current) return;
+    let raf2 = 0;
     const raf = requestAnimationFrame(() => {
-      safeFit();
-      const ws = wsRef.current;
-      const term = termRef.current;
-      if (ws && term && ws.readyState === WebSocket.OPEN && term.cols >= 20 && term.rows >= 5) {
-        ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
-      }
-      term?.focus();
+      raf2 = requestAnimationFrame(() => {
+        if (!visibleRef.current) return;
+        safeFit();
+        const ws = wsRef.current;
+        const term = termRef.current;
+        if (ws && term && term.element?.isConnected && ws.readyState === WebSocket.OPEN && term.cols >= 20 && term.rows >= 5) {
+          ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+        }
+        if (term?.element?.isConnected) term.focus();
+      });
     });
-    return () => cancelAnimationFrame(raf);
+    return () => {
+      cancelAnimationFrame(raf);
+      if (raf2) cancelAnimationFrame(raf2);
+    };
   }, [visible]);
 
   useEffect(() => {
@@ -214,10 +248,10 @@ const XTermSession = forwardRef<XTermSessionHandle, Props>(function XTermSession
       cursorBlink: true,
       scrollback: 5000,
       fontSize: 13,
-      lineHeight: 1.28,
+      lineHeight: 1.35,
       fontFamily:
         '"JetBrains Mono", "Cascadia Mono", "Cascadia Code", Consolas, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", monospace',
-      theme: XTERM_THEME,
+      theme: buildXtermTheme(),
     });
     setMatchState({ index: -1, count: 0 });
     setSearchInvalid(false);
@@ -253,7 +287,9 @@ const XTermSession = forwardRef<XTermSessionHandle, Props>(function XTermSession
     searchAddonRef.current = searchAddon;
     termRef.current = term;
 
-    safeFit();
+    const initialFitRaf = requestAnimationFrame(() => {
+      if (!disposed) safeFit();
+    });
 
     onStateChangeRef.current?.('connecting');
     const url = buildWsUrlRef.current(Math.max(20, term.cols), Math.max(5, term.rows));
@@ -364,6 +400,7 @@ const XTermSession = forwardRef<XTermSessionHandle, Props>(function XTermSession
 
     return () => {
       disposed = true;
+      cancelAnimationFrame(initialFitRaf);
       if (connectTimer) window.clearTimeout(connectTimer);
       if (searchSyncTimer) window.clearTimeout(searchSyncTimer);
       if (resizeRaf) cancelAnimationFrame(resizeRaf);
@@ -391,8 +428,8 @@ const XTermSession = forwardRef<XTermSessionHandle, Props>(function XTermSession
           : `${matchState.index + 1}/${matchState.count}`;
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[#181C24]">
-      <div ref={containerRef} className="min-h-0 flex-1 overflow-hidden px-3 py-1.5" />
+    <div className="dv-term-panel relative flex min-h-0 flex-1 flex-col overflow-hidden border-t">
+      <div ref={containerRef} className="min-h-0 flex-1 overflow-hidden p-3" />
 
       {searchOpen && (
         <div
@@ -402,6 +439,7 @@ const XTermSession = forwardRef<XTermSessionHandle, Props>(function XTermSession
             if (e.nativeEvent.isComposing) return;
             if (e.key === 'Escape') {
               e.preventDefault();
+              e.stopPropagation();
               closeSearchBar();
             } else if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
               e.preventDefault();
@@ -409,9 +447,9 @@ const XTermSession = forwardRef<XTermSessionHandle, Props>(function XTermSession
               searchInputRef.current?.select();
             }
           }}
-          className="absolute right-3 top-2 z-20 flex items-center gap-1 rounded-[7px] border border-[#344056] bg-[#1E2431]/95 px-2 py-1 text-xs text-slate-200 shadow-lg backdrop-blur-xs"
+          className="dv-rise-in absolute right-3 top-3 z-20 flex items-center gap-1 rounded-lg border border-term-line bg-term-surface px-2 py-1 text-xs text-term-fg shadow-lg"
         >
-          <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+          <Search className="h-3.5 w-3.5 shrink-0 text-term-muted" />
           <input
             ref={searchInputRef}
             type="text"
@@ -425,16 +463,16 @@ const XTermSession = forwardRef<XTermSessionHandle, Props>(function XTermSession
             }}
             placeholder="搜索终端输出…"
             aria-label="搜索终端输出"
-            className={`font-mono-code h-6 w-44 rounded-[4px] border bg-[#13171F] px-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none ${
+            className={`font-mono-code h-6 w-44 rounded-sm border bg-term-bg px-2 text-xs text-term-fg placeholder:text-term-muted focus:outline-none ${
               searchInvalid
-                ? 'border-rose-500 focus:border-rose-400'
-                : 'border-[#2E374A] focus:border-[#3B82F6]'
+                ? 'border-danger focus:border-danger'
+                : 'border-term-line focus:border-accent'
             }`}
           />
           {matchLabel && (
             <span
-              className={`tabular-nums min-w-[38px] text-center text-[11px] ${
-                searchInvalid || matchState.count === 0 ? 'text-rose-400' : 'text-slate-400'
+              className={`tabular-nums min-w-[38px] text-center text-caption ${
+                searchInvalid || matchState.count === 0 ? 'text-danger-fg' : 'text-term-muted'
               }`}
             >
               {matchLabel}
@@ -445,10 +483,10 @@ const XTermSession = forwardRef<XTermSessionHandle, Props>(function XTermSession
             aria-pressed={caseSensitive}
             onClick={() => setCaseSensitive((v) => !v)}
             title="区分大小写"
-            className={`font-mono-code inline-flex h-6 w-6 items-center justify-center rounded-[4px] border text-[11px] font-semibold transition ${
+            className={`font-mono-code inline-flex h-6 w-6 items-center justify-center rounded-sm border text-caption font-semibold transition ${
               caseSensitive
-                ? 'border-[#3B82F6] bg-[#2563EB]/30 text-[#93C5FD]'
-                : 'border-transparent text-slate-400 hover:bg-white/10 hover:text-slate-200'
+                ? 'border-accent/50 bg-accent-soft text-accent-fg'
+                : 'border-transparent text-term-muted hover:bg-term-surface-2 hover:text-term-fg'
             }`}
           >
             Aa
@@ -458,22 +496,22 @@ const XTermSession = forwardRef<XTermSessionHandle, Props>(function XTermSession
             aria-pressed={useRegex}
             onClick={() => setUseRegex((v) => !v)}
             title="使用正则表达式"
-            className={`font-mono-code inline-flex h-6 w-6 items-center justify-center rounded-[4px] border text-[11px] font-semibold transition ${
+            className={`font-mono-code inline-flex h-6 w-6 items-center justify-center rounded-sm border text-caption font-semibold transition ${
               useRegex
-                ? 'border-[#3B82F6] bg-[#2563EB]/30 text-[#93C5FD]'
-                : 'border-transparent text-slate-400 hover:bg-white/10 hover:text-slate-200'
+                ? 'border-accent/50 bg-accent-soft text-accent-fg'
+                : 'border-transparent text-term-muted hover:bg-term-surface-2 hover:text-term-fg'
             }`}
           >
             .*
           </button>
-          <span className="h-3.5 w-px bg-[#2E374A]" aria-hidden="true" />
+          <span className="h-3.5 w-px bg-term-line" aria-hidden="true" />
           <button
             type="button"
             disabled={!searchQuery || searchInvalid}
             onClick={() => runSearch('prev', searchQuery, false)}
             title="上一个匹配 (Shift+Enter)"
             aria-label="上一个匹配"
-            className="inline-flex h-6 w-6 items-center justify-center rounded-[4px] text-slate-400 transition hover:bg-white/10 hover:text-slate-100 disabled:opacity-35"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-sm text-term-muted transition hover:bg-term-surface-2 hover:text-term-fg disabled:opacity-35"
           >
             <ChevronUp className="h-3.5 w-3.5" />
           </button>
@@ -483,7 +521,7 @@ const XTermSession = forwardRef<XTermSessionHandle, Props>(function XTermSession
             onClick={() => runSearch('next', searchQuery, false)}
             title="下一个匹配 (Enter)"
             aria-label="下一个匹配"
-            className="inline-flex h-6 w-6 items-center justify-center rounded-[4px] text-slate-400 transition hover:bg-white/10 hover:text-slate-100 disabled:opacity-35"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-sm text-term-muted transition hover:bg-term-surface-2 hover:text-term-fg disabled:opacity-35"
           >
             <ChevronDown className="h-3.5 w-3.5" />
           </button>
@@ -492,7 +530,7 @@ const XTermSession = forwardRef<XTermSessionHandle, Props>(function XTermSession
             onClick={closeSearchBar}
             title="关闭搜索 (Esc)"
             aria-label="关闭搜索"
-            className="inline-flex h-6 w-6 items-center justify-center rounded-[4px] text-slate-400 transition hover:bg-white/10 hover:text-slate-100"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-sm text-term-muted transition hover:bg-term-surface-2 hover:text-term-fg"
           >
             <X className="h-3.5 w-3.5" />
           </button>

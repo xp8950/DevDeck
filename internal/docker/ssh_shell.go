@@ -68,7 +68,7 @@ func buildHostShellCommand(shell, cwd string) (cmd string, useShell bool, err er
 	} else {
 		parts = append(parts, "exec "+sh+" -il")
 	}
-	return strings.Join(parts, "; "), false, nil
+	return wrapPOSIXShell(strings.Join(parts, "; ")), false, nil
 }
 
 type sshPTYSession struct {
@@ -96,7 +96,7 @@ func (s *sshPTYSession) Close() error {
 	return err
 }
 
-func sshShellOpener(sshClient *ssh.Client) func(ctx context.Context, opts HostShellOptions) (PTYSession, error) {
+func sshShellOpener(sshClient *ssh.Client, lim *sshChannelLimiter) func(ctx context.Context, opts HostShellOptions) (PTYSession, error) {
 	return func(ctx context.Context, opts HostShellOptions) (PTYSession, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -113,7 +113,9 @@ func sshShellOpener(sshClient *ssh.Client) func(ctx context.Context, opts HostSh
 			rows = 30
 		}
 
-		sess, err := sshClient.NewSession()
+		sess, rel, err := acquireAndOpenSSH(ctx, lim, sshPriorityHigh, func() (*ssh.Session, error) {
+			return sshClient.NewSession()
+		})
 		if err != nil {
 			return nil, fmt.Errorf("打开 SSH 终端会话失败: %w", err)
 		}
@@ -129,6 +131,9 @@ func sshShellOpener(sshClient *ssh.Client) func(ctx context.Context, opts HostSh
 		cleanup := func(cause error) (PTYSession, error) {
 			close(cancelDone)
 			_ = sess.Close()
+			if rel != nil {
+				rel()
+			}
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
@@ -161,7 +166,10 @@ func sshShellOpener(sshClient *ssh.Client) func(ctx context.Context, opts HostSh
 			}
 		}
 		close(cancelDone)
-		return &sshPTYSession{sess: sess, stdin: stdin, stdout: stdout}, nil
+		return &releasePTYSession{
+			PTYSession: &sshPTYSession{sess: sess, stdin: stdin, stdout: stdout},
+			release:    rel,
+		}, nil
 	}
 }
 

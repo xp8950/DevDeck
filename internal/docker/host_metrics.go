@@ -371,7 +371,7 @@ func (c *Client) HostMetrics(ctx context.Context) (HostMetrics, error) {
 	c.metricsInFlight = fl
 	c.metricsMu.Unlock()
 
-	probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	probeCtx, cancel := context.WithTimeout(withSSHChannelPriority(context.WithoutCancel(ctx), sshPriorityLow), 10*time.Second)
 
 	go func() {
 		defer cancel()

@@ -2,16 +2,11 @@ import { useEffect, useId, useRef, type KeyboardEvent as ReactKeyboardEvent } fr
 import { createPortal } from 'react-dom';
 import { AlertTriangle, X } from 'lucide-react';
 import { useEscapeKey } from '../hooks/useEscapeKey';
+import type { ConfirmState } from '../confirmQueue';
+import AgentGateBadge from './fx/AgentGate';
 import HoldButton from './fx/HoldButton';
 
-export interface ConfirmState {
-  title: string;
-  message: string;
-  confirmLabel?: string;
-  danger?: boolean;
-  holdToConfirm?: boolean;
-  resolve: (ok: boolean) => void;
-}
+export type { ConfirmState };
 
 interface Props {
   state: ConfirmState | null;
@@ -46,7 +41,6 @@ export default function ConfirmDialog({ state, onClose }: Props) {
     };
   }, [isOpen]);
 
-  // 危险或长按确认默认聚焦「取消」防误触；常规确认聚焦「确定」以便回车立即确认且绝不向底层编辑器输入换行。
   useEffect(() => {
     if (!state) return;
     const raf = requestAnimationFrame(() => {
@@ -109,7 +103,7 @@ export default function ConfirmDialog({ state, onClose }: Props) {
   const multiline = state.message.includes('\n');
   return createPortal(
     <div
-      className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/25 p-4"
+      className="fixed inset-0 z-[90] flex items-center justify-center bg-[var(--overlay)] p-4 backdrop-blur-[2px]"
       onDragEnter={(e) => e.stopPropagation()}
       onDragOver={(e) => e.stopPropagation()}
       onDragLeave={(e) => e.stopPropagation()}
@@ -125,18 +119,18 @@ export default function ConfirmDialog({ state, onClose }: Props) {
         aria-modal="true"
         aria-labelledby={titleId}
         onKeyDown={handleKeyDown}
-        className={`dv-rise-in w-full ${multiline ? 'max-w-lg' : 'max-w-sm'} overflow-hidden rounded-[8px] border border-[#D4E2F4] bg-white shadow-2xl shadow-blue-500/12 focus:outline-none`}
+        className={`dv-modal-in w-full ${multiline ? 'max-w-lg' : 'max-w-sm'} overflow-hidden rounded-xl border border-line bg-surface shadow-lg focus:outline-none`}
       >
-        <div className="flex items-start justify-between gap-3 border-b border-[#E7EEF7] px-5 py-4">
-          <div className="flex items-center gap-2.5">
+        <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
+          <div className="flex items-center gap-3">
             <div
-              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] ${
-                state.danger ? 'bg-rose-50 text-rose-600' : 'bg-amber-50 text-amber-600'
+              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md ${
+                state.danger ? 'bg-danger-soft text-danger-fg' : 'bg-warning-soft text-warning-fg'
               }`}
             >
               <AlertTriangle className="h-4 w-4" />
             </div>
-            <h3 id={titleId} className="text-sm font-bold text-slate-900">
+            <h3 id={titleId} className="text-base font-semibold text-fg">
               {state.title}
             </h3>
           </div>
@@ -144,20 +138,25 @@ export default function ConfirmDialog({ state, onClose }: Props) {
             type="button"
             aria-label="关闭确认框"
             onClick={cancel}
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/45"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-fg-3 transition hover:bg-surface-2 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-ring"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="max-h-[55vh] overflow-y-auto px-5 py-4 text-xs leading-6 text-slate-600">
+        <AgentGateBadge danger={state.danger} holdToConfirm={state.holdToConfirm} />
+        <div className="max-h-[55vh] overflow-y-auto px-5 py-4 text-sm leading-6 text-fg-2">
           <div className="whitespace-pre-line break-words">{state.message}</div>
         </div>
-        <div className="flex justify-end gap-2 border-t border-[#E7EEF7] bg-[#F7FAFE] px-5 py-3">
+        <div className="flex justify-end gap-2 border-t border-line bg-surface-2 px-5 py-3">
           <button ref={footerCancelRef} type="button" onClick={cancel} className="dv-btn-secondary">
             取消
           </button>
           {state.holdToConfirm ? (
-            <HoldButton label={state.confirmLabel || '确定'} onComplete={confirm} />
+            <HoldButton
+              key={state.id ?? state.title}
+              label={state.confirmLabel || '确定'}
+              onComplete={confirm}
+            />
           ) : (
             <button
               ref={confirmBtnRef}

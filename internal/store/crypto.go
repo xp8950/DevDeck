@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 const keyFileName = ".key"
@@ -35,10 +36,35 @@ func ValidateKeyFile(raw []byte) error {
 	return nil
 }
 
+func readExistingKeyWithRetry(keyPath string) ([]byte, error) {
+	var lastErr error
+	for attempt := range atomicRenameMaxAttempts {
+		raw, err := os.ReadFile(keyPath)
+		if err == nil && len(raw) > 0 {
+			if err := ValidateKeyFile(raw); err != nil {
+				return nil, fmt.Errorf("密钥文件无效 (%s): %w", keyPath, err)
+			}
+			return base64.StdEncoding.DecodeString(string(raw))
+		}
+		if err != nil {
+			lastErr = err
+		} else {
+			lastErr = fmt.Errorf("密钥文件尚未写入完成 (%s)", keyPath)
+		}
+		if attempt+1 < atomicRenameMaxAttempts {
+			time.Sleep(atomicRenameBackoff)
+		}
+	}
+	return nil, lastErr
+}
+
 func loadOrCreateKey(dir string) ([]byte, error) {
 	keyPath := filepath.Join(dir, keyFileName)
 	raw, err := os.ReadFile(keyPath)
 	if err == nil {
+		if len(raw) == 0 {
+			return readExistingKeyWithRetry(keyPath)
+		}
 		if err := ValidateKeyFile(raw); err != nil {
 			return nil, fmt.Errorf("密钥文件无效 (%s): %w", keyPath, err)
 		}
@@ -52,12 +78,27 @@ func loadOrCreateKey(dir string) ([]byte, error) {
 	if _, err := io.ReadFull(rand.Reader, key); err != nil {
 		return nil, err
 	}
-	tmp := keyPath + ".tmp"
-	if err := os.WriteFile(tmp, []byte(base64.StdEncoding.EncodeToString(key)), 0o600); err != nil {
+	encoded := []byte(base64.StdEncoding.EncodeToString(key))
+
+	f, err := os.OpenFile(keyPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return readExistingKeyWithRetry(keyPath)
+		}
 		return nil, err
 	}
-	if err := os.Rename(tmp, keyPath); err != nil {
-		_ = os.Remove(tmp)
+	if _, err := f.Write(encoded); err != nil {
+		_ = f.Close()
+		_ = os.Remove(keyPath)
+		return nil, err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(keyPath)
+		return nil, err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(keyPath)
 		return nil, err
 	}
 	return key, nil

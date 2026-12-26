@@ -26,6 +26,7 @@ type ContainerSummary struct {
 	Created  int64    `json:"created"`
 	Ports    []string `json:"ports"`
 	Abnormal bool     `json:"abnormal"`
+	Stack    string   `json:"stack,omitempty"`
 }
 
 // MountInfo 描述容器的数据卷或绑定挂载。

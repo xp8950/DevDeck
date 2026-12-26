@@ -194,6 +194,30 @@ func (s *Server) handleListStacks(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleGetStackConfig(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	s.withClient(w, r, 25*time.Second, func(ctx context.Context, c *docker.Client) error {
+		cfg, err := c.ReadStackConfig(ctx, name)
+		if err != nil {
+			return err
+		}
+		writeJSON(w, http.StatusOK, cfg)
+		return nil
+	})
+}
+
+func (s *Server) handleDownStack(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	s.withClient(w, r, 2*time.Minute, func(ctx context.Context, c *docker.Client) error {
+		out, err := c.DownComposeStack(ctx, name)
+		if err != nil {
+			return err
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "output": out})
+		return nil
+	})
+}
+
 func (s *Server) handleStackAction(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	action := r.PathValue("action")

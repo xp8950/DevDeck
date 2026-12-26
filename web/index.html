@@ -3,13 +3,36 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#2563EB" />
+    <meta name="theme-color" content="#F6F7F9" />
     <meta name="description" content="DevDeck — 轻量级本地开发者远程服务与容器排查工作台" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <title>DevDeck</title>
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem('devdeck_theme') || 'dark';
+          var dark =
+            pref === 'dark' ||
+            (pref === 'system' &&
+              window.matchMedia &&
+              window.matchMedia('(prefers-color-scheme: dark)').matches);
+          var root = document.documentElement;
+          root.dataset.theme = dark ? 'dark' : 'light';
+          var fx = localStorage.getItem('devdeck_fx_level');
+          if (fx !== 'off' && fx !== 'calm' && fx !== 'vivid') fx = 'vivid';
+          var reduced =
+            window.matchMedia &&
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+          root.dataset.fxPref = fx;
+          root.dataset.fx = reduced ? 'off' : fx;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', dark ? '#0B0C0F' : '#F6F7F9');
+        } catch (_) {}
+      })();
+    </script>
   </head>
-  <body class="bg-[#F4F8FF] text-slate-900 antialiased selection:bg-blue-500/15 selection:text-slate-900">
+  <body class="bg-bg text-fg antialiased selection:bg-accent-soft selection:text-fg">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

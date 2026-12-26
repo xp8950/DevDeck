@@ -1,19 +1,24 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Container,
+  Database,
+  Disc3,
   FolderOpen,
-  HardDrive,
+  Gauge,
+  Globe,
   Layers,
-  LayoutDashboard,
-  Network,
-  Package,
   PanelLeftClose,
   PanelLeftOpen,
-  ScrollText,
+  Table2,
   Terminal,
+  TextSearch,
   Workflow,
 } from 'lucide-react';
+import { m } from 'motion/react';
 import type { Module } from '../types';
+import Badge from './Badge';
+import GradualBlur from './fx/GradualBlur';
+import { useFxLevel } from './fx/useFxLevel';
+import { useRef } from 'react';
 
 interface NavItem {
   key: Module;
@@ -24,28 +29,29 @@ interface NavItem {
 const NAV_GROUPS: ReadonlyArray<{ title: string; items: ReadonlyArray<NavItem> }> = [
   {
     title: '概览',
-    items: [{ key: 'dashboard', label: '总览', icon: LayoutDashboard }],
+    items: [{ key: 'dashboard', label: '总览', icon: Gauge }],
   },
   {
     title: '运行',
     items: [
       { key: 'containers', label: '容器', icon: Container },
-      { key: 'logs', label: '日志', icon: ScrollText },
+      { key: 'logs', label: '日志', icon: TextSearch },
       { key: 'stacks', label: '编排', icon: Layers },
     ],
   },
   {
     title: '资源',
     items: [
-      { key: 'images', label: '镜像', icon: Package },
-      { key: 'volumes', label: '数据卷', icon: HardDrive },
-      { key: 'networks', label: '网络', icon: Network },
+      { key: 'images', label: '镜像', icon: Disc3 },
+      { key: 'volumes', label: '数据卷', icon: Database },
+      { key: 'networks', label: '网络', icon: Globe },
     ],
   },
   {
     title: '主机与工具',
     items: [
       { key: 'files', label: '文件', icon: FolderOpen },
+      { key: 'database', label: '数据库', icon: Table2 },
       { key: 'workflows', label: '工作流', icon: Workflow },
     ],
   },
@@ -72,70 +78,25 @@ export default function AppSidebar({
   onToggleTerminal,
   onToggleCollapsed,
 }: Props) {
-  const navRef = useRef<HTMLElement>(null);
-  const itemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-  const [indicator, setIndicator] = useState<{ top: number; height: number; ready: boolean }>({
-    top: 0,
-    height: 0,
-    ready: false,
-  });
-
-  const measure = () => {
-    const nav = navRef.current;
-    const btn = itemRefs.current[activeModule];
-    if (!nav || !btn) return;
-    const navRect = nav.getBoundingClientRect();
-    const btnRect = btn.getBoundingClientRect();
-    const top = Math.round((btnRect.top - navRect.top + nav.scrollTop) * 10) / 10;
-    const height = Math.round(btnRect.height * 10) / 10;
-    setIndicator((prev) =>
-      prev.ready && prev.top === top && prev.height === height
-        ? prev
-        : { top, height, ready: true },
-    );
-  };
-
-  useLayoutEffect(() => {
-    measure();
-  }, [activeModule, collapsed]);
-
-  useEffect(() => {
-    const nav = navRef.current;
-    if (!nav) return;
-    const ro = new ResizeObserver(measure);
-    ro.observe(nav);
-    return () => ro.disconnect();
-  }, [activeModule, collapsed]);
+  const { enabled } = useFxLevel();
+  const navScrollRef = useRef<HTMLElement>(null);
 
   return (
     <aside
       aria-label="主导航"
-      className={`flex shrink-0 flex-col border-r border-[#D4E2F4] bg-[#F7FAFE] transition-[width] duration-150 ${
-        collapsed ? 'w-[52px]' : 'w-[176px]'
+      className={`flex shrink-0 flex-col border-r border-line bg-bg ${
+        collapsed ? 'w-[60px]' : 'w-[212px]'
       }`}
     >
-      <nav
-        ref={navRef}
-        className="dv-no-scrollbar relative flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-2 py-2.5"
-      >
-        {/* 借鉴 React Bits AnimatedList：单枚 GPU translate3d 滑动激活背景与左侧指示条 */}
-        {indicator.ready && (
-          <div
-            aria-hidden="true"
-            style={{
-              height: `${indicator.height}px`,
-              transform: `translate3d(0, ${indicator.top}px, 0)`,
-            }}
-            className="pointer-events-none absolute left-2 right-2 top-0 rounded-[6px] bg-blue-50 ring-1 ring-inset ring-blue-200/80 transition-[transform,height] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
-          >
-            <span className="absolute bottom-1.5 left-0 top-1.5 w-[2.5px] rounded-r bg-[#2563EB]" />
-          </div>
-        )}
-
-        {NAV_GROUPS.map((group) => (
-          <div key={group.title} className="relative z-10 space-y-0.5">
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <nav
+          ref={navScrollRef}
+          className="dv-no-scrollbar relative flex min-h-0 flex-1 flex-col overflow-y-auto px-2 py-2.5"
+        >
+        {NAV_GROUPS.map((group, idx) => (
+          <div key={group.title} className={`relative z-10 space-y-0.5 ${idx > 0 ? 'mt-4' : ''}`}>
             {!collapsed && (
-              <div className="px-2 pb-1 text-[10px] font-semibold tracking-wider text-slate-400">
+              <div className="px-2.5 pb-1 text-caption font-medium text-fg-3">
                 {group.title}
               </div>
             )}
@@ -146,31 +107,62 @@ export default function AppSidebar({
               return (
                 <button
                   key={item.key}
-                  ref={(el) => {
-                    itemRefs.current[item.key] = el;
-                  }}
                   type="button"
                   title={collapsed ? item.label : undefined}
                   aria-label={collapsed ? item.label : undefined}
                   aria-current={active ? 'page' : undefined}
                   onClick={() => onSelectModule(item.key)}
-                  className={`relative flex h-8 w-full items-center rounded-[6px] text-[12px] font-semibold transition-colors duration-150 ${
-                    collapsed ? 'justify-center px-0' : 'gap-2.5 px-2.5'
+                  className={`group relative flex h-9 w-full items-center rounded-md text-sm transition-colors duration-150 ${
+                    collapsed ? 'justify-center px-0' : 'gap-3 px-3'
                   } ${
                     active
-                      ? 'text-[#2563EB]'
-                      : 'text-slate-600 hover:bg-white/80 hover:text-slate-900'
+                      ? 'font-semibold text-fg'
+                      : 'font-medium text-fg-2 hover:bg-surface-2 hover:text-fg'
                   }`}
                 >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  {!collapsed && <span className="min-w-0 flex-1 truncate text-left">{item.label}</span>}
+                  {/* 单色精密选中药丸 + 极细中性指示条 */}
+                  {active &&
+                    (enabled ? (
+                      <m.span
+                        layoutId="dv-sidebar-active-pill"
+                        transition={{ type: 'spring', stiffness: 520, damping: 40 }}
+                        aria-hidden="true"
+                        className="dv-sidebar-active pointer-events-none absolute inset-0 rounded-md"
+                      >
+                        <span
+                          className={`absolute bottom-2 left-0 top-2 w-[2.5px] rounded-r-full ${
+                            enabled ? 'bg-accent shadow-[0_0_8px_var(--accent)]' : 'bg-fg/80'
+                          }`}
+                        />
+                      </m.span>
+                    ) : (
+                      <span
+                        aria-hidden="true"
+                        className="dv-sidebar-active pointer-events-none absolute inset-0 rounded-md"
+                      >
+                        <span className="absolute bottom-2 left-0 top-2 w-[2.5px] rounded-r-full bg-fg/80" />
+                      </span>
+                    ))}
+
+                  <Icon
+                    className={`relative z-10 h-[18px] w-[18px] shrink-0 transition-transform duration-150 ${
+                      active ? 'text-accent-fg' : 'text-fg-3 group-hover:scale-[1.06] group-hover:text-fg'
+                    }`}
+                  />
+                  {!collapsed && (
+                    <span className="relative z-10 min-w-0 flex-1 truncate text-left">
+                      {item.label}
+                    </span>
+                  )}
                   {showAbnormal && !collapsed && (
-                    <span className="font-mono-code inline-flex h-[18px] shrink-0 items-center rounded-[4px] bg-rose-50 px-1.5 text-[11px] font-bold text-rose-600 ring-1 ring-inset ring-rose-200/70">
-                      {abnormalCount}
+                    <span key={abnormalCount} className={`relative z-10 ${enabled ? 'dv-badge-bump' : ''}`}>
+                      <Badge tone="danger" mono>
+                        {abnormalCount}
+                      </Badge>
                     </span>
                   )}
                   {showAbnormal && collapsed && (
-                    <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-rose-500 ring-2 ring-[#F7FAFE]" />
+                    <span className="absolute right-1.5 top-1.5 z-10 h-2 w-2 rounded-full bg-danger ring-2 ring-bg" />
                   )}
                 </button>
               );
@@ -178,25 +170,31 @@ export default function AppSidebar({
           </div>
         ))}
       </nav>
+        <GradualBlur scrollRef={navScrollRef} position="both" size={24} fadeColor="var(--bg)" />
+      </div>
 
-      {/* 底部工具区：与上方导航同尺度的 32px 按钮，保证点击舒适度 */}
+      {/* 底部工具区 */}
       {collapsed ? (
-        <div className="shrink-0 space-y-1 border-t border-[#D4E2F4] bg-[#F7FAFE] px-2 py-2">
+        <div className="shrink-0 space-y-1 border-t border-line bg-bg px-2 py-2">
           <button
             type="button"
             aria-pressed={terminalOpen}
             title="SSH 终端 (Ctrl+`)"
             aria-label="打开或收起宿主机 SSH 终端"
             onClick={onToggleTerminal}
-            className={`relative flex h-8 w-full items-center justify-center rounded-[6px] transition ${
+            className={`group relative flex h-8 w-full items-center justify-center rounded-md transition ${
               terminalOpen
-                ? 'bg-blue-50 text-[#2563EB] ring-1 ring-inset ring-blue-200/90'
-                : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                ? 'bg-surface text-fg shadow-xs ring-1 ring-inset ring-line'
+                : 'text-fg-2 hover:bg-surface-2 hover:text-fg'
             }`}
           >
-            <Terminal className="h-4 w-4 shrink-0" />
+            <Terminal
+              className={`h-4 w-4 shrink-0 transition-transform ${
+                terminalOpen ? 'text-accent-fg' : 'text-fg-3 group-hover:scale-[1.06] group-hover:text-fg'
+              }`}
+            />
             {terminalSessionCount > 0 && (
-              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-emerald-500 ring-2 ring-[#F7FAFE]" />
+              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-success ring-2 ring-bg" />
             )}
           </button>
           <button
@@ -204,31 +202,36 @@ export default function AppSidebar({
             onClick={onToggleCollapsed}
             title="展开侧边栏"
             aria-label="展开侧边栏"
-            className="flex h-8 w-full items-center justify-center rounded-[6px] text-slate-400 transition hover:bg-white hover:text-slate-700"
+            className="flex h-8 w-full items-center justify-center rounded-md text-fg-3 transition hover:bg-surface-2 hover:text-fg"
           >
             <PanelLeftOpen className="h-4 w-4 shrink-0" />
           </button>
         </div>
       ) : (
-        <div className="flex h-[var(--dv-footer-h)] shrink-0 items-center gap-1 border-t border-[#D4E2F4] bg-[#F7FAFE] px-2">
+        <div className="flex h-[var(--dv-footer-h)] shrink-0 items-center gap-1 border-t border-line bg-bg px-2">
           <button
             type="button"
             aria-pressed={terminalOpen}
             title="打开 / 收起宿主机 SSH 终端 (Ctrl+`)"
             aria-label="打开或收起宿主机 SSH 终端"
             onClick={onToggleTerminal}
-            className={`flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-[6px] px-2 text-xs font-semibold transition ${
+            className={`group flex h-9 min-w-0 flex-1 items-center gap-2.5 rounded-md px-3 text-sm transition ${
               terminalOpen
-                ? 'bg-blue-50 text-[#2563EB] ring-1 ring-inset ring-blue-200/90'
-                : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                ? 'dv-sidebar-active font-semibold text-fg'
+                : 'font-medium text-fg-2 hover:bg-surface-2 hover:text-fg'
             }`}
           >
-            <Terminal className="h-3.5 w-3.5 shrink-0" />
+            <Terminal
+              className={`h-[18px] w-[18px] shrink-0 transition-transform ${
+                terminalOpen ? 'text-fg' : 'text-fg-3 group-hover:scale-[1.06] group-hover:text-fg'
+              }`}
+            />
             <span className="min-w-0 flex-1 truncate text-left">SSH 终端</span>
             {terminalSessionCount > 0 && (
-              <span className="font-mono-code inline-flex h-[18px] shrink-0 items-center gap-1 rounded-[4px] bg-emerald-50 px-1 text-[10px] font-semibold leading-none text-emerald-700 ring-1 ring-inset ring-emerald-200/80">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                {terminalSessionCount}
+              <span key={terminalSessionCount} className={enabled ? 'dv-badge-bump' : ''}>
+                <Badge tone="success" dot mono>
+                  {terminalSessionCount}
+                </Badge>
               </span>
             )}
           </button>
@@ -237,7 +240,7 @@ export default function AppSidebar({
             onClick={onToggleCollapsed}
             title="收起导航"
             aria-label="收起导航"
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] text-slate-400 transition hover:bg-white hover:text-slate-700"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-fg-3 transition hover:bg-surface-2 hover:text-fg"
           >
             <PanelLeftClose className="h-4 w-4 shrink-0" />
           </button>

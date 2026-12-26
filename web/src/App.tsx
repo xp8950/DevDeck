@@ -1,10 +1,29 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Moon,
   RefreshCw,
   Search,
   Settings,
+  Sun,
 } from 'lucide-react';
 import { api } from './api';
+import { createConfirmQueue, type ConfirmQueueController } from './confirmQueue';
+import { resolveInitialServerId } from './portForward';
+import {
+  applyFxLevel,
+  persistFxLevelPreference,
+  readFxLevelPreference,
+  type FxLevel,
+} from './fxLevel';
+import {
+  applyTheme,
+  persistThemePreference,
+  readThemePreference,
+  resolveTheme,
+  getSystemPrefersDark,
+  type ResolvedTheme,
+  type ThemePreference,
+} from './theme';
 import {
   LOCAL_SERVER_ID,
   type AutoRefreshSec,
@@ -16,26 +35,24 @@ import {
   type ServerView,
   type SettingsTab,
   type Tab,
+  type TunnelCreateInput,
+  type TunnelView,
 } from './types';
-import { errorMessage, isHostKeyMismatchError } from './utils';
-import AboutModal from './components/AboutModal';
+import { errorMessage, extractHostKeyMismatchAddr, isHostKeyMismatchError } from './utils';
 import AppSidebar from './components/AppSidebar';
-import CommandPalette from './components/CommandPalette';
 import ConfirmDialog, { type ConfirmState } from './components/ConfirmDialog';
 import ContainersView from './components/ContainersView';
-import CreateContainerModal from './components/CreateContainerModal';
 import DevDeckLogo from './components/DevDeckLogo';
 import ErrorBoundary from './components/ErrorBoundary';
+import HeaderTunnelsPopover from './components/HeaderTunnelsPopover';
 import HostSwitcher from './components/HostSwitcher';
-import type { HostTermOpenRequest } from './components/HostTerminalDrawer';
 import Select from './components/Select';
-import ServerModal from './components/ServerModal';
-import ClickSpark from './components/fx/ClickSpark';
 import FpsBadge from './components/fx/FpsBadge';
 import LatticeLoader from './components/fx/LatticeLoader';
 import SwipeToast from './components/fx/SwipeToast';
+import WarmTooltip, { WarmTooltipGroup } from './components/fx/WarmTooltip';
 
-// 按需拆分子视图代码，精简首屏打包体积。
+// 按需拆分子视图与低频弹窗代码，精简首屏打包体积。
 const DashboardView = lazy(() => import('./components/DashboardView'));
 const LogsView = lazy(() => import('./components/LogsView'));
 const StacksView = lazy(() => import('./components/StacksView'));
@@ -43,13 +60,28 @@ const ImagesView = lazy(() => import('./components/ImagesView'));
 const VolumesView = lazy(() => import('./components/VolumesView'));
 const NetworksView = lazy(() => import('./components/NetworksView'));
 const FilesView = lazy(() => import('./components/FilesView'));
+const DatabaseView = lazy(() => import('./components/DatabaseView'));
 const WorkflowsView = lazy(() => import('./components/WorkflowsView'));
 const HostTerminalDrawer = lazy(() => import('./components/HostTerminalDrawer'));
+const AboutModal = lazy(() => import('./components/AboutModal'));
+const ServerModal = lazy(() => import('./components/ServerModal'));
+const CommandPalette = lazy(() => import('./components/CommandPalette'));
+const CreateContainerModal = lazy(() => import('./components/CreateContainerModal'));
 
 const LOCAL_ID = LOCAL_SERVER_ID;
+const ACTIVE_SERVER_STORAGE_KEY = 'devdeck_active_server_id';
 const SIDEBAR_STORAGE_KEY = 'devdeck_sidebar_collapsed';
 const FPS_STORAGE_KEY = 'devdeck_show_fps';
 const AUTO_REFRESH_STORAGE_KEY = 'devdeck_auto_refresh_sec';
+
+function readSavedServerId(): string | null {
+  try {
+    const raw = localStorage.getItem(ACTIVE_SERVER_STORAGE_KEY);
+    return raw && raw.trim() ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
 
 function readInitialAutoRefresh(): AutoRefreshSec {
   try {
@@ -79,7 +111,7 @@ function readInitialSidebarCollapsed(): boolean {
 
 function ViewFallback() {
   return (
-    <div className="flex h-full items-center justify-center gap-2.5 text-xs text-slate-400">
+    <div className="flex h-full items-center justify-center gap-2.5 bg-bg text-xs text-fg-3">
       <LatticeLoader />
       <span>正在加载视图…</span>
     </div>
@@ -88,7 +120,8 @@ function ViewFallback() {
 
 export default function App() {
   const [servers, setServers] = useState<ServerView[]>([]);
-  const [activeServerId, setActiveServerId] = useState<string>(LOCAL_ID);
+  const [serversLoaded, setServersLoaded] = useState(false);
+  const [activeServerId, setActiveServerId] = useState<string>(() => readSavedServerId() ?? LOCAL_ID);
   const [module, setModule] = useState<Module>('containers');
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
   const [containers, setContainers] = useState<ContainerSummary[]>([]);
@@ -98,33 +131,56 @@ export default function App() {
   const [refreshTick, setRefreshTick] = useState(0);
   const serversReqRef = useRef(0);
 
+  const [tunnels, setTunnels] = useState<TunnelView[]>([]);
+  const [tunnelPopoverOpen, setTunnelPopoverOpen] = useState(false);
+
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>('logs');
   const [serverModalOpen, setServerModalOpen] = useState(false);
+  const [serverModalEverOpened, setServerModalEverOpened] = useState(false);
   const [serverModalMode, setServerModalMode] = useState<'create' | 'manage'>('manage');
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [aboutEverOpened, setAboutEverOpened] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('about');
   const [aiTick, setAiTick] = useState(0);
   const [createOpen, setCreateOpen] = useState(false);
+  const [createEverOpened, setCreateEverOpened] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteEverOpened, setPaletteEverOpened] = useState(false);
   const [termDrawerOpen, setTermDrawerOpen] = useState(false);
   const [termEverOpened, setTermEverOpened] = useState(false);
   const [termSessionCount, setTermSessionCount] = useState(0);
-  const [termOpenReq, setTermOpenReq] = useState<HostTermOpenRequest | null>(null);
+  const [fileCwd, setFileCwd] = useState('');
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readInitialSidebarCollapsed);
   const [showFps, setShowFps] = useState<boolean>(readInitialShowFps);
   const [autoRefreshSec, setAutoRefreshSec] = useState<AutoRefreshSec>(readInitialAutoRefresh);
+  const [themePref, setThemePref] = useState<ThemePreference>(readThemePreference);
+  const [fxPref, setFxPref] = useState<FxLevel>(readFxLevelPreference);
+  const [fxEffective, setFxEffective] = useState<FxLevel>(() => applyFxLevel(readFxLevelPreference()));
+  const [refreshSpinKey, setRefreshSpinKey] = useState(0);
+  const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() =>
+    resolveTheme(readThemePreference(), getSystemPrefersDark()),
+  );
   const [navState, setNavState] = useState<{ intent?: NavIntent; tick: number }>({ tick: 0 });
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [toast, setToast] = useState<{ id: number; ok: boolean; text: string } | null>(null);
 
-  const activeServerIdRef = useRef<string>(LOCAL_ID);
+  const activeServerIdRef = useRef<string>(activeServerId);
+  const serversLoadedOnceRef = useRef(false);
+  const manualServerSelectedRef = useRef(false);
+
+  const selectServer = useCallback((id: string) => {
+    manualServerSelectedRef.current = true;
+    setActiveServerId(id);
+  }, []);
   const hostReqRef = useRef(0);
   const hostInFlightRef = useRef(false);
   const resettingHostKeyRef = useRef(false);
-  const termReqSeqRef = useRef(0);
   const toastSeqRef = useRef(0);
-  const confirmResolveRef = useRef<((ok: boolean) => void) | null>(null);
+  const confirmQueueCtrlRef = useRef<ConfirmQueueController | null>(null);
+  if (confirmQueueCtrlRef.current === null) {
+    confirmQueueCtrlRef.current = createConfirmQueue(setConfirmState);
+  }
 
   useEffect(() => {
     try {
@@ -151,7 +207,57 @@ export default function App() {
   }, [autoRefreshSec]);
 
   useEffect(() => {
+    setResolvedTheme(applyTheme(themePref));
+    if (themePref !== 'system' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => setResolvedTheme(applyTheme('system'));
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, [themePref]);
+
+  useEffect(() => {
+    setFxEffective(applyFxLevel(fxPref));
+    if (typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = () => setFxEffective(applyFxLevel(fxPref));
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, [fxPref]);
+
+  const handleChangeFxLevel = useCallback((next: FxLevel) => {
+    setFxPref(next);
+    persistFxLevelPreference(next);
+    setFxEffective(applyFxLevel(next));
+  }, []);
+
+  const handleChangeTheme = useCallback(
+    (next: ThemePreference, origin?: { x: number; y: number }) => {
+      setThemePref(next);
+      persistThemePreference(next);
+      setResolvedTheme(applyTheme(next, { animate: true, origin }));
+    },
+    [],
+  );
+
+  const handleQuickToggleTheme = useCallback(
+    (e: React.MouseEvent<HTMLButtonElement>) => {
+      const rect = e.currentTarget.getBoundingClientRect();
+      handleChangeTheme(resolvedTheme === 'dark' ? 'light' : 'dark', {
+        x: rect.left + rect.width / 2,
+        y: rect.top + rect.height / 2,
+      });
+    },
+    [resolvedTheme, handleChangeTheme],
+  );
+
+  useEffect(() => {
     activeServerIdRef.current = activeServerId;
+    if (!serversLoadedOnceRef.current) return;
+    try {
+      localStorage.setItem(ACTIVE_SERVER_STORAGE_KEY, activeServerId);
+    } catch {
+      // 忽略本地存储异常
+    }
   }, [activeServerId]);
 
   const notify = useCallback((ok: boolean, text: string) => {
@@ -159,50 +265,36 @@ export default function App() {
   }, []);
 
   const confirm: ConfirmFn = useCallback(
-    (title, message, opts) =>
-      new Promise<boolean>((resolve) => {
-        if (confirmResolveRef.current) {
-          confirmResolveRef.current(false);
-        }
-        let settled = false;
-        const finish = (ok: boolean) => {
-          if (settled) return;
-          settled = true;
-          if (confirmResolveRef.current === finish) {
-            confirmResolveRef.current = null;
-          }
-          resolve(ok);
-        };
-        confirmResolveRef.current = finish;
-        setConfirmState({
-          title,
-          message,
-          confirmLabel: opts?.confirmLabel,
-          danger: opts?.danger,
-          holdToConfirm: opts?.holdToConfirm,
-          resolve: finish,
-        });
-      }),
+    (title, message, opts) => confirmQueueCtrlRef.current!.enqueue(title, message, opts),
     [],
   );
 
   useEffect(() => {
     return () => {
-      if (confirmResolveRef.current) {
-        confirmResolveRef.current(false);
-        confirmResolveRef.current = null;
-      }
+      confirmQueueCtrlRef.current?.dispose();
     };
   }, []);
 
   const openServers = (mode: 'create' | 'manage') => {
     setServerModalMode(mode);
+    setServerModalEverOpened(true);
     setServerModalOpen(true);
   };
 
   const openSettings = (targetTab: SettingsTab = 'about') => {
     setSettingsTab(targetTab);
+    setAboutEverOpened(true);
     setAboutOpen(true);
+  };
+
+  const openCreateContainer = () => {
+    setCreateEverOpened(true);
+    setCreateOpen(true);
+  };
+
+  const openPalette = () => {
+    setPaletteEverOpened(true);
+    setPaletteOpen(true);
   };
 
   const navigateModule = (m: Module, intent?: NavIntent) => {
@@ -211,6 +303,7 @@ export default function App() {
   };
 
   const openContainer = (cid: string, targetTab: Tab = 'logs') => {
+    setNavState((s) => (s.intent ? { intent: undefined, tick: s.tick + 1 } : s));
     setSelectedId(cid);
     setTab(targetTab);
     setModule('containers');
@@ -221,11 +314,50 @@ export default function App() {
     setTermDrawerOpen((v) => !v);
   }, []);
 
-  const openHostTerminal = useCallback((serverId: string, cwd?: string) => {
-    setTermEverOpened(true);
-    setTermDrawerOpen(true);
-    setTermOpenReq({ seq: ++termReqSeqRef.current, serverId, cwd });
+  const loadTunnels = useCallback(async () => {
+    try {
+      const list = await api.listTunnels();
+      setTunnels(list);
+    } catch {
+      // 静默忽略端口转发状态轮询异常
+    }
   }, []);
+
+  const handleCreateTunnel = useCallback(
+    async (srvId: string, input: TunnelCreateInput): Promise<TunnelView> => {
+      const created = await api.createTunnel(srvId, input);
+      setTunnels((prev) => {
+        const idx = prev.findIndex((t) => t.id === created.id);
+        if (idx >= 0) {
+          const copy = [...prev];
+          copy[idx] = created;
+          return copy;
+        }
+        return [...prev, created];
+      });
+      return created;
+    },
+    [],
+  );
+
+  const handleStopTunnel = useCallback(async (tunnelId: string): Promise<void> => {
+    await api.stopTunnel(tunnelId);
+    setTunnels((prev) => prev.filter((t) => t.id !== tunnelId));
+  }, []);
+
+  useEffect(() => {
+    void loadTunnels();
+  }, [loadTunnels]);
+
+  useEffect(() => {
+    if (tunnels.length === 0 && !tunnelPopoverOpen) return;
+    const id = window.setInterval(() => {
+      if (!document.hidden) {
+        void loadTunnels();
+      }
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [tunnels.length, tunnelPopoverOpen, loadTunnels]);
 
   const loadServers = useCallback(
     async (selectId?: string) => {
@@ -234,23 +366,44 @@ export default function App() {
         const list = await api.listServers();
         if (reqId !== serversReqRef.current) return;
         setServers(list);
+        const firstLoad = !serversLoadedOnceRef.current;
+        serversLoadedOnceRef.current = true;
+        let resolvedNext = activeServerIdRef.current;
         if (selectId) {
+          manualServerSelectedRef.current = true;
+          resolvedNext = selectId;
           setActiveServerId(selectId);
+        } else if (firstLoad && !manualServerSelectedRef.current) {
+          resolvedNext = resolveInitialServerId(readSavedServerId(), list, LOCAL_ID);
+          setActiveServerId(resolvedNext);
         } else {
-          setActiveServerId((cur) => (cur === LOCAL_ID || list.some((s) => s.id === cur) ? cur : LOCAL_ID));
+          setActiveServerId((cur) => {
+            const keep = cur === LOCAL_ID || list.some((s) => s.id === cur);
+            resolvedNext = keep ? cur : resolveInitialServerId(null, list, LOCAL_ID);
+            return resolvedNext;
+          });
         }
+        setServersLoaded(true);
+        try {
+          localStorage.setItem(ACTIVE_SERVER_STORAGE_KEY, resolvedNext);
+        } catch {
+          // 忽略本地存储异常
+        }
+        void loadTunnels();
       } catch (e) {
         if (reqId === serversReqRef.current) {
+          serversLoadedOnceRef.current = true;
+          setServersLoaded(true);
           notify(false, errorMessage(e, '加载主机列表失败'));
         }
       }
     },
-    [notify],
+    [notify, loadTunnels],
   );
 
-  const loadHostData = useCallback(async (srvId: string, opts?: { silent?: boolean }) => {
+  const loadHostData = useCallback(async (srvId: string, opts?: { silent?: boolean; skipIfBusy?: boolean }) => {
     const silent = Boolean(opts?.silent);
-    if (silent && hostInFlightRef.current) return;
+    if (opts?.skipIfBusy && hostInFlightRef.current) return;
     const reqId = ++hostReqRef.current;
     hostInFlightRef.current = true;
     if (!silent) {
@@ -286,13 +439,16 @@ export default function App() {
   }, [loadServers]);
 
   useEffect(() => {
+    if (!serversLoaded) return;
+    setNavState((s) => (s.intent ? { intent: undefined, tick: s.tick + 1 } : s));
     setServerInfo(null);
     setContainers([]);
     setSelectedId(null);
     setLoadedServerId(null);
     setConnError('');
+    setFileCwd('');
     void loadHostData(activeServerId);
-  }, [activeServerId, loadHostData]);
+  }, [serversLoaded, activeServerId, loadHostData]);
 
   const anyBlockingModalOpen = serverModalOpen || aboutOpen || createOpen || confirmState !== null;
   const anyModalOpen = anyBlockingModalOpen || paletteOpen;
@@ -304,7 +460,11 @@ export default function App() {
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k') {
         if ((anyBlockingModalOpen || hasOtherDialog) && !paletteOpen) return;
         e.preventDefault();
-        setPaletteOpen((v) => !v);
+        setPaletteOpen((v) => {
+          const next = !v;
+          if (next) setPaletteEverOpened(true);
+          return next;
+        });
       } else if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'Backquote') {
         if (anyBlockingModalOpen || hasOtherDialog) return;
         e.preventDefault();
@@ -344,6 +504,7 @@ export default function App() {
   };
 
   const triggerRefresh = () => {
+    setRefreshSpinKey((k) => k + 1);
     if (module !== 'workflows') {
       void loadHostData(activeServerId);
     }
@@ -360,7 +521,7 @@ export default function App() {
     const ms = autoRefreshSec * 1000;
     const id = window.setInterval(() => {
       if (!document.hidden) {
-        void loadHostData(activeServerId, { silent: true });
+        void loadHostData(activeServerId, { silent: true, skipIfBusy: true });
       }
     }, ms);
     return () => window.clearInterval(id);
@@ -371,7 +532,23 @@ export default function App() {
     const targetId = activeServerIdRef.current;
     if (!targetId || targetId === LOCAL_ID) return;
     const srv = servers.find((s) => s.id === targetId);
-    const label = srv ? `${srv.name} (${srv.host}:${srv.port})` : targetId;
+    const mismatch = extractHostKeyMismatchAddr(effectiveConnError);
+    let label = srv ? `${srv.name} (${srv.host}:${srv.port})` : targetId;
+    if (mismatch) {
+      const proxySrv = srv?.proxyServerId ? servers.find((s) => s.id === srv.proxyServerId) : undefined;
+      if (
+        !mismatch.scopedKey &&
+        proxySrv &&
+        proxySrv.host.toLowerCase() === mismatch.host.toLowerCase() &&
+        proxySrv.port === mismatch.port
+      ) {
+        label = `跳板机「${proxySrv.name}」(${mismatch.host}:${mismatch.port})`;
+      } else if (mismatch.scopedKey && srv) {
+        label = `${srv.name} (${mismatch.scopedKey})`;
+      } else {
+        label = `${mismatch.host}:${mismatch.port}`;
+      }
+    }
     resettingHostKeyRef.current = true;
     try {
       const ok = await confirm(
@@ -380,7 +557,11 @@ export default function App() {
         { confirmLabel: '确认重置并重连', danger: true },
       );
       if (!ok || activeServerIdRef.current !== targetId) return;
-      await api.resetServerHostKey(targetId);
+      if (mismatch) {
+        await api.resetHostKeyByAddr(mismatch.host, mismatch.port, mismatch.scopedKey);
+      } else {
+        await api.resetServerHostKey(targetId);
+      }
       if (activeServerIdRef.current !== targetId) return;
       notify(true, '已清除本地旧指纹，正在重新连接…');
       await loadHostData(targetId);
@@ -391,7 +572,7 @@ export default function App() {
     } finally {
       resettingHostKeyRef.current = false;
     }
-  }, [servers, confirm, notify, loadHostData]);
+  }, [servers, effectiveConnError, confirm, notify, loadHostData]);
 
   const activeResetHostKey =
     !isLocal && isHostKeyMismatchError(effectiveConnError)
@@ -399,24 +580,29 @@ export default function App() {
       : undefined;
 
   return (
-    <div className="flex h-screen w-full flex-col overflow-hidden bg-white text-slate-900">
-      <ClickSpark />
-      <header className="flex h-[var(--dv-header-h)] shrink-0 items-center justify-between gap-3 border-b border-[#D4E2F4] bg-white px-3">
+    <div className="flex h-screen w-full flex-col overflow-hidden bg-bg text-fg">
+      <header
+        className={`relative z-30 flex h-[var(--dv-header-h)] shrink-0 items-center justify-between gap-3 border-b border-line px-3.5 transition-shadow ${
+          fxEffective === 'vivid' ? 'dv-glass-surface' : 'bg-surface/80 backdrop-blur-md'
+        }`}
+      >
         <div className="flex min-w-0 shrink-0 items-center gap-2.5">
           <div className="flex shrink-0 items-center gap-2 select-none">
-            <DevDeckLogo size={24} decorative />
-            <span className="hidden text-[15px] font-extrabold tracking-[-0.02em] text-slate-900 sm:inline">
-              Dev<span className="text-[#2563EB]">Deck</span>
+            <DevDeckLogo size={30} decorative />
+            <span className="hidden text-base font-semibold tracking-tight text-fg sm:inline">
+              DevDeck
             </span>
           </div>
-          <span className="h-4 w-px bg-[#CBD8E8]" aria-hidden="true" />
+          <span className="h-4 w-px bg-line" aria-hidden="true" />
           <HostSwitcher
             activeServerId={activeServerId}
             localId={LOCAL_ID}
             servers={servers}
+            serversLoaded={serversLoaded}
             connected={connected}
-            connecting={loadingContainers}
-            onSelect={setActiveServerId}
+            connecting={!serversLoaded || loadingContainers}
+            hasError={Boolean(effectiveConnError)}
+            onSelect={selectServer}
             onAddServer={() => openServers('create')}
             onManageServers={() => openServers('manage')}
           />
@@ -424,23 +610,36 @@ export default function App() {
 
         <button
           type="button"
-          onClick={() => setPaletteOpen(true)}
+          onClick={openPalette}
           title="打开全局命令面板 (Ctrl+K)"
           aria-label="打开全局命令面板"
-          className="flex h-7 w-full max-w-[380px] min-w-[120px] items-center justify-between gap-2 rounded-[6px] border border-[#DCE5F2] bg-[#F7FAFE] px-2.5 text-xs text-slate-500 transition hover:border-[#2563EB]/60 hover:bg-white hover:text-slate-700"
+          className="flex h-9 w-full max-w-[300px] min-w-[160px] items-center justify-between gap-2 rounded-md border border-line bg-sunken px-3 text-xs text-fg-3 transition hover:border-line-strong hover:text-fg-2"
         >
-          <span className="flex min-w-0 items-center gap-1.5">
-            <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+          <span className="flex min-w-0 items-center gap-2">
+            <Search className="h-4 w-4 shrink-0 text-fg-3" />
             <span className="truncate">搜索命令、主机或容器…</span>
           </span>
-          <kbd className="hidden shrink-0 rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono-code text-[10px] leading-none text-slate-500 sm:inline">
-            Ctrl+K
+          <kbd className="hidden shrink-0 rounded-sm border border-line bg-surface px-1.5 py-0.5 font-mono-code text-caption leading-none text-fg-3 sm:inline">
+            Ctrl K
           </kbd>
         </button>
 
-        <div className="flex shrink-0 items-center gap-1.5">
-          {(import.meta.env.DEV || showFps) && <FpsBadge />}
-          {module !== 'workflows' && module !== 'files' && (
+        <div className="flex shrink-0 items-center gap-1">
+          {showFps && <FpsBadge />}
+          <HeaderTunnelsPopover
+            tunnels={tunnels}
+            open={tunnelPopoverOpen}
+            onOpenChange={setTunnelPopoverOpen}
+            activeServerId={activeServerId}
+            activeServerName={
+              servers.find((s) => s.id === activeServerId)?.name ?? '远程主机'
+            }
+            canCreateOnActiveServer={!isLocal && connected}
+            onCreateTunnel={handleCreateTunnel}
+            onStopTunnel={handleStopTunnel}
+            onNotify={notify}
+          />
+          {module !== 'workflows' && module !== 'files' && module !== 'database' && (
             <Select
               size="xs"
               align="right"
@@ -454,26 +653,52 @@ export default function App() {
               ]}
             />
           )}
-          <button
-            type="button"
-            onClick={triggerRefresh}
-            disabled={module !== 'workflows' && loadingContainers}
-            title="刷新当前视图"
-            aria-label="刷新当前视图"
-            className="dv-btn-primary h-7 w-7 px-0 sm:w-auto sm:px-3"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${module !== 'workflows' && loadingContainers ? 'animate-spin' : ''}`} />
-            <span className="hidden sm:inline">刷新</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => openSettings('about')}
-            title="关于与设置"
-            aria-label="关于与设置"
-            className="dv-btn-secondary h-7 w-7 px-0 text-slate-500 hover:text-blue-700"
-          >
-            <Settings className="h-3.5 w-3.5 shrink-0" />
-          </button>
+          <WarmTooltipGroup>
+            <WarmTooltip content="刷新当前视图">
+              <button
+                type="button"
+                onClick={triggerRefresh}
+                disabled={module !== 'workflows' && loadingContainers}
+                aria-label="刷新当前视图"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-md text-fg-2 transition hover:bg-surface-2 hover:text-fg disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <RefreshCw
+                  key={refreshSpinKey}
+                  className={`h-[18px] w-[18px] shrink-0 ${
+                    module !== 'workflows' && loadingContainers
+                      ? 'animate-spin'
+                      : refreshSpinKey > 0 && fxEffective !== 'off'
+                        ? 'dv-spin-once'
+                        : ''
+                  }`}
+                />
+              </button>
+            </WarmTooltip>
+            <WarmTooltip content={resolvedTheme === 'dark' ? '切换至浅色主题' : '切换至暗色主题'}>
+              <button
+                type="button"
+                onClick={handleQuickToggleTheme}
+                aria-label={resolvedTheme === 'dark' ? '切换至浅色主题' : '切换至暗色主题'}
+                className="inline-flex h-9 w-9 items-center justify-center rounded-md text-fg-2 transition hover:bg-surface-2 hover:text-fg"
+              >
+                {resolvedTheme === 'dark' ? (
+                  <Sun className="h-[18px] w-[18px] shrink-0" />
+                ) : (
+                  <Moon className="h-[18px] w-[18px] shrink-0" />
+                )}
+              </button>
+            </WarmTooltip>
+            <WarmTooltip content="关于与设置" align="end">
+              <button
+                type="button"
+                onClick={() => openSettings('about')}
+                aria-label="关于与设置"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-md text-fg-2 transition hover:bg-surface-2 hover:text-fg"
+              >
+                <Settings className="h-[18px] w-[18px] shrink-0" />
+              </button>
+            </WarmTooltip>
+          </WarmTooltipGroup>
         </div>
       </header>
 
@@ -489,8 +714,8 @@ export default function App() {
           onToggleCollapsed={() => setSidebarCollapsed((v) => !v)}
         />
 
-        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          <div className="min-h-0 flex-1 overflow-hidden">
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-bg">
+          <div key={module} className="dv-view-in min-h-0 flex-1 overflow-hidden">
             <ErrorBoundary resetKey={`${activeServerId}-${module}`}>
           <Suspense fallback={<ViewFallback />}>
             {module === 'dashboard' && (
@@ -504,11 +729,15 @@ export default function App() {
                 healthyCount={counts.running}
                 abnormalCount={counts.abnormal}
                 onNavigate={navigateModule}
-                onOpenCreateContainer={() => setCreateOpen(true)}
+                onOpenCreateContainer={openCreateContainer}
                 onOpenServers={() => openServers('create')}
                 onRetry={triggerRefresh}
                 retrying={loadingContainers}
                 onResetHostKey={activeResetHostKey}
+                tunnels={tunnels}
+                onCreateTunnel={handleCreateTunnel}
+                onStopTunnel={handleStopTunnel}
+                onOpenContainer={openContainer}
                 onNotify={notify}
                 onConfirm={confirm}
               />
@@ -523,6 +752,10 @@ export default function App() {
                 connected={connected}
                 connError={effectiveConnError}
                 containers={effectiveContainers}
+                initialStack={navState.intent?.logStack}
+                intentTick={navState.tick}
+                autoRefreshSec={autoRefreshSec}
+                onPauseAutoRefresh={() => setAutoRefreshSec(0)}
                 onOpenContainer={openContainer}
                 onOpenServers={() => openServers('create')}
                 onRetry={triggerRefresh}
@@ -540,7 +773,10 @@ export default function App() {
                 connError={effectiveConnError}
                 refreshTick={refreshTick}
                 focusStack={navState.intent?.focusStack ?? null}
+                onReloadHost={() => loadHostData(activeServerId, { silent: true })}
                 onOpenContainer={openContainer}
+                onOpenFilePath={(path) => navigateModule('files', { filePath: path })}
+                onOpenStackLogs={(stackName) => navigateModule('logs', { logStack: stackName })}
                 onAddServer={() => openServers('create')}
                 onRetry={triggerRefresh}
                 onResetHostKey={activeResetHostKey}
@@ -578,6 +814,7 @@ export default function App() {
                 refreshTick={refreshTick}
                 initialFilter={navState.intent?.volumeFilter}
                 intentTick={navState.tick}
+                onOpenFilePath={(path) => navigateModule('files', { filePath: path })}
                 onAddServer={() => openServers('create')}
                 onRetry={triggerRefresh}
                 onResetHostKey={activeResetHostKey}
@@ -615,7 +852,26 @@ export default function App() {
                 onAddServer={() => openServers('create')}
                 onRetry={triggerRefresh}
                 onResetHostKey={activeResetHostKey}
-                onOpenTerminal={(cwd) => openHostTerminal(activeServerId, cwd)}
+                onCurrentPathChange={setFileCwd}
+                onNotify={notify}
+                onConfirm={confirm}
+              />
+            )}
+            {module === 'database' && (
+              <DatabaseView
+                serverId={activeServerId}
+                isLocal={isLocal}
+                connecting={connectingHost}
+                retrying={loadingContainers}
+                connected={connected}
+                connError={effectiveConnError}
+                refreshTick={refreshTick}
+                initialContainerId={navState.intent?.dbContainerId}
+                intentTick={navState.tick}
+                onAddServer={() => openServers('create')}
+                onRetry={triggerRefresh}
+                onResetHostKey={activeResetHostKey}
+                onOpenAISettings={() => openSettings('ai')}
                 onNotify={notify}
                 onConfirm={confirm}
               />
@@ -642,6 +898,7 @@ export default function App() {
               loadingContainers={loadingContainers}
               connError={effectiveConnError}
               refreshTick={refreshTick}
+              aiTick={aiTick}
               selectedId={selectedId}
               tab={tab}
               initialFilter={navState.intent?.containerFilter}
@@ -654,6 +911,11 @@ export default function App() {
               onResetHostKey={activeResetHostKey}
               onOpenCreateContainer={() => setCreateOpen(true)}
               onOpenFilePath={(path) => navigateModule('files', { filePath: path })}
+              onOpenDatabase={(cid) => navigateModule('database', { dbContainerId: cid })}
+              onOpenAISettings={() => openSettings('ai')}
+              tunnels={tunnels}
+              onCreateTunnel={handleCreateTunnel}
+              onStopTunnel={handleStopTunnel}
               onNotify={notify}
               onConfirm={confirm}
             />
@@ -667,7 +929,7 @@ export default function App() {
               open={termDrawerOpen}
               activeServerId={activeServerId}
               servers={servers}
-              openRequest={termOpenReq}
+              preferredCwd={module === 'files' ? fileCwd : ''}
               onClose={() => setTermDrawerOpen(false)}
               onOpenServers={() => openServers('create')}
               onSessionCountChange={setTermSessionCount}
@@ -680,50 +942,74 @@ export default function App() {
         </div>
       </div>
 
-      <ServerModal
-        open={serverModalOpen}
-        initialMode={serverModalMode}
-        servers={servers}
-        onClose={() => setServerModalOpen(false)}
-        onChanged={(selectId) => void loadServers(selectId)}
-        onConfirm={confirm}
-      />
+      {(serverModalOpen || serverModalEverOpened) && (
+        <Suspense fallback={null}>
+          <ServerModal
+            open={serverModalOpen}
+            initialMode={serverModalMode}
+            servers={servers}
+            onClose={() => setServerModalOpen(false)}
+            onChanged={(selectId) => void loadServers(selectId)}
+            onConfirm={confirm}
+          />
+        </Suspense>
+      )}
 
-      <AboutModal
-        open={aboutOpen}
-        initialTab={settingsTab}
-        showFps={showFps}
-        onToggleShowFps={setShowFps}
-        onClose={() => setAboutOpen(false)}
-        onNotify={notify}
-        onConfirm={confirm}
-        onAIChanged={() => setAiTick((t) => t + 1)}
-      />
+      {(aboutOpen || aboutEverOpened) && (
+        <Suspense fallback={null}>
+          <AboutModal
+            open={aboutOpen}
+            initialTab={settingsTab}
+            showFps={showFps}
+            onToggleShowFps={setShowFps}
+            themePreference={themePref}
+            onChangeThemePreference={handleChangeTheme}
+            fxLevel={fxPref}
+            onChangeFxLevel={handleChangeFxLevel}
+            onClose={() => setAboutOpen(false)}
+            onNotify={notify}
+            onConfirm={confirm}
+            onAIChanged={() => setAiTick((t) => t + 1)}
+          />
+        </Suspense>
+      )}
 
-      <CreateContainerModal
-        open={createOpen}
-        serverId={activeServerId}
-        onClose={() => setCreateOpen(false)}
-        onCreated={handleContainerCreated}
-      />
+      {(createOpen || createEverOpened) && (
+        <Suspense fallback={null}>
+          <CreateContainerModal
+            open={createOpen}
+            serverId={activeServerId}
+            onClose={() => setCreateOpen(false)}
+            onCreated={handleContainerCreated}
+          />
+        </Suspense>
+      )}
 
-      <CommandPalette
-        open={paletteOpen}
-        connected={connected}
-        activeServerId={activeServerId}
-        servers={servers}
-        containers={effectiveContainers}
-        onClose={() => setPaletteOpen(false)}
-        onNavigateModule={navigateModule}
-        onSelectServer={setActiveServerId}
-        onOpenContainer={openContainer}
-        onOpenServersModal={() => openServers('manage')}
-        onOpenCreateContainer={() => setCreateOpen(true)}
-        onOpenSettings={openSettings}
-        onToggleHostTerminal={toggleHostTerminal}
-      />
+      {(paletteOpen || paletteEverOpened) && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={paletteOpen}
+            connected={connected}
+            activeServerId={activeServerId}
+            servers={servers}
+            containers={effectiveContainers}
+            onClose={() => setPaletteOpen(false)}
+            onNavigateModule={navigateModule}
+            onSelectServer={selectServer}
+            onOpenContainer={openContainer}
+            onOpenServersModal={() => openServers('manage')}
+            onOpenCreateContainer={openCreateContainer}
+            onOpenSettings={openSettings}
+            onToggleHostTerminal={toggleHostTerminal}
+            onOpenPortForward={() => setTunnelPopoverOpen(true)}
+          />
+        </Suspense>
+      )}
 
-      <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
+      <ConfirmDialog
+        state={confirmState}
+        onClose={() => confirmQueueCtrlRef.current?.closeEntry(confirmState)}
+      />
 
       {toast && (
         <SwipeToast

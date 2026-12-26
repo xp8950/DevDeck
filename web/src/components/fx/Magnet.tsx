@@ -8,15 +8,12 @@ interface Props {
   maxOffset?: number;
 }
 
-/**
- * 借鉴 React Bits 的 Magnet 微交互：仅操作 GPU transform (translate3d)，
- * 零 React 重渲染、零布局抖动，指针离开后柔和回弹。
- */
+/** 克制的微磁吸交互（默认强度减半，仅用于主 CTA）。 */
 export default function Magnet({
   children,
   className = '',
-  strength = 0.14,
-  maxOffset = 3,
+  strength = 0.07,
+  maxOffset = 1.5,
 }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const rafRef = useRef(0);
@@ -51,7 +48,7 @@ export default function Magnet({
     }
     const el = ref.current;
     if (!el) return;
-    el.style.transition = 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)';
+    el.style.transition = 'transform 220ms var(--ease-out)';
     el.style.transform = 'translate3d(0, 0, 0)';
   };
 

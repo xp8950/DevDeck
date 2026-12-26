@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 const (
@@ -68,7 +69,7 @@ type AIProviderView struct {
 	UpdatedAt string         `json:"updatedAt,omitempty"`
 }
 
-// AIWorkspaceView 为完整的多供应商脱敏工作区视图。
+// AIWorkspaceView 为供本地已认证桌面会话直接编辑的多供应商工作区视图（包含解密后的 APIKey 以便前端掩码输入框回显，磁盘仅存 AES-256-GCM 密文）。
 type AIWorkspaceView struct {
 	Enabled          bool             `json:"enabled"`
 	ActiveProviderID string           `json:"activeProviderId"`
@@ -163,20 +164,62 @@ type MCPConfig struct {
 	Token   string `json:"token"`
 }
 
+var renameFileForStore = os.Rename
+
+const (
+	atomicRenameMaxAttempts = 5
+	atomicRenameBackoff     = 30 * time.Millisecond
+)
+
+func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	base := filepath.Base(path)
+	f, err := os.CreateTemp(dir, base+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	_ = f.Chmod(perm)
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+
+	var lastErr error
+	for attempt := range atomicRenameMaxAttempts {
+		if err := renameFileForStore(tmpPath, path); err == nil {
+			cleanup = false
+			return nil
+		} else {
+			lastErr = err
+		}
+		if attempt+1 < atomicRenameMaxAttempts {
+			time.Sleep(atomicRenameBackoff)
+		}
+	}
+	return lastErr
+}
+
 func saveJSONFile(path string, v any) error {
 	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return atomicWriteFile(path, data, 0o600)
 }
 
 func clampMaxTokens(v int) int {
@@ -564,7 +607,7 @@ func (s *Store) loadOrInitMCP() error {
 	return nil
 }
 
-// GetAIWorkspaceView 返回多供应商 AI 配置工作区的脱敏视图。
+// GetAIWorkspaceView 返回供本地已认证桌面界面编辑的多供应商 AI 配置工作区视图（含已解密的供应商 APIKey，磁盘仅持久化 AES-256-GCM 密文）。
 func (s *Store) GetAIWorkspaceView() AIWorkspaceView {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

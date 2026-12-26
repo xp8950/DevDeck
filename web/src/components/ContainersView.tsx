@@ -12,9 +12,11 @@ import {
   ShieldCheck,
   Square,
   SquareTerminal,
+  Table2,
   Trash2,
 } from 'lucide-react';
 import { api } from '../api';
+import { isDatabaseContainerImageOrPorts } from '../redisHelpers';
 import type {
   ConfirmFn,
   ContainerAction,
@@ -22,6 +24,8 @@ import type {
   ContainerSummary,
   NotifyFn,
   Tab,
+  TunnelCreateInput,
+  TunnelView,
 } from '../types';
 import {
   actionLabel,
@@ -36,9 +40,12 @@ import {
 import BackdropLayer from './BackdropLayer';
 import EmptyHostHero from './EmptyHostHero';
 import ErrorBoundary from './ErrorBoundary';
+import { AnimatedListItem } from './fx/AnimatedList';
+import GradualBlur from './fx/GradualBlur';
 import LogsPanel from './LogsPanel';
 import OverviewPanel from './OverviewPanel';
 import SearchInput from './SearchInput';
+import FuseButton from './fx/FuseButton';
 import LatticeLoader from './fx/LatticeLoader';
 import SpringCheck from './fx/SpringCheck';
 
@@ -54,6 +61,7 @@ interface Props {
   loadingContainers: boolean;
   connError: string;
   refreshTick: number;
+  aiTick?: number;
   selectedId: string | null;
   tab: Tab;
   initialFilter?: FilterMode;
@@ -66,14 +74,19 @@ interface Props {
   onResetHostKey?: () => void;
   onOpenCreateContainer: () => void;
   onOpenFilePath?: (path: string) => void;
+  onOpenDatabase?: (containerId: string) => void;
+  onOpenAISettings?: () => void;
+  tunnels?: TunnelView[];
+  onCreateTunnel?: (serverId: string, input: TunnelCreateInput) => Promise<TunnelView>;
+  onStopTunnel?: (tunnelId: string) => Promise<void>;
   onNotify: NotifyFn;
   onConfirm: ConfirmFn;
 }
 
 function TerminalFallback() {
   return (
-    <div className="flex h-full items-center justify-center gap-2 text-xs text-slate-400">
-      <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
+    <div className="flex h-full items-center justify-center gap-2 text-xs text-fg-3">
+      <Loader2 className="h-4 w-4 animate-spin text-accent-fg" />
       <span>正在加载终端…</span>
     </div>
   );
@@ -87,6 +100,7 @@ export default function ContainersView({
   loadingContainers,
   connError,
   refreshTick,
+  aiTick = 0,
   selectedId,
   tab,
   initialFilter,
@@ -99,6 +113,11 @@ export default function ContainersView({
   onResetHostKey,
   onOpenCreateContainer,
   onOpenFilePath,
+  onOpenDatabase,
+  onOpenAISettings,
+  tunnels,
+  onCreateTunnel,
+  onStopTunnel,
   onNotify,
   onConfirm,
 }: Props) {
@@ -116,6 +135,7 @@ export default function ContainersView({
     }
   }, [initialFilter, intentTick]);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
+  const listScrollRef = useRef<HTMLDivElement>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
@@ -126,12 +146,17 @@ export default function ContainersView({
   });
 
   useLayoutEffect(() => {
-    const btn = tabRefs.current[tab];
-    if (!btn) {
-      setTabBar((b) => (b.ready ? { ...b, ready: false } : b));
-      return;
-    }
-    setTabBar({ left: btn.offsetLeft, width: btn.offsetWidth, ready: true });
+    const sync = () => {
+      const btn = tabRefs.current[tab];
+      if (!btn) {
+        setTabBar((b) => (b.ready ? { ...b, ready: false } : b));
+        return;
+      }
+      setTabBar({ left: btn.offsetLeft, width: btn.offsetWidth, ready: true });
+    };
+    sync();
+    window.addEventListener('resize', sync);
+    return () => window.removeEventListener('resize', sync);
   }, [tab, selectedId]);
   const activeServerRef = useRef(serverId);
   const selectedIdRef = useRef(selectedId);
@@ -352,7 +377,7 @@ export default function ContainersView({
     }
   };
 
-  if (connError && !selectedSummary && containers.length === 0) {
+  if (connError) {
     return (
       <main className="relative flex h-full w-full flex-col overflow-y-auto px-6 py-6">
         <BackdropLayer dotsOpacity={0.95} scanOpacity={0.9} />
@@ -360,9 +385,9 @@ export default function ContainersView({
         <EmptyHostHero
           maxWidthClass="max-w-[760px]"
           badge={
-            <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#2563EB]">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#0EA5E9] dv-pulse" />
-              <span className="dv-shiny-text">{isLocal ? '未连接本机引擎' : '未连接远程主机'}</span>
+            <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-accent-fg">
+              <span className="h-1.5 w-1.5 rounded-full bg-accent dv-pulse" />
+              <span>{isLocal ? '未连接本机引擎' : '未连接远程主机'}</span>
             </div>
           }
           title="尚未连接到 Docker 主机"
@@ -410,9 +435,9 @@ export default function ContainersView({
 
   return (
     <div className="flex h-full overflow-hidden">
-      <aside className="flex w-[228px] shrink-0 flex-col border-r border-[#DCE5F2] bg-[#F7FAFE] xl:w-[268px]">
-        <div className="border-b border-[#DCE5F2] bg-white px-3 pt-2.5">
-          <div className="mb-2 flex items-center gap-1.5">
+      <aside className="flex w-[248px] shrink-0 flex-col border-r border-line bg-surface-2 xl:w-[276px]">
+        <div className="flex h-[88px] shrink-0 flex-col justify-between border-b border-line bg-surface px-3 pt-3">
+          <div className="flex items-center gap-1.5">
             <SearchInput
               ref={searchInputRef}
               value={query}
@@ -420,9 +445,9 @@ export default function ContainersView({
               placeholder="过滤容器 / 镜像…"
               ariaLabel="过滤容器或镜像"
               className="min-w-0 flex-1"
-              inputClassName="bg-[#F8FAFD] pr-6 focus:bg-white"
+              inputClassName="bg-surface-2 focus:bg-surface"
               rightSlot={
-                <kbd className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 rounded border border-slate-200 bg-white px-1 font-mono-code text-[11px] leading-4 text-slate-400">
+                <kbd className="pointer-events-none rounded border border-line bg-surface px-1 font-mono-code text-xs leading-4 text-fg-3">
                   /
                 </kbd>
               }
@@ -457,19 +482,19 @@ export default function ContainersView({
                   className={`relative shrink-0 whitespace-nowrap pb-2 transition ${
                     active
                       ? key === 'abnormal' && n > 0
-                        ? 'text-rose-600'
-                        : 'text-[#2563EB]'
-                      : 'text-slate-500 hover:text-slate-800'
+                        ? 'text-danger-fg'
+                        : 'text-accent-fg'
+                      : 'text-fg-3 hover:text-fg'
                   }`}
                 >
                   <span>{label}</span>
                   <span
-                    className={`tabular-nums ml-1 inline-flex h-[18px] items-center rounded px-1.5 text-[11px] ${
+                    className={`tabular-nums ml-1 inline-flex h-[18px] items-center rounded px-1.5 text-xs ${
                       active
                         ? key === 'abnormal' && n > 0
-                          ? 'bg-rose-50 text-rose-600'
-                          : 'bg-blue-50 text-[#2563EB]'
-                        : 'bg-slate-100 text-slate-500'
+                          ? 'bg-danger-soft text-danger-fg'
+                          : 'bg-accent-soft text-accent-fg'
+                        : 'bg-sunken text-fg-3'
                     }`}
                   >
                     {n}
@@ -477,7 +502,7 @@ export default function ContainersView({
                   {active && (
                     <span
                       className={`absolute bottom-0 left-0 right-0 h-[2px] ${
-                        key === 'abnormal' && n > 0 ? 'bg-rose-500' : 'bg-[#2563EB]'
+                        key === 'abnormal' && n > 0 ? 'bg-danger' : 'bg-accent'
                       }`}
                     />
                   )}
@@ -488,53 +513,74 @@ export default function ContainersView({
         </div>
 
         {checkedIds.size > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[#BFDBFE] bg-[#EFF6FF] px-3 py-1.5 text-xs text-slate-800 shadow-[inset_3px_0_0_#2563EB]">
-            <span className="tabular-nums font-semibold text-[#1D4ED8]">已选 {checkedIds.size}</span>
-            <div className="flex items-center gap-1">
-              <button type="button" disabled={actionLoading !== null} onClick={() => void runBatchAction('start')} className="whitespace-nowrap rounded-[4px] border border-[#D4E2F4] bg-white px-2 py-0.5 font-medium text-slate-700 transition hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">启动</button>
-              <button type="button" disabled={actionLoading !== null} onClick={() => void runBatchAction('restart')} className="whitespace-nowrap rounded-[4px] border border-[#D4E2F4] bg-white px-2 py-0.5 font-medium text-slate-700 transition hover:border-blue-300 hover:bg-blue-50 hover:text-[#2563EB] disabled:cursor-not-allowed disabled:opacity-50">重启</button>
-              <button type="button" disabled={actionLoading !== null} onClick={() => void runBatchAction('stop')} className="whitespace-nowrap rounded-[4px] border border-[#D4E2F4] bg-white px-2 py-0.5 font-medium text-slate-700 transition hover:border-amber-300 hover:bg-amber-50 hover:text-amber-700 disabled:cursor-not-allowed disabled:opacity-50">停止</button>
-              <button type="button" disabled={actionLoading !== null} onClick={() => void runBatchAction('remove')} className="whitespace-nowrap rounded-[4px] border border-rose-200 bg-rose-50 px-2 py-0.5 font-medium text-rose-600 transition hover:border-rose-300 hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50">删除</button>
+          <div className="dv-row-selected flex items-center justify-between gap-1 border-b border-line px-2.5 py-1.5 text-xs text-fg">
+            <span className="tabular-nums shrink-0 text-xs font-semibold text-accent-fg">
+              已选 {checkedIds.size}
+            </span>
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                disabled={actionLoading !== null}
+                onClick={() => void runBatchAction('start')}
+                className="inline-flex h-6 items-center whitespace-nowrap rounded-sm border border-line bg-surface px-1.5 text-xs font-medium text-fg-2 transition hover:border-success-border hover:bg-success-soft hover:text-success-fg disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                启动
+              </button>
+              <button
+                type="button"
+                disabled={actionLoading !== null}
+                onClick={() => void runBatchAction('restart')}
+                className="inline-flex h-6 items-center whitespace-nowrap rounded-sm border border-line bg-surface px-1.5 text-xs font-medium text-fg-2 transition hover:border-accent-border hover:bg-accent-soft hover:text-accent-fg disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                重启
+              </button>
+              <button
+                type="button"
+                disabled={actionLoading !== null}
+                onClick={() => void runBatchAction('stop')}
+                className="inline-flex h-6 items-center whitespace-nowrap rounded-sm border border-line bg-surface px-1.5 text-xs font-medium text-fg-2 transition hover:border-warning-border hover:bg-warning-soft hover:text-warning-fg disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                停止
+              </button>
+              <button
+                type="button"
+                disabled={actionLoading !== null}
+                onClick={() => void runBatchAction('remove')}
+                className="inline-flex h-6 items-center whitespace-nowrap rounded-sm border border-danger-border bg-danger-soft px-1.5 text-xs font-medium text-danger-fg transition hover:border-danger-border hover:bg-danger-soft disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                删除
+              </button>
             </div>
           </div>
         )}
 
-        <div className="min-h-0 flex-1 divide-y divide-[#E7EEF7] overflow-y-auto">
+        <div className="relative flex min-h-0 flex-1 flex-col">
+        <div ref={listScrollRef} className="min-h-0 flex-1 divide-y divide-line overflow-y-auto">
           {loadingContainers && containers.length === 0 ? (
-            <div className="flex h-40 flex-col items-center justify-center gap-2.5 text-xs text-slate-400">
+            <div className="flex h-40 flex-col items-center justify-center gap-2.5 text-xs text-fg-3">
               <LatticeLoader />
               <span>正在连接 {isLocal ? '本机 Docker' : 'SSH 主机'}…</span>
             </div>
-          ) : connError ? (
-            <div className="flex h-36 items-center justify-center px-5 text-center text-xs text-slate-400">
-              <span>{isLocal ? '本机未连接' : '主机连接失败'}</span>
-            </div>
           ) : visibleContainers.length === 0 ? (
-            <div className="flex h-32 items-center justify-center text-xs text-slate-400">
+            <div className="flex h-32 items-center justify-center text-xs text-fg-3">
               {containers.length === 0 ? '当前主机暂无容器' : '无匹配容器'}
             </div>
           ) : (
-            visibleContainers.map((c) => {
+            visibleContainers.map((c, idx) => {
               const st = stateBadge(c.state, c.status);
               const selected = c.id === selectedId;
               const checked = checkedIds.has(c.id);
               const portChip = firstPortLabel(c.ports);
               return (
+                <AnimatedListItem key={c.id} index={idx}>
                 <div
-                  key={c.id}
-                  className={`group relative flex items-start transition ${
-                    selected ? 'bg-white' : 'hover:bg-white/75'
+                  className={`group relative flex items-start transition-colors ${
+                    selected ? 'dv-row-selected' : 'hover:bg-surface-2'
                   }`}
                 >
-                  <span
-                    className={`absolute bottom-0 left-0 top-0 w-[3px] transition-opacity ${
-                      selected
-                        ? 'bg-[#2563EB] opacity-100'
-                        : c.abnormal
-                          ? `${st.rail} opacity-90`
-                          : 'bg-transparent opacity-0'
-                    }`}
-                  />
+                  {!selected && c.abnormal && (
+                    <span className={`absolute bottom-0 left-0 top-0 w-0.5 ${st.rail}`} />
+                  )}
                   <div className="flex items-center pl-2.5 pr-1 pt-3">
                     <SpringCheck
                       ariaLabel={`选择容器 ${c.name}`}
@@ -543,7 +589,7 @@ export default function ContainersView({
                       className={`transition-opacity ${
                         checked || checkedIds.size > 0
                           ? 'opacity-100'
-                          : 'opacity-35 group-hover:opacity-100'
+                          : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
                       }`}
                     />
                   </div>
@@ -554,46 +600,45 @@ export default function ContainersView({
                   >
                     <div className="flex items-center gap-2">
                       <span className={`h-2 w-2 shrink-0 rounded-full ${st.dot}`} />
-                      <span
-                        className={`truncate text-[13px] font-semibold ${
-                          selected ? 'text-slate-900' : 'text-slate-800'
-                        }`}
-                      >
+                      <span className="truncate text-sm font-medium text-fg">
                         {c.name}
                       </span>
                       {c.abnormal && (
-                        <span className="ml-auto shrink-0 rounded bg-rose-50 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-rose-600 ring-1 ring-inset ring-rose-200">
+                        <span className="ml-auto shrink-0 rounded-sm bg-danger-soft px-1.5 py-0.5 text-caption font-medium leading-none text-danger-fg ring-1 ring-inset ring-danger-border">
                           {st.label}
                         </span>
                       )}
                     </div>
 
                     <div className="mt-1 flex items-center gap-1.5 pl-4">
-                      <span className="font-mono-code truncate rounded bg-slate-100/90 px-1.5 py-0.5 text-[11px] text-slate-600">
+                      <span className="font-mono-code truncate rounded-sm bg-sunken px-1.5 py-0.5 text-caption text-fg-2">
                         {shortImage(c.image)}
                       </span>
                       {portChip && (
-                        <span className="font-mono-code shrink-0 rounded bg-blue-50 px-1.5 py-0.5 text-[11px] font-medium text-[#2563EB]">
+                        <span className="font-mono-code shrink-0 rounded-sm bg-sunken px-1.5 py-0.5 text-caption font-medium text-fg-2">
                           {portChip}
                         </span>
                       )}
                     </div>
 
-                    <div className="mt-1 truncate pl-4 text-[11px] text-slate-500">
+                    <div className="mt-1 truncate pl-4 text-caption text-fg-3">
                       {c.status}
                     </div>
                   </button>
                 </div>
+                </AnimatedListItem>
               );
             })
           )}
         </div>
+        <GradualBlur scrollRef={listScrollRef} position="both" size={24} fadeColor="var(--surface-2)" />
+        </div>
       </aside>
 
-      <main className="flex min-w-0 flex-1 flex-col bg-white">
+      <main className="flex min-w-0 flex-1 flex-col bg-surface">
         {!selectedSummary ? (
           loadingContainers && containers.length === 0 ? (
-            <div className="flex h-full items-center justify-center gap-2 text-xs text-slate-400">
+            <div className="flex h-full items-center justify-center gap-2 text-xs text-fg-3">
               <LatticeLoader />
               <span>正在加载容器列表…</span>
             </div>
@@ -601,60 +646,42 @@ export default function ContainersView({
             <div className="relative flex h-full flex-col items-center justify-center overflow-hidden p-8">
               <BackdropLayer dotsOpacity={0.95} scanOpacity={0.9} />
               <EmptyHostHero
-                statusCode={connError ? (isLocal ? 'PIPE' : 'SSH') : undefined}
-                title={
-                  connError
-                    ? '尚未连接到 Docker 主机'
-                    : containers.length === 0
-                      ? '当前主机暂无容器'
-                      : '选择一个容器开始排查'
-                }
+                title={containers.length === 0 ? '当前主机暂无容器' : '选择一个容器开始排查'}
                 description={
-                  connError
-                    ? friendlyConnError(connError, isLocal)
-                    : containers.length === 0
-                      ? '点击下方「新建容器」一键拉起镜像，或切到左侧「编排」通过 Compose YAML 部署服务栈。'
-                      : '点击左侧容器即可查看实时日志、终端与配置，或切到左侧「日志」同屏聚合最多 12 个容器日志。'
+                  containers.length === 0
+                    ? '点击下方「新建容器」一键拉起镜像，或切到左侧「编排」通过 Compose YAML 部署服务栈。'
+                    : '点击左侧容器即可查看实时日志、终端与配置，或切到左侧「日志」同屏聚合最多 12 个容器日志。'
                 }
-                actionLabel={connError ? '添加远程 SSH 主机' : '新建容器'}
-                onAction={connError ? onAddServer : onOpenCreateContainer}
-                dangerAction={
-                  connError && onResetHostKey
-                    ? {
-                        label: '重置主机指纹',
-                        icon: <ShieldAlert className="h-3.5 w-3.5" />,
-                        onClick: onResetHostKey,
-                      }
-                    : undefined
-                }
+                actionLabel="新建容器"
+                onAction={onOpenCreateContainer}
               />
             </div>
           )
         ) : (
           <>
-            <div className="shrink-0 border-b border-[#DCE5F2] bg-white px-4 pt-2">
-              <div className="flex items-center justify-between gap-3 pb-2">
-                <div className="min-w-0 flex-1">
+            <div className="dv-module-header flex h-[88px] shrink-0 flex-col justify-between border-b border-line bg-surface px-4 pt-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0 flex-1 overflow-hidden">
                   <div className="flex items-center gap-2">
-                    <h1 className="truncate text-[15px] font-bold tracking-tight text-slate-900">
+                    <h1 className="truncate text-base font-semibold tracking-tight text-fg">
                       {selectedSummary.name}
                     </h1>
                     {activeBadge && (
                       <span
-                        className={`inline-flex h-5 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] border px-2 text-[11px] font-semibold ${activeBadge.badge}`}
+                        className={`inline-flex h-[22px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-sm border px-2 text-caption font-semibold leading-none ${activeBadge.badge}`}
                       >
-                        <span className={`h-1.5 w-1.5 rounded-full ${activeBadge.dot}`} />
-                        {activeBadge.label}
+                        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${activeBadge.dot}`} />
+                        <span className="leading-none">{activeBadge.label}</span>
                       </span>
                     )}
                     {detail?.oomKilled && (
-                      <span className="inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded-[4px] border border-rose-300 bg-rose-100 px-2 text-[11px] font-semibold text-rose-800">
+                      <span className="inline-flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-sm border border-danger-border bg-danger-soft px-2 text-caption font-semibold leading-none text-danger-fg">
                         OOM 强杀
                       </span>
                     )}
                   </div>
-                  <div className="mt-0.5 flex min-w-0 items-center gap-2 text-xs text-slate-500">
-                    <span title={selectedSummary.image} className="font-mono-code min-w-0 truncate rounded-[4px] bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600">
+                  <div className="mt-0.5 flex min-w-0 items-center gap-2 text-xs text-fg-3">
+                    <span title={selectedSummary.image} className="font-mono-code min-w-0 truncate rounded-sm bg-sunken px-1.5 py-0.5 text-xs text-fg-2">
                       {selectedSummary.image}
                     </span>
                     <button
@@ -679,10 +706,10 @@ export default function ContainersView({
                       type="button"
                       onClick={() => void runAction('start')}
                       disabled={actionLoading !== null}
-                      className="dv-btn-primary h-7 px-3"
+                      className="dv-btn-primary h-7 px-2.5 text-xs"
                     >
                       {actionLoading === 'start' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-                      启动
+                      <span>启动</span>
                     </button>
                   ) : (
                     <>
@@ -690,79 +717,94 @@ export default function ContainersView({
                         type="button"
                         onClick={() => void runAction('restart')}
                         disabled={actionLoading !== null}
-                        className="dv-btn-secondary h-7 px-2.5"
+                        className="dv-btn-secondary h-7 px-2.5 text-xs"
                       >
-                        {actionLoading === 'restart' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCw className="h-3.5 w-3.5 text-[#2563EB]" />}
-                        重启
+                        {actionLoading === 'restart' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCw className="h-3.5 w-3.5 text-fg-3" />}
+                        <span>重启</span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => void runAction('stop')}
+                      <FuseButton
+                        durationMs={1200}
+                        onComplete={() => void runAction('stop')}
                         disabled={actionLoading !== null}
-                        className="dv-btn-secondary h-7 px-2.5"
+                        title="点击启动 1.2s 停机倒计时（期间可再次点击取消）"
+                        className="dv-btn-secondary h-7 px-2.5 text-xs"
                       >
-                        {actionLoading === 'stop' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Square className="h-3.5 w-3.5 text-amber-600" />}
-                        停止
-                      </button>
+                        {actionLoading === 'stop' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Square className="h-3.5 w-3.5 text-warning-fg" />}
+                        <span>停止</span>
+                      </FuseButton>
                     </>
                   )}
                   <button
                     type="button"
                     onClick={() => void runAction('remove')}
                     disabled={actionLoading !== null}
-                    className="dv-btn-danger h-7 px-2.5"
+                    className="dv-btn-danger h-7 px-2.5 text-xs"
                   >
                     {actionLoading === 'remove' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
-                    删除
+                    <span>删除</span>
                   </button>
                 </div>
               </div>
 
-              <div role="tablist" aria-label="容器详情标签页" className="relative flex items-center gap-5">
-                {tabBar.ready && (
-                  <span
-                    aria-hidden="true"
-                    style={{
-                      width: `${tabBar.width}px`,
-                      transform: `translate3d(${tabBar.left}px, 0, 0)`,
-                    }}
-                    className="pointer-events-none absolute bottom-0 left-0 h-[2px] bg-[#2563EB] transition-[transform,width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
-                  />
-                )}
-                {([
-                  ['logs', '实时日志', FileText, '1'],
-                  ['terminal', '容器终端', SquareTerminal, '2'],
-                  ['overview', '概览与配置', Activity, '3'],
-                ] as const).map(([key, label, Icon, hotkey]) => {
-                  const active = tab === key;
-                  return (
-                    <button
-                      key={key}
-                      ref={(el) => {
-                        tabRefs.current[key] = el;
+              <div className="flex items-end justify-between gap-3">
+                <div role="tablist" aria-label="容器详情标签页" className="relative flex min-w-0 items-center gap-4">
+                  {tabBar.ready && (
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        width: `${tabBar.width}px`,
+                        transform: `translate3d(${tabBar.left}px, 0, 0)`,
                       }}
-                      id={`ctr-tab-${key}`}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      aria-controls={`ctr-panel-${key}`}
-                      onClick={() => onTabChange(key)}
-                      className={`relative inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap pb-1.5 text-xs font-semibold transition-colors ${
-                        active ? 'text-[#2563EB]' : 'text-slate-500 hover:text-slate-800'
-                      }`}
-                    >
-                      <Icon className="h-3.5 w-3.5" />
-                      {label}
-                      <kbd
-                        className={`ml-0.5 inline-flex h-[18px] items-center rounded px-1.5 font-mono-code text-[11px] ${
-                          active ? 'bg-blue-50 text-blue-600' : 'bg-slate-100 text-slate-500'
+                      className="pointer-events-none absolute bottom-0 left-0 h-[2px] bg-accent transition-[transform,width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+                    />
+                  )}
+                  {([
+                    ['logs', '实时日志', FileText, '1'],
+                    ['terminal', '容器终端', SquareTerminal, '2'],
+                    ['overview', '概览与配置', Activity, '3'],
+                  ] as const).map(([key, label, Icon, hotkey]) => {
+                    const active = tab === key;
+                    return (
+                      <button
+                        key={key}
+                        ref={(el) => {
+                          tabRefs.current[key] = el;
+                        }}
+                        id={`ctr-tab-${key}`}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        aria-controls={`ctr-panel-${key}`}
+                        onClick={() => onTabChange(key)}
+                        className={`relative inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap pb-1.5 text-xs font-semibold transition-colors ${
+                          active ? 'text-accent-fg' : 'text-fg-3 hover:text-fg'
                         }`}
                       >
-                        {hotkey}
-                      </kbd>
+                        <Icon className="h-3.5 w-3.5" />
+                        {label}
+                        <kbd
+                          className={`ml-0.5 hidden h-[18px] items-center rounded border px-1.5 font-mono-code text-xs lg:inline-flex ${
+                            active ? 'border-accent-border bg-accent-soft text-accent-fg' : 'border-transparent bg-sunken text-fg-3'
+                          }`}
+                        >
+                          {hotkey}
+                        </kbd>
+                      </button>
+                    );
+                  })}
+                </div>
+                {onOpenDatabase &&
+                  isDatabaseContainerImageOrPorts(selectedSummary.image, selectedSummary.ports) && (
+                    <button
+                      type="button"
+                      title="在数据库工作台中直连此 MySQL / Redis 容器"
+                      onClick={() => onOpenDatabase(selectedSummary.id)}
+                      className="dv-btn-tint-xs mb-1 shrink-0"
+                    >
+                      <Table2 className="h-3 w-3" />
+                      打开数据库
                     </button>
-                  );
-                })}
+                  )}
               </div>
             </div>
 
@@ -774,7 +816,11 @@ export default function ContainersView({
                       serverId={serverId}
                       containerId={selectedSummary.id}
                       containerName={selectedSummary.name}
+                      containerImage={selectedSummary.image}
+                      containerStatus={selectedSummary.status}
+                      aiTick={aiTick}
                       hotkeysDisabled={hotkeysDisabled}
+                      onOpenAISettings={onOpenAISettings}
                       onNotify={onNotify}
                     />
                   </div>
@@ -806,8 +852,12 @@ export default function ContainersView({
                       isLocal={isLocal}
                       detail={detail}
                       error={inspectError}
+                      tunnels={tunnels}
+                      onCreateTunnel={onCreateTunnel}
+                      onStopTunnel={onStopTunnel}
                       onRetry={() => setInspectTick((t) => t + 1)}
                       onOpenPath={onOpenFilePath}
+                      onOpenDatabase={onOpenDatabase}
                       onNotify={onNotify}
                     />
                   </div>

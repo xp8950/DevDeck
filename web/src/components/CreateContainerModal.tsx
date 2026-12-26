@@ -6,6 +6,13 @@ import { errorMessage } from '../utils';
 import InlineAlert from './InlineAlert';
 import Modal from './Modal';
 import Select from './Select';
+import Stepper, { type StepItem } from './fx/Stepper';
+
+const CREATE_STEPS: readonly StepItem[] = [
+  { id: 'base', label: '基础镜像' },
+  { id: 'storage', label: '端口与存储' },
+  { id: 'policy', label: '环境变量与策略' },
+];
 
 interface Props {
   open: boolean;
@@ -33,6 +40,7 @@ export default function CreateContainerModal({ open, serverId, onClose, onCreate
   const [networks, setNetworks] = useState<NetworkSummary[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [step, setStep] = useState(0);
   const mountedRef = useRef(true);
   const activeServerRef = useRef(serverId);
   const serverSeqRef = useRef(0);
@@ -63,6 +71,7 @@ export default function CreateContainerModal({ open, serverId, onClose, onCreate
     setPullAlways(false);
     setAutoStart(true);
     setError('');
+    setStep(0);
     api
       .listNetworks(serverId)
       .then((list) => {
@@ -128,10 +137,14 @@ export default function CreateContainerModal({ open, serverId, onClose, onCreate
       }}
     >
       <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col text-xs">
+        <div className="shrink-0 border-b border-line bg-surface-2/60 px-6 py-3">
+          <Stepper steps={CREATE_STEPS} activeIndex={step} onSelect={setStep} />
+        </div>
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-5">
+        {step === 0 && (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
-            <label htmlFor="ctr-name" className="mb-1 block text-xs font-semibold text-slate-700">容器名称（可选）</label>
+            <label htmlFor="ctr-name" className="mb-1 block text-xs font-semibold text-fg-2">容器名称（可选）</label>
             <input
               id="ctr-name"
               type="text"
@@ -143,7 +156,7 @@ export default function CreateContainerModal({ open, serverId, onClose, onCreate
           </div>
 
           <div>
-            <label htmlFor="ctr-image" className="mb-1 block text-xs font-semibold text-slate-700">镜像 *</label>
+            <label htmlFor="ctr-image" className="mb-1 block text-xs font-semibold text-fg-2">镜像 *</label>
             <input
               id="ctr-image"
               type="text"
@@ -156,7 +169,7 @@ export default function CreateContainerModal({ open, serverId, onClose, onCreate
           </div>
 
           <div>
-            <label htmlFor="ctr-restart" className="mb-1 block text-xs font-semibold text-slate-700">重启策略</label>
+            <label htmlFor="ctr-restart" className="mb-1 block text-xs font-semibold text-fg-2">重启策略</label>
             <Select
               id="ctr-restart"
               size="md"
@@ -173,7 +186,7 @@ export default function CreateContainerModal({ open, serverId, onClose, onCreate
           </div>
 
           <div>
-            <label htmlFor="ctr-network" className="mb-1 block text-xs font-semibold text-slate-700">加入网络</label>
+            <label htmlFor="ctr-network" className="mb-1 block text-xs font-semibold text-fg-2">加入网络</label>
             <Select
               id="ctr-network"
               size="md"
@@ -187,15 +200,17 @@ export default function CreateContainerModal({ open, serverId, onClose, onCreate
             />
           </div>
         </div>
+        )}
 
+        {step === 1 && (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
-            <label htmlFor="ctr-ports" className="mb-1 block text-xs font-semibold text-slate-700">
+            <label htmlFor="ctr-ports" className="mb-1 block text-xs font-semibold text-fg-2">
               端口映射（每行一条）
             </label>
             <textarea
               id="ctr-ports"
-              rows={2}
+              rows={4}
               placeholder={'8080:80/tcp\n8443:443'}
               value={portsText}
               onChange={(e) => setPortsText(e.target.value)}
@@ -204,12 +219,12 @@ export default function CreateContainerModal({ open, serverId, onClose, onCreate
           </div>
 
           <div>
-            <label htmlFor="ctr-volumes" className="mb-1 block text-xs font-semibold text-slate-700">
+            <label htmlFor="ctr-volumes" className="mb-1 block text-xs font-semibold text-fg-2">
               挂载卷（每行一条）
             </label>
             <textarea
               id="ctr-volumes"
-              rows={2}
+              rows={4}
               placeholder={'/data/nginx:/usr/share/nginx/html:ro\nmyvol:/var/lib/data'}
               value={volumesText}
               onChange={(e) => setVolumesText(e.target.value)}
@@ -217,14 +232,17 @@ export default function CreateContainerModal({ open, serverId, onClose, onCreate
             />
           </div>
         </div>
+        )}
 
+        {step === 2 && (
+        <>
         <div>
-          <label htmlFor="ctr-env" className="mb-1 block text-xs font-semibold text-slate-700">
+          <label htmlFor="ctr-env" className="mb-1 block text-xs font-semibold text-fg-2">
             环境变量（每行 KEY=VALUE）
           </label>
           <textarea
             id="ctr-env"
-            rows={2}
+            rows={4}
             placeholder={'TZ=Asia/Shanghai\nAPP_ENV=prod'}
             value={envText}
             onChange={(e) => setEnvText(e.target.value)}
@@ -232,13 +250,13 @@ export default function CreateContainerModal({ open, serverId, onClose, onCreate
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-6 text-slate-700">
+        <div className="flex flex-wrap items-center gap-6 text-fg-2">
           <label className="inline-flex cursor-pointer items-center gap-2">
             <input
               type="checkbox"
               checked={autoStart}
               onChange={(e) => setAutoStart(e.target.checked)}
-              className="h-3.5 w-3.5 rounded accent-[#2563EB]"
+              className="h-3.5 w-3.5 rounded accent-accent"
             />
             <span>创建后立即启动</span>
           </label>
@@ -247,23 +265,39 @@ export default function CreateContainerModal({ open, serverId, onClose, onCreate
               type="checkbox"
               checked={pullAlways}
               onChange={(e) => setPullAlways(e.target.checked)}
-              className="h-3.5 w-3.5 rounded accent-[#2563EB]"
+              className="h-3.5 w-3.5 rounded accent-accent"
             />
             <span>强制重新拉取最新镜像</span>
           </label>
         </div>
+        </>
+        )}
 
         {error && <InlineAlert message={error} />}
         </div>
 
-        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[#E7EEF7] bg-[#F7FAFE] px-5 py-3">
-          <button type="button" disabled={submitting} onClick={onClose} className="dv-btn-secondary">
-            取消
-          </button>
-          <button type="submit" disabled={submitting} className="dv-btn-primary">
-            {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            创建容器
-          </button>
+        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-line bg-surface-2 px-5 py-3">
+          <div className="flex items-center gap-2">
+            {step > 0 && (
+              <button type="button" disabled={submitting} onClick={() => setStep((s) => Math.max(0, s - 1))} className="dv-btn-secondary">
+                上一步
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <button type="button" disabled={submitting} onClick={onClose} className="dv-btn-secondary">
+              取消
+            </button>
+            {step < CREATE_STEPS.length - 1 && (
+              <button type="button" disabled={submitting} onClick={() => setStep((s) => Math.min(CREATE_STEPS.length - 1, s + 1))} className="dv-btn-secondary">
+                下一步
+              </button>
+            )}
+            <button type="submit" disabled={submitting} className="dv-btn-primary">
+              {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              创建容器
+            </button>
+          </div>
         </div>
       </form>
     </Modal>

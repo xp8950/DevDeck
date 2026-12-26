@@ -37,8 +37,15 @@ if ($Pkg.version -ne $Version) {
 
 # 2. Generate brand icons (.ico + PWA PNGs)
 Write-Host "==> Generating brand icons..." -ForegroundColor Cyan
-python -c "import PIL" 2>$null
-if ($LASTEXITCODE -ne 0) {
+$PrevEAP = $ErrorActionPreference
+try {
+    $ErrorActionPreference = 'Continue'
+    python -c "import PIL" *> $null
+    $PilExit = $LASTEXITCODE
+} finally {
+    $ErrorActionPreference = $PrevEAP
+}
+if ($PilExit -ne 0) {
     throw "Python with Pillow is required to generate icons (pip install pillow)."
 }
 python (Join-Path $Root 'scripts\generate-icon.py')
@@ -138,7 +145,15 @@ if ($LASTEXITCODE -ne 0) { throw "go-winres failed." }
 # 4. Build frontend bundle
 if (-not $SkipFrontend) {
     Write-Host "==> Building frontend..." -ForegroundColor Cyan
-    pnpm --dir (Join-Path $Root 'web') run build
+    $WebDir = Join-Path $Root 'web'
+    if (-not (Get-Command pnpm -ErrorAction SilentlyContinue)) {
+        throw "pnpm not found. Install pnpm (npm install -g pnpm) before building."
+    }
+    if (-not (Test-Path (Join-Path $WebDir 'node_modules'))) {
+        pnpm --dir $WebDir install --frozen-lockfile
+        if ($LASTEXITCODE -ne 0) { throw "Frontend dependency installation failed." }
+    }
+    pnpm --dir $WebDir run build
     if ($LASTEXITCODE -ne 0) { throw "Frontend build failed." }
 } elseif (-not (Test-Path (Join-Path $Root 'web\dist\index.html'))) {
     throw "web\dist\index.html not found; run without -SkipFrontend first."

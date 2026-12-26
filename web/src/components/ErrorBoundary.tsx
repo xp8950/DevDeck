@@ -33,13 +33,13 @@ export default class ErrorBoundary extends Component<Props, State> {
       return this.props.children;
     }
     return (
-      <div className="dv-grid-bg font-ui-sans flex h-full w-full items-center justify-center p-6 text-center">
-        <div className="dv-card w-full max-w-md px-7 py-7">
-          <div className="mx-auto mb-3.5 flex h-11 w-11 items-center justify-center rounded-[10px] border border-rose-200 bg-rose-50 text-rose-600">
+      <div className="dv-hero-backdrop font-ui-sans flex h-full w-full items-center justify-center p-6 text-center">
+        <div className="dv-card w-full max-w-md rounded-xl px-7 py-7 shadow-md">
+          <div className="mx-auto mb-3.5 flex h-10 w-10 items-center justify-center rounded-lg border border-danger-border bg-danger-soft text-danger-fg">
             <AlertCircle className="h-5 w-5" />
           </div>
-          <h3 className="text-[15px] font-bold tracking-tight text-slate-900">当前视图渲染异常</h3>
-          <p className="font-mono-code mt-1.5 break-all text-xs leading-relaxed text-slate-500">
+          <h3 className="text-base font-semibold text-fg">当前视图渲染异常</h3>
+          <p className="font-mono-code mt-1.5 break-all text-xs leading-relaxed text-fg-3">
             {this.state.message}
           </p>
           <button

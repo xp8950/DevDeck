@@ -56,7 +56,7 @@ func (s CleanStats) DroppedTotal() int {
 // 同时完整保留 INFO/WARN/ERR 及其多行异常堆栈，避免高频 DEBUG SQL 挤占有效内存窗口。
 type StreamFilter struct {
 	dropDebug     bool
-	inPEM         bool
+	pem           pemScrubber
 	lastEventDrop DropKind
 	hasKeptEvent  bool
 }
@@ -70,21 +70,8 @@ func NewStreamFilter(dropDebug bool) *StreamFilter {
 // 注意：空行与 PEM 正文自身按 DropBlank 跳过，但绝不覆盖前一条日志事件的丢弃状态（lastEventDrop），
 // 从而确保 Go panic（空行后紧跟 goroutine 1 [running]:）或带空行的多行异常堆栈完整保留。
 func (sf *StreamFilter) Keep(rawLine string) (bool, DropKind) {
-	cleaned := ansiRE.ReplaceAllString(rawLine, "")
-	if sf.inPEM {
-		if pemEndRE.MatchString(cleaned) {
-			sf.inPEM = false
-			return false, DropBlank
-		}
-		if pemBodyRE.MatchString(cleaned) {
-			return false, DropBlank
-		}
-		sf.inPEM = false
-	}
-	if pemBeginRE.MatchString(cleaned) && !pemEndRE.MatchString(cleaned) {
-		sf.inPEM = true
-	}
-	if strings.TrimSpace(cleaned) == "" {
+	cleaned, dropPEM := sf.pem.step(StripANSI(rawLine))
+	if dropPEM || strings.TrimSpace(cleaned) == "" {
 		return false, DropBlank
 	}
 	if stackLineRE.MatchString(cleaned) {
@@ -345,13 +332,6 @@ func matchesNoise(line string, regexes []*regexp.Regexp) bool {
 	return false
 }
 
-// Process 对日志执行清洗、脱敏、多行堆栈折叠、噪声过滤，并通过 Drain3 聚类。
-// 返回按严重级别与频次排序的聚类结果及丢弃行数。
-func Process(lines []RawLine, opts CleanOptions) ([]Cluster, int, error) {
-	clusters, stats, err := ProcessWithStats(lines, opts)
-	return clusters, stats.DroppedTotal(), err
-}
-
 // ProcessWithStats 对日志执行清洗、脱敏、多行堆栈折叠、噪声过滤与 Drain3 聚类，并返回详细的过滤拆分统计。
 func ProcessWithStats(lines []RawLine, opts CleanOptions) ([]Cluster, CleanStats, error) {
 	stats := CleanStats{TotalLines: len(lines)}
@@ -368,27 +348,11 @@ func ProcessWithStats(lines []RawLine, opts CleanOptions) ([]Cluster, CleanStats
 
 	events := make([]foldedEvent, 0, len(lines)/2)
 	lastEventDrop := DropNone
-	inPEM := false
+	var pem pemScrubber
 
 	for _, raw := range lines {
-		cleaned := ansiRE.ReplaceAllString(raw.Line, "")
-		if inPEM {
-			if pemEndRE.MatchString(cleaned) {
-				stats.DroppedBlank++
-				inPEM = false
-				continue
-			}
-			// 仅在看起来仍是 PEM 正文（base64 / 头部字段 / 空行）时丢弃，避免截断 PEM 吞掉后续正常日志。
-			if pemBodyRE.MatchString(cleaned) {
-				stats.DroppedBlank++
-				continue
-			}
-			inPEM = false
-		}
-		if pemBeginRE.MatchString(cleaned) && !pemEndRE.MatchString(cleaned) {
-			inPEM = true
-		}
-		if strings.TrimSpace(cleaned) == "" {
+		cleaned, dropPEM := pem.step(StripANSI(raw.Line))
+		if dropPEM || strings.TrimSpace(cleaned) == "" {
 			stats.DroppedBlank++
 			continue
 		}

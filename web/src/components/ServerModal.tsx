@@ -1,12 +1,21 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { KeyRound, Loader2, Lock, Plus, Server, ShieldAlert, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Copy, KeyRound, Loader2, Lock, Plus, Server, ShieldAlert, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import type { ConfirmFn, ServerInfo, ServerInput, ServerView } from '../types';
-import { errorMessage, isHostKeyMismatchError, transportLabel } from '../utils';
+import {
+  buildProxyJumpOptions,
+  cloneServerDraft,
+  errorMessage,
+  extractHostKeyMismatchAddr,
+  findProxyDependents,
+  isHostKeyMismatchError,
+  transportLabel,
+} from '../utils';
 import InlineAlert from './InlineAlert';
 import Modal from './Modal';
 import SecretInput from './SecretInput';
 import SegmentedControl from './SegmentedControl';
+import Select from './Select';
 
 interface Props {
   open: boolean;
@@ -29,6 +38,7 @@ const EMPTY_FORM: ServerInput = {
   privateKey: '',
   passphrase: '',
   socketPath: DEFAULT_SOCKET,
+  proxyServerId: '',
 };
 
 export default function ServerModal({
@@ -52,6 +62,7 @@ export default function ServerModal({
   const wasOpenRef = useRef(false);
   const formEpochRef = useRef(0);
   const testSeqRef = useRef(0);
+  const hostInputRef = useRef<HTMLInputElement>(null);
 
   const resetForm = (srv?: ServerView) => {
     formEpochRef.current++;
@@ -71,11 +82,38 @@ export default function ServerModal({
             privateKey: '',
             passphrase: '',
             socketPath: srv.socketPath || DEFAULT_SOCKET,
+            proxyServerId: srv.proxyServerId ?? '',
           }
         : EMPTY_FORM,
     );
     setError('');
     setTestResult(null);
+  };
+
+  const handleClone = (srv: ServerView) => {
+    formEpochRef.current++;
+    testSeqRef.current++;
+    const draft = cloneServerDraft(srv);
+    setEditingId(null);
+    setPortInput(String(draft.port));
+    setForm(draft);
+    setError('');
+    setTestResult(null);
+    requestAnimationFrame(() => {
+      hostInputRef.current?.focus();
+    });
+  };
+
+  const patchConnForm = (patch: Partial<ServerInput>) => {
+    testSeqRef.current++;
+    setTestResult(null);
+    setForm((f) => ({ ...f, ...patch }));
+  };
+
+  const updatePort = (val: string) => {
+    testSeqRef.current++;
+    setTestResult(null);
+    setPortInput(val);
   };
 
   const buildPayload = (): ServerInput => {
@@ -92,6 +130,7 @@ export default function ServerModal({
       user: form.user,
       authType: form.authType,
       socketPath: form.socketPath.trim() || DEFAULT_SOCKET,
+      proxyServerId: form.proxyServerId?.trim() || '',
     };
     if (form.authType === 'password') {
       base.password = form.password ?? '';
@@ -161,10 +200,16 @@ export default function ServerModal({
       setError(errorMessage(e));
       return;
     }
+    const target = extractHostKeyMismatchAddr(testResult?.text) ?? {
+      host: payload.host,
+      port: payload.port,
+      scopedKey: undefined,
+    };
+    const displayAddr = target.scopedKey ?? `${target.host}:${target.port}`;
     const epoch = formEpochRef.current;
     const ok = await onConfirm(
       '重置 SSH 主机指纹',
-      `将从本地 known_hosts 移除 ${payload.host}:${payload.port} 的旧指纹记录。请确认该服务器确实重装或更换过密钥（排除中间人攻击风险）后再继续。`,
+      `将从本地 known_hosts 移除 ${displayAddr} 的旧指纹记录。请确认该服务器确实重装或更换过密钥（排除中间人攻击风险）后再继续。`,
       { confirmLabel: '确认重置并重试', danger: true },
     );
     if (!ok || epoch !== formEpochRef.current) return;
@@ -172,7 +217,7 @@ export default function ServerModal({
     setError('');
     let resetOk = false;
     try {
-      await api.resetHostKeyByAddr(payload.host, payload.port);
+      await api.resetHostKeyByAddr(target.host, target.port, target.scopedKey);
       resetOk = true;
     } catch (e) {
       if (epoch === formEpochRef.current) {
@@ -232,12 +277,19 @@ export default function ServerModal({
   };
 
   const editingServer = editingId ? servers.find((s) => s.id === editingId) : undefined;
+  const serverById = useMemo(() => new Map(servers.map((s) => [s.id, s])), [servers]);
+  const usedAsProxyBy = useMemo(() => findProxyDependents(servers, editingId), [servers, editingId]);
+  const proxyOptions = useMemo(
+    () => buildProxyJumpOptions(servers, editingId, form.proxyServerId),
+    [servers, editingId, form.proxyServerId],
+  );
+  const showProxyField = proxyOptions.length > 1 || Boolean(form.proxyServerId) || usedAsProxyBy.length > 0;
 
   return (
     <Modal
       open={open}
       title="远程 SSH 主机管理"
-      subtitle="管理远程 SSH Docker 主机"
+      subtitle="SSH 凭据与密钥口令均经 AES-256-GCM 加密存储于本机"
       icon={<Server className="h-4 w-4" />}
       maxWidthClass="max-w-4xl"
       closeLabel="关闭主机管理弹窗"
@@ -246,14 +298,14 @@ export default function ServerModal({
         if (!busy) onClose();
       }}
     >
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:grid md:grid-cols-[248px_1fr]">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:grid md:grid-cols-[272px_1fr]">
         {/* 左侧主机列表栏 */}
-        <div className="max-md:max-h-[36vh] overflow-y-auto border-b border-[#DCE5F2] bg-[#F7FAFE] p-3 md:border-b-0 md:border-r">
+        <div className="max-md:max-h-[36vh] overflow-y-auto border-b border-line bg-surface-2 p-3 md:border-b-0 md:border-r">
           <button
             type="button"
             disabled={busy}
             onClick={() => resetForm()}
-            className="mb-3 flex h-8 w-full items-center justify-center gap-1.5 rounded-[6px] border border-dashed border-blue-400 bg-white text-xs font-semibold text-blue-700 transition hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
+            className="mb-3 flex h-8 w-full items-center justify-center gap-1.5 rounded-md border border-dashed border-accent/60 bg-surface text-xs font-semibold text-accent-fg transition hover:bg-accent-soft disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Plus className="h-3.5 w-3.5" />
             新增 SSH 主机
@@ -261,25 +313,26 @@ export default function ServerModal({
 
           <div className="space-y-1.5">
             {servers.length === 0 ? (
-              <div className="rounded-[8px] border border-[#E7EEF7] bg-white p-4 text-center text-xs text-slate-500">
+              <div className="rounded-md border border-line bg-surface p-4 text-center text-xs text-fg-3">
                 暂无已保存的远程主机
               </div>
             ) : (
               servers.map((srv) => {
                 const selected = editingId === srv.id;
+                const proxySrv = srv.proxyServerId ? serverById.get(srv.proxyServerId) : undefined;
                 return (
                   <div
                     key={srv.id}
-                    className={`relative rounded-[8px] border p-2.5 transition ${
+                    className={`group relative rounded-md border p-2.5 transition ${
                       selected
-                        ? 'border-blue-300 bg-white shadow-2xs'
-                        : 'border-[#E7EEF7] bg-white/70 hover:border-blue-200 hover:bg-white'
+                        ? 'border-accent-border bg-surface shadow-xs'
+                        : 'border-line bg-surface/70 hover:border-line-strong hover:bg-surface'
                     }`}
                   >
                     {selected && (
-                      <span className="absolute bottom-1 left-0 top-1 w-[3px] rounded-r bg-[#2563EB]" />
+                      <span className="absolute bottom-1 left-0 top-1 w-[3px] rounded-r bg-accent" />
                     )}
-                    <div className="flex items-start justify-between gap-2 pl-1">
+                    <div className="flex items-start justify-between gap-1.5 pl-1">
                       <button
                         type="button"
                         disabled={busy}
@@ -287,31 +340,57 @@ export default function ServerModal({
                         onClick={() => resetForm(srv)}
                         className="min-w-0 flex-1 text-left disabled:cursor-not-allowed disabled:opacity-60"
                       >
-                        <div className="truncate text-xs font-semibold text-slate-900">
+                        <div className="truncate text-xs font-semibold text-fg">
                           {srv.name}
                         </div>
-                        <div className="font-mono-code mt-0.5 truncate text-[11px] text-slate-500">
+                        <div
+                          title={`${srv.user}@${srv.host}:${srv.port}`}
+                          className="font-mono-code mt-0.5 truncate text-xs text-fg-3"
+                        >
                           {srv.user}@{srv.host}:{srv.port}
                         </div>
                       </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleDelete(srv)}
-                        title="删除"
-                        aria-label={`删除主机 ${srv.name}`}
-                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] text-slate-500 transition hover:bg-rose-50 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-40"
+                      <div
+                        className={`flex shrink-0 items-center gap-0.5 transition-opacity ${
+                          selected
+                            ? 'opacity-100'
+                            : 'pointer-events-none w-0 overflow-hidden opacity-0 group-hover:pointer-events-auto group-hover:w-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:w-auto group-focus-within:opacity-100'
+                        }`}
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleClone(srv)}
+                          title="克隆连接配置"
+                          aria-label={`克隆主机 ${srv.name} 配置`}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-3 transition hover:bg-accent-soft hover:text-accent-fg disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleDelete(srv)}
+                          title="删除"
+                          aria-label={`删除主机 ${srv.name}`}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-3 transition hover:bg-danger-soft hover:text-danger-fg disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
-                    <div className="mt-1.5 flex items-center gap-1 pl-1 text-[11px] text-slate-500">
+                    <div className="mt-1.5 flex items-center gap-1 pl-1 text-xs text-fg-3">
                       {srv.authType === 'key' ? (
-                        <KeyRound className="h-3 w-3 text-blue-600" />
+                        <KeyRound className="h-3 w-3 shrink-0 text-accent-fg" />
                       ) : (
-                        <Lock className="h-3 w-3 text-blue-600" />
+                        <Lock className="h-3 w-3 shrink-0 text-accent-fg" />
                       )}
-                      <span>{srv.authType === 'key' ? '私钥登录' : '密码登录'}</span>
+                      <span className="shrink-0">{srv.authType === 'key' ? '私钥登录' : '密码登录'}</span>
+                      {srv.proxyServerId && (
+                        <span className="truncate text-accent-fg" title={`经由跳板机: ${proxySrv?.name ?? srv.proxyServerId}`}>
+                          · 跳板: {proxySrv?.name ?? '已移除'}
+                        </span>
+                      )}
                     </div>
                   </div>
                 );
@@ -323,13 +402,13 @@ export default function ServerModal({
         {/* 右侧表单编辑栏（顶部表单滚动，底部操作栏固定） */}
         <form onSubmit={handleSave} className="flex min-h-0 flex-1 flex-col">
           <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-5">
-          <div className="border-b border-slate-100 pb-2 text-xs font-bold text-slate-700">
+          <div className="border-b border-line pb-2 text-xs font-semibold text-fg-2">
             {editingId ? `编辑主机 · ${editingServer?.name ?? ''}` : '添加 SSH 主机'}
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_116px]">
             <div className="sm:col-span-2">
-              <label htmlFor="srv-name" className="mb-1 block text-xs font-semibold text-slate-700">备注名称 *</label>
+              <label htmlFor="srv-name" className="mb-1 block text-xs font-semibold text-fg-2">备注名称 *</label>
               <input
                 id="srv-name"
                 type="text"
@@ -342,27 +421,28 @@ export default function ServerModal({
             </div>
 
             <div>
-              <label htmlFor="srv-host" className="mb-1 block text-xs font-semibold text-slate-700">主机 IP / 域名 *</label>
+              <label htmlFor="srv-host" className="mb-1 block text-xs font-semibold text-fg-2">主机 IP / 域名 *</label>
               <input
+                ref={hostInputRef}
                 id="srv-host"
                 type="text"
                 required
                 placeholder="例如：192.168.1.10"
                 value={form.host}
-                onChange={(e) => setForm((f) => ({ ...f, host: e.target.value }))}
+                onChange={(e) => patchConnForm({ host: e.target.value })}
                 className="dv-input font-mono-code h-9 w-full px-3"
               />
             </div>
 
             <div>
-              <label htmlFor="srv-port" className="mb-1 block text-xs font-semibold text-slate-700">SSH 端口</label>
+              <label htmlFor="srv-port" className="mb-1 block text-xs font-semibold text-fg-2">SSH 端口</label>
               <input
                 id="srv-port"
                 type="number"
                 min={1}
                 max={65535}
                 value={portInput}
-                onChange={(e) => setPortInput(e.target.value)}
+                onChange={(e) => updatePort(e.target.value)}
                 className="dv-input font-mono-code h-9 w-full px-3"
               />
             </div>
@@ -370,37 +450,62 @@ export default function ServerModal({
 
           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
             <div>
-              <label htmlFor="srv-user" className="mb-1 block text-xs font-semibold text-slate-700">SSH 用户名 *</label>
+              <label htmlFor="srv-user" className="mb-1 block text-xs font-semibold text-fg-2">SSH 用户名 *</label>
               <input
                 id="srv-user"
                 type="text"
                 required
                 placeholder="root"
                 value={form.user}
-                onChange={(e) => setForm((f) => ({ ...f, user: e.target.value }))}
+                onChange={(e) => patchConnForm({ user: e.target.value })}
                 className="dv-input font-mono-code h-9 w-full px-3"
               />
             </div>
 
             <div>
-              <label htmlFor="srv-socket" className="mb-1 block text-xs font-semibold text-slate-700">Docker 套接字路径</label>
+              <label htmlFor="srv-socket" className="mb-1 block text-xs font-semibold text-fg-2">Docker 套接字路径</label>
               <input
                 id="srv-socket"
                 type="text"
                 placeholder={DEFAULT_SOCKET}
                 value={form.socketPath}
-                onChange={(e) => setForm((f) => ({ ...f, socketPath: e.target.value }))}
+                onChange={(e) => patchConnForm({ socketPath: e.target.value })}
                 className="dv-input font-mono-code h-9 w-full px-3"
               />
             </div>
           </div>
 
+          {showProxyField && (
+            <div>
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <label htmlFor="srv-proxy" className="block text-xs font-semibold text-fg-2">
+                  SSH 跳板机（ProxyJump）
+                </label>
+                {usedAsProxyBy.length > 0 && (
+                  <span className="truncate text-xs text-fg-3">
+                    正作为「{usedAsProxyBy.map((s) => s.name).join('、')}」的跳板机
+                  </span>
+                )}
+              </div>
+              <Select
+                id="srv-proxy"
+                ariaLabel="SSH 跳板机"
+                size="md"
+                fullWidth
+                disabled={busy || usedAsProxyBy.length > 0}
+                value={form.proxyServerId ?? ''}
+                options={proxyOptions}
+                onChange={(proxyServerId) => patchConnForm({ proxyServerId })}
+              />
+            </div>
+          )}
+
           <fieldset>
-            <legend className="mb-1.5 block text-xs font-semibold text-slate-700">认证方式</legend>
+            <legend className="mb-1.5 block text-xs font-semibold text-fg-2">认证方式</legend>
             <SegmentedControl
               ariaLabel="SSH 认证方式"
               value={form.authType}
-              onChange={(t) => setForm((f) => ({ ...f, authType: t }))}
+              onChange={(t) => patchConnForm({ authType: t })}
               options={[
                 { value: 'password', label: '密码登录' },
                 { value: 'key', label: '私钥登录' },
@@ -410,8 +515,8 @@ export default function ServerModal({
 
           {form.authType === 'password' ? (
             <div>
-              <label htmlFor="srv-password" className="mb-1 block text-xs font-semibold text-slate-700">
-                SSH 密码 {editingServer?.hasPassword ? '（留空保留原密码）' : '*'}
+              <label htmlFor="srv-password" className="mb-1 block text-xs font-semibold text-fg-2">
+                SSH 密码 {!editingServer?.hasPassword && '*'}
               </label>
               <SecretInput
                 id="srv-password"
@@ -420,14 +525,19 @@ export default function ServerModal({
                 required={!editingServer?.hasPassword}
                 placeholder={editingServer?.hasPassword ? '••••••••' : '请输入 SSH 密码'}
                 ariaLabel="SSH 密码"
-                onChange={(password) => setForm((f) => ({ ...f, password }))}
+                onChange={(password) => patchConnForm({ password })}
               />
+              {editingServer?.hasPassword && (
+                <p className="mt-1 text-xs text-fg-3">
+                  留空保留原密码；修改连接地址、用户名或跳板机后测试连接需重新填写。
+                </p>
+              )}
             </div>
           ) : (
             <div className="space-y-3">
               <div>
-                <label htmlFor="srv-private-key" className="mb-1 block text-xs font-semibold text-slate-700">
-                  SSH 私钥（PEM / OpenSSH）{editingServer?.hasPrivateKey ? '（留空保留原私钥）' : '*'}
+                <label htmlFor="srv-private-key" className="mb-1 block text-xs font-semibold text-fg-2">
+                  SSH 私钥（PEM / OpenSSH）{!editingServer?.hasPrivateKey && '*'}
                 </label>
                 <textarea
                   id="srv-private-key"
@@ -439,19 +549,24 @@ export default function ServerModal({
                       : '-----BEGIN OPENSSH PRIVATE KEY-----\n...'
                   }
                   value={form.privateKey ?? ''}
-                  onChange={(e) => setForm((f) => ({ ...f, privateKey: e.target.value }))}
+                  onChange={(e) => patchConnForm({ privateKey: e.target.value })}
                   className="dv-input font-mono-code h-auto w-full resize-y px-3 py-2 text-xs"
                 />
+                {editingServer?.hasPrivateKey && (
+                  <p className="mt-1 text-xs text-fg-3">
+                    留空保留原私钥；修改连接地址、用户名或跳板机后测试连接需重新粘贴。
+                  </p>
+                )}
               </div>
               <div>
-                <label htmlFor="srv-passphrase" className="mb-1 block text-xs font-semibold text-slate-700">私钥口令（可选）</label>
+                <label htmlFor="srv-passphrase" className="mb-1 block text-xs font-semibold text-fg-2">私钥口令（可选）</label>
                 <SecretInput
                   id="srv-passphrase"
                   key={`${editingId ?? 'new'}-pass`}
                   value={form.passphrase ?? ''}
                   placeholder={editingServer?.hasPassphrase ? '••••••••' : '如私钥未加密可留空'}
                   ariaLabel="私钥口令"
-                  onChange={(passphrase) => setForm((f) => ({ ...f, passphrase }))}
+                  onChange={(passphrase) => patchConnForm({ passphrase })}
                 />
               </div>
             </div>
@@ -462,7 +577,7 @@ export default function ServerModal({
             <div className="space-y-2">
               <InlineAlert tone={testResult.ok ? 'success' : 'error'} message={testResult.text} />
               {!testResult.ok && isHostKeyMismatchError(testResult.text) && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-rose-200 bg-rose-50/70 px-3 py-2 text-xs text-rose-800">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-danger-border bg-danger-soft px-3 py-2 text-xs text-danger-fg">
                   <span>服务器重装或更换 SSH 密钥后，可清除本地旧指纹记录并重新验证。</span>
                   <button
                     type="button"
@@ -483,7 +598,7 @@ export default function ServerModal({
           )}
           </div>
 
-          <div className="flex shrink-0 items-center justify-between border-t border-[#E7EEF7] bg-[#F7FAFE] px-5 py-3">
+          <div className="flex shrink-0 items-center justify-between border-t border-line bg-surface-2 px-5 py-3">
             <button
               type="button"
               onClick={() => void handleTest()}

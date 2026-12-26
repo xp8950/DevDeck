@@ -3,8 +3,8 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
-	"log"
 	"mime"
 	"net/http"
 	"path"
@@ -19,6 +19,9 @@ import (
 func (s *Server) registerFileRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/servers/{id}/files", s.handleFileList)
 	mux.HandleFunc("GET /api/servers/{id}/files/download", s.handleFileDownload)
+	mux.HandleFunc("GET /api/servers/{id}/files/archive", s.handleFileArchiveDownload)
+	mux.HandleFunc("POST /api/servers/{id}/files/compress", s.handleFileCompress)
+	mux.HandleFunc("POST /api/servers/{id}/files/extract", s.handleFileExtract)
 	mux.HandleFunc("GET /api/servers/{id}/files/read", s.handleFileRead)
 	mux.HandleFunc("PUT /api/servers/{id}/files/write", s.handleFileWrite)
 	mux.HandleFunc("POST /api/servers/{id}/files/upload", s.handleFileUpload)
@@ -126,12 +129,112 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 		}
 		tw := &trackingResponseWriter{ResponseWriter: w}
 		if _, err := io.Copy(tw, rc); err != nil {
-			log.Printf("SFTP 流式下载中断 (%s): %v", resolved, err)
-			// 仅在上游 SFTP 读取失败且非本地取消下载时剔除共享连接，客户端断开下载不影响其他会话。
-			if tw.writeErr == nil && r.Context().Err() == nil {
-				s.maybeInvalidateClient(r.PathValue("id"), c, err)
+			if !tw.wrote {
+				w.Header().Del("Content-Type")
+				w.Header().Del("Cache-Control")
+				w.Header().Del("Content-Disposition")
+				w.Header().Del("Content-Length")
+				return err
 			}
+			s.abortStreamedDownload(r, tw, r.PathValue("id"), c, fmt.Sprintf("SFTP 流式下载中断 (%s)", resolved), err)
 		}
+		return nil
+	})
+}
+
+func (s *Server) handleFileArchiveDownload(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	singlePath := strings.TrimSpace(q.Get("path"))
+	dir := strings.TrimSpace(q.Get("dir"))
+	items := q["item"]
+
+	if singlePath != "" && dir == "" && len(items) == 0 {
+		cleaned := strings.TrimRight(singlePath, "/")
+		if cleaned == "" || cleaned == "/" {
+			writeError(w, http.StatusBadRequest, "不支持直接打包下载整个根目录 /")
+			return
+		}
+		dir = path.Dir(cleaned)
+		items = []string{path.Base(cleaned)}
+	}
+	if dir == "" || len(items) == 0 {
+		writeError(w, http.StatusBadRequest, "缺少待打包目录 dir 或文件项 item")
+		return
+	}
+
+	s.withSFTPClient(w, r, 60*time.Minute, func(ctx context.Context, c *docker.Client) error {
+		filename, streamFn, err := c.PrepareArchiveDownload(ctx, dir, items)
+		if err != nil {
+			return err
+		}
+		cd := mime.FormatMediaType("attachment", map[string]string{"filename": filename})
+		if cd == "" {
+			cd = `attachment; filename="archive.tar.gz"`
+		}
+		w.Header().Set("Content-Type", "application/gzip")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Disposition", cd)
+
+		tw := &trackingResponseWriter{ResponseWriter: w}
+		if err := streamFn(tw); err != nil {
+			if !tw.wrote {
+				w.Header().Del("Content-Type")
+				w.Header().Del("Cache-Control")
+				w.Header().Del("Content-Disposition")
+				return err
+			}
+			s.abortStreamedDownload(r, tw, r.PathValue("id"), c, fmt.Sprintf("流式打包下载中断 (%s)", dir), err)
+		}
+		return nil
+	})
+}
+
+func (s *Server) handleFileCompress(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Dir         string   `json:"dir"`
+		Names       []string `json:"names"`
+		ArchiveName string   `json:"archiveName"`
+		Overwrite   bool     `json:"overwrite"`
+	}
+	if !decodeJSON(w, r, 128<<10, &body) {
+		return
+	}
+	if strings.TrimSpace(body.Dir) == "" {
+		writeError(w, http.StatusBadRequest, "所在目录 dir 不能为空")
+		return
+	}
+	s.withSFTPClient(w, r, 30*time.Minute, func(ctx context.Context, c *docker.Client) error {
+		entry, err := c.CreateRemoteArchive(ctx, body.Dir, body.Names, body.ArchiveName, body.Overwrite)
+		if err != nil {
+			return err
+		}
+		writeJSON(w, http.StatusCreated, entry)
+		return nil
+	})
+}
+
+func (s *Server) handleFileExtract(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path      string `json:"path"`
+		TargetDir string `json:"targetDir"`
+		Overwrite bool   `json:"overwrite"`
+	}
+	if !decodeJSON(w, r, 64<<10, &body) {
+		return
+	}
+	if strings.TrimSpace(body.Path) == "" {
+		writeError(w, http.StatusBadRequest, "压缩包路径 path 不能为空")
+		return
+	}
+	s.withSFTPClient(w, r, 30*time.Minute, func(ctx context.Context, c *docker.Client) error {
+		count, err := c.ExtractRemoteArchive(ctx, body.Path, body.TargetDir, body.Overwrite)
+		if err != nil {
+			return err
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":    "ok",
+			"extracted": count,
+		})
 		return nil
 	})
 }
@@ -355,10 +458,54 @@ func (s *Server) handleFileDeleteBatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "单次最多支持批量删除 500 项")
 		return
 	}
+	serverID := r.PathValue("id")
 	s.withSFTPClient(w, r, 30*time.Minute, func(ctx context.Context, c *docker.Client) error {
-		res := c.DeleteFiles(ctx, body.Paths, body.Recursive)
-		for _, f := range res.Failed {
-			s.maybeInvalidateClient(r.PathValue("id"), c, errors.New(f.Error))
+		res := docker.FileDeleteBatchResult{
+			Deleted: make([]string, 0, len(body.Paths)),
+			Failed:  make([]docker.FileDeleteFailure, 0),
+		}
+		seen := make(map[string]struct{}, len(body.Paths))
+		for _, raw := range body.Paths {
+			if strings.TrimSpace(raw) == "" {
+				continue
+			}
+			dedupKey := raw
+			if strings.HasPrefix(raw, "/") {
+				dedupKey = path.Clean(raw)
+			} else if raw != "~" {
+				dedupKey = strings.TrimRight(raw, "/")
+			}
+			if _, dup := seen[dedupKey]; dup {
+				continue
+			}
+			seen[dedupKey] = struct{}{}
+
+			if err := ctx.Err(); err != nil {
+				res.Failed = append(res.Failed, docker.FileDeleteFailure{
+					Path:  dedupKey,
+					Error: "操作已取消或超时",
+				})
+				continue
+			}
+			if err := c.DeleteFile(ctx, raw, body.Recursive); err != nil {
+				if ctx.Err() == nil {
+					s.maybeInvalidateClient(serverID, c, err)
+				}
+				var badInput *docker.BadInputError
+				code := ""
+				msg := friendlyError(err)
+				if errors.As(err, &badInput) {
+					code = badInput.Code
+					msg = friendlyErrorMessage(badInput.Message)
+				}
+				res.Failed = append(res.Failed, docker.FileDeleteFailure{
+					Path:  dedupKey,
+					Error: msg,
+					Code:  code,
+				})
+				continue
+			}
+			res.Deleted = append(res.Deleted, dedupKey)
 		}
 		writeJSON(w, http.StatusOK, res)
 		return nil

@@ -1,19 +1,30 @@
+/**
+ * Adapted from React Bits — Hold Button (Micro)
+ * Source: https://reactbits.dev/micro/hold-button
+ * Press-and-hold confirmation with progress ring and fill bar.
+ */
 import { useEffect, useRef, useState } from 'react';
+import { useFxLevel } from './useFxLevel';
 
 interface Props {
   label: string;
   duration?: number;
   className?: string;
+  disabled?: boolean;
   onComplete: () => void;
 }
 
-/** 借鉴 React Bits HoldButton：按住填充完成后触发高危操作，松开立即取消并回弹。 */
+const RING_R = 6;
+const RING_C = 2 * Math.PI * RING_R;
+
 export default function HoldButton({
   label,
-  duration = 700,
+  duration = 800,
   className = '',
+  disabled = false,
   onComplete,
 }: Props) {
+  const { enabled } = useFxLevel();
   const [holding, setHolding] = useState(false);
   const timerRef = useRef<number>(0);
   const firedRef = useRef(false);
@@ -32,7 +43,11 @@ export default function HoldButton({
   }, []);
 
   const start = () => {
-    if (firedRef.current || timerRef.current) return;
+    if (disabled || firedRef.current || timerRef.current) return;
+    if (!enabled) {
+      onComplete();
+      return;
+    }
     setHolding(true);
     timerRef.current = window.setTimeout(() => {
       timerRef.current = 0;
@@ -45,13 +60,14 @@ export default function HoldButton({
   return (
     <button
       type="button"
-      title={`按住 ${(duration / 1000).toFixed(1)} 秒确认`}
+      disabled={disabled}
+      title={enabled ? `按住 ${(duration / 1000).toFixed(1)} 秒确认` : label}
       onPointerDown={(e) => {
-        if (e.button !== 0) return;
+        if (e.button !== 0 || disabled) return;
         try {
           e.currentTarget.setPointerCapture(e.pointerId);
         } catch {
-          // 忽略合成事件或已丢失指针的捕获异常。
+          // 忽略合成事件异常
         }
         start();
       }}
@@ -59,7 +75,7 @@ export default function HoldButton({
       onPointerCancel={cancel}
       onPointerLeave={cancel}
       onKeyDown={(e) => {
-        if (e.repeat || e.nativeEvent.isComposing) return;
+        if (e.repeat || e.nativeEvent.isComposing || disabled) return;
         if (e.key === ' ' || e.key === 'Enter') {
           e.preventDefault();
           start();
@@ -77,12 +93,40 @@ export default function HoldButton({
           transform: holding ? 'scaleX(1)' : 'scaleX(0)',
           transition: holding
             ? `transform ${duration}ms linear`
-            : 'transform 160ms cubic-bezier(0.22, 1, 0.36, 1)',
+            : 'transform 160ms var(--ease-out)',
         }}
         className="pointer-events-none absolute inset-0 origin-left bg-black/25"
       />
-      <span className="relative z-10 whitespace-nowrap">
-        {holding ? '继续按住…' : `按住 · ${label}`}
+      <span className="relative z-10 inline-flex items-center gap-1.5 whitespace-nowrap">
+        {enabled && (
+          <svg viewBox="0 0 16 16" className="h-3.5 w-3.5 -rotate-90 shrink-0" aria-hidden="true">
+            <circle
+              cx="8"
+              cy="8"
+              r={RING_R}
+              fill="none"
+              stroke="rgba(255,255,255,0.3)"
+              strokeWidth="2"
+            />
+            <circle
+              cx="8"
+              cy="8"
+              r={RING_R}
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeDasharray={RING_C}
+              style={{
+                strokeDashoffset: holding ? 0 : RING_C,
+                transition: holding
+                  ? `stroke-dashoffset ${duration}ms linear`
+                  : 'stroke-dashoffset 160ms var(--ease-out)',
+              }}
+            />
+          </svg>
+        )}
+        <span>{holding ? '继续按住…' : enabled ? `按住 · ${label}` : label}</span>
       </span>
     </button>
   );

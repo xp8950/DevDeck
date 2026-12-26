@@ -1,29 +1,313 @@
 @import "tailwindcss";
 
-:root {
+/* ═══════════════════════════════════════════════════════════════════════════
+   DevDeck Design System Tokens (§2 Light & Dark Theme Base)
+   Linear / Vercel Dashboard / Raycast inspired precision tool palette
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+:root,
+:root[data-theme="light"] {
   color-scheme: light;
-  --dv-ink: #0f172a;
-  --dv-blue: #2563eb;
-  --dv-blue-hover: #1d4ed8;
-  --dv-canvas: #f4f8ff;
-  --dv-line: #d4e2f4;
-  --dv-radius-ctrl: 6px;
-  --dv-radius-card: 8px;
-  --dv-header-h: 44px;
-  --dv-footer-h: 40px;
-  --dv-page-max: 1560px;
+
+  /* Surface & Structure (Neutral cool grays) */
+  --bg: #F6F7F9;
+  --surface: #FFFFFF;
+  --surface-2: #FAFAFB;
+  --surface-sunken: #F1F2F5;
+  --line: #E6E8EC;
+  --line-strong: #D6D9DF;
+
+  /* Typography */
+  --fg: #0D1117;
+  --fg-2: #4B5260;
+  --fg-3: #8A909C;
+
+  /* Brand Accent & Unified 5-Hue Semantic Palette (Light Theme — harmonized saturation & >=5:1 fg contrast) */
+  --accent: #2563EB;
+  --accent-hover: #1D4ED8;
+  --accent-solid: #2563EB;
+  --accent-solid-hover: #1D4ED8;
+  --accent-fg: #1D4ED8;
+  --accent-border: rgba(37, 99, 235, 0.24);
+  --accent-soft: rgba(37, 99, 235, 0.08);
+  --accent-ring: rgba(37, 99, 235, 0.35);
+
+  /* Semantic Status Colors */
+  --success: #16A34A;
+  --success-solid: #15803D;
+  --success-solid-hover: #166534;
+  --success-soft: rgba(22, 163, 74, 0.09);
+  --success-border: rgba(22, 163, 74, 0.24);
+  --success-fg: #15803D;
+  --warning: #D97706;
+  --warning-solid: #B45309;
+  --warning-solid-hover: #92400E;
+  --warning-soft: rgba(217, 119, 6, 0.10);
+  --warning-border: rgba(217, 119, 6, 0.26);
+  --warning-fg: #B45309;
+  --danger: #DC2626;
+  --danger-solid: #DC2626;
+  --danger-solid-hover: #B91C1C;
+  --danger-hover: #B91C1C;
+  --danger-soft: rgba(220, 38, 38, 0.08);
+  --danger-border: rgba(220, 38, 38, 0.24);
+  --danger-fg: #B91C1C;
+  --info: #0284C7;
+  --info-solid: #0369A1;
+  --info-solid-hover: #075985;
+  --info-soft: rgba(2, 132, 199, 0.09);
+  --info-border: rgba(2, 132, 199, 0.24);
+  --info-fg: #0369A1;
+
+  /* Overlays & Scrollbar */
+  --overlay: rgba(9, 11, 16, 0.45);
+  --scrollbar-thumb: #D1D5DE;
+  --scrollbar-thumb-hover: #AEB6C4;
+
+  /* Radius Scale (4 tiers only) */
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 12px;
+  --r-xl: 16px;
+
+  /* Neutral Shadow Scale */
+  --shadow-xs: 0 1px 2px rgba(16, 24, 40, 0.05);
+  --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.04), 0 1px 3px rgba(16, 24, 40, 0.06);
+  --shadow-md: 0 2px 4px -2px rgba(16, 24, 40, 0.06), 0 8px 16px -4px rgba(16, 24, 40, 0.08);
+  --shadow-lg: 0 12px 24px -6px rgba(16, 24, 40, 0.12), 0 24px 48px -12px rgba(16, 24, 40, 0.18);
+
+  /* Motion Tokens */
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --dur-fast: 120ms;
+  --dur-base: 180ms;
+  --dur-slow: 260ms;
+
+  /* Embedded Dark Terminal / Code Panel Tokens (always dark in both themes) */
+  --term-bg: #0D1014;
+  --term-surface: #13171D;
+  --term-surface-2: #1A2029;
+  --term-line: #232833;
+  --term-fg: #D7DAE0;
+  --term-fg-muted: #939CAD;
+  --term-cursor: #5B8CFF;
+  --term-selection: rgba(91, 140, 255, 0.25);
+  --term-black: #1B1F27;
+  --term-red: #E06C75;
+  --term-green: #7EC699;
+  --term-yellow: #E5C07B;
+  --term-blue: #61AFEF;
+  --term-magenta: #C678DD;
+  --term-cyan: #56B6C2;
+  --term-white: #ABB2BF;
+  --term-bright-black: #5C6370;
+  --term-bright-red: #F0808A;
+  --term-bright-green: #98D6AD;
+  --term-bright-yellow: #F0CE8E;
+  --term-bright-blue: #7CC2FA;
+  --term-bright-magenta: #D695EB;
+  --term-bright-cyan: #72CBD6;
+  --term-bright-white: #E6EDF3;
+
+  /* Layout & Legacy Compatibility Aliases */
+  --dv-header-h: 56px;
+  --dv-footer-h: 44px;
+  --dv-page-max: 1600px;
+  --dv-ink: var(--fg);
+  --dv-blue: var(--accent);
+  --dv-blue-hover: var(--accent-hover);
+  --dv-canvas: var(--bg);
+  --dv-line: var(--line);
+  --dv-radius-ctrl: var(--r-md);
+  --dv-radius-card: var(--r-lg);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #0B0C0F;
+  --surface: #121418;
+  --surface-2: #171A1F;
+  --surface-sunken: #0E1013;
+  --line: #23262D;
+  --line-strong: #2E323A;
+
+  --fg: #ECEEF1;
+  --fg-2: #A3A8B3;
+  --fg-3: #838A98;
+
+  /* Brand Accent & Unified 5-Hue Semantic Palette (Dark Theme — balanced luminous tones, no neon/pastel mismatch) */
+  --accent: #4F84F7;
+  --accent-hover: #709DF9;
+  --accent-solid: #2563EB;
+  --accent-solid-hover: #316CE6;
+  --accent-fg: #82AAFF;
+  --accent-border: rgba(130, 170, 255, 0.26);
+  --accent-soft: rgba(79, 132, 247, 0.13);
+  --accent-ring: rgba(79, 132, 247, 0.42);
+
+  --success: #2BB673;
+  --success-solid: #16A34A;
+  --success-solid-hover: #15803D;
+  --success-soft: rgba(43, 182, 115, 0.13);
+  --success-border: rgba(91, 208, 146, 0.26);
+  --success-fg: #5BD092;
+  --warning: #E59B2A;
+  --warning-solid: #C2780A;
+  --warning-solid-hover: #A16207;
+  --warning-soft: rgba(229, 155, 42, 0.13);
+  --warning-border: rgba(240, 182, 91, 0.26);
+  --warning-fg: #F0B65B;
+  --danger: #E05252;
+  --danger-solid: #C93333;
+  --danger-solid-hover: #B91C1C;
+  --danger-hover: #E96B6B;
+  --danger-soft: rgba(224, 82, 82, 0.13);
+  --danger-border: rgba(240, 138, 138, 0.26);
+  --danger-fg: #F08A8A;
+  --info: #38A3E8;
+  --info-solid: #0284C7;
+  --info-solid-hover: #0369A1;
+  --info-soft: rgba(56, 163, 232, 0.13);
+  --info-border: rgba(112, 191, 242, 0.26);
+  --info-fg: #70BFF2;
+
+  --overlay: rgba(0, 0, 0, 0.62);
+  --scrollbar-thumb: #2A2E37;
+  --scrollbar-thumb-hover: #3B414E;
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --shadow-md: 0 8px 20px -4px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --shadow-lg: 0 16px 40px -8px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+/* Tailwind v4 semantic utility mappings */
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-sunken: var(--surface-sunken);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-fg: var(--fg);
+  --color-fg-2: var(--fg-2);
+  --color-fg-3: var(--fg-3);
+
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-solid: var(--accent-solid);
+  --color-accent-solid-hover: var(--accent-solid-hover);
+  --color-accent-fg: var(--accent-fg);
+  --color-accent-border: var(--accent-border);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-ring: var(--accent-ring);
+
+  --color-success: var(--success);
+  --color-success-solid: var(--success-solid);
+  --color-success-solid-hover: var(--success-solid-hover);
+  --color-success-soft: var(--success-soft);
+  --color-success-border: var(--success-border);
+  --color-success-fg: var(--success-fg);
+  --color-warning: var(--warning);
+  --color-warning-solid: var(--warning-solid);
+  --color-warning-solid-hover: var(--warning-solid-hover);
+  --color-warning-soft: var(--warning-soft);
+  --color-warning-border: var(--warning-border);
+  --color-warning-fg: var(--warning-fg);
+  --color-danger: var(--danger);
+  --color-danger-solid: var(--danger-solid);
+  --color-danger-solid-hover: var(--danger-solid-hover);
+  --color-danger-hover: var(--danger-hover);
+  --color-danger-soft: var(--danger-soft);
+  --color-danger-border: var(--danger-border);
+  --color-danger-fg: var(--danger-fg);
+  --color-info: var(--info);
+  --color-info-solid: var(--info-solid);
+  --color-info-solid-hover: var(--info-solid-hover);
+  --color-info-soft: var(--info-soft);
+  --color-info-border: var(--info-border);
+  --color-info-fg: var(--info-fg);
+
+  --color-term-bg: var(--term-bg);
+  --color-term-surface: var(--term-surface);
+  --color-term-surface-2: var(--term-surface-2);
+  --color-term-line: var(--term-line);
+  --color-term-fg: var(--term-fg);
+  --color-term-muted: var(--term-fg-muted);
+
+  /* Typography scale (larger, crisp desktop readability) */
+  --text-caption: 0.75rem;
+  --text-caption--line-height: 1.0625rem;
+  --text-xs: 0.8125rem;
+  --text-xs--line-height: 1.25rem;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.375rem;
+  --text-base: 0.9375rem;
+  --text-base--line-height: 1.45rem;
+  --text-lg: 1.125rem;
+  --text-lg--line-height: 1.625rem;
+  --text-xl: 1.5rem;
+  --text-xl--line-height: 2rem;
+  --text-2xl: 2rem;
+  --text-2xl--line-height: 2.375rem;
+
+  /* Radius scale (4 exact steps) */
+  --radius-sm: var(--r-sm);
+  --radius-md: var(--r-md);
+  --radius-lg: var(--r-lg);
+  --radius-xl: var(--r-xl);
+
+  /* Shadow scale */
+  --shadow-xs: var(--shadow-xs);
+  --shadow-sm: var(--shadow-sm);
+  --shadow-md: var(--shadow-md);
+  --shadow-lg: var(--shadow-lg);
 }
 
 @layer base {
-  html,
+  /* Tailwind v4 所有 rem 工具类都基于 html 根字号；保持 16px 标准根字号，避免所有字号、图标与高度被等比缩小 12.5% */
+  html {
+    height: 100%;
+    margin: 0;
+    font-size: 16px;
+    background-color: var(--bg);
+    color: var(--fg);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
   body,
   #root {
     height: 100%;
     margin: 0;
-    background-color: var(--dv-canvas);
-    color: var(--dv-ink);
+    background-color: var(--bg);
+    color: var(--fg);
+    font-size: 14px;
+    line-height: 22px;
     font-family: "Inter", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* Smooth theme switch only during manual toggle */
+  html.dv-theme-transition,
+  html.dv-theme-transition *,
+  html.dv-theme-transition *::before,
+  html.dv-theme-transition *::after {
+    transition-property: background-color, border-color, color, fill, stroke !important;
+    transition-duration: var(--dur-base) !important;
+    transition-timing-function: var(--ease-out) !important;
+  }
+
+  h1,
+  h2,
+  h3 {
+    letter-spacing: -0.01em;
+  }
+
+  /* 统一 Lucide 图标描边粗细，消除全站图标视觉轻重不一 */
+  svg.lucide {
+    stroke-width: 1.75;
   }
 
   /* 隐藏 Edge/IE 原生密码显隐按钮，避免与自定义切换按钮冲突。 */
@@ -42,14 +326,14 @@
     cursor: pointer;
   }
 
-  /* 统一键盘焦点环，具体组件类可通过更高优先级覆写。 */
+  /* 统一键盘焦点环 */
   button:focus-visible,
   a:focus-visible,
   [role="button"]:focus-visible,
   [role="tab"]:focus-visible,
   [role="menuitem"]:focus-visible {
     outline: none;
-    box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px rgba(37, 99, 235, 0.45);
+    box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent-ring);
   }
 
   ::-webkit-scrollbar {
@@ -60,11 +344,11 @@
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: #c2d4ec;
+    background: var(--scrollbar-thumb);
     border-radius: 9999px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: #93b4dc;
+    background: var(--scrollbar-thumb-hover);
   }
 }
 
@@ -86,8 +370,10 @@
     font-family: "Inter", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   }
 
+  /* ── Unified Buttons (28 / 32 / 36 heights via h-7 / default / h-9) ── */
   .dv-btn-primary,
   .dv-btn-secondary,
+  .dv-btn-ghost,
   .dv-btn-tint,
   .dv-btn-danger,
   .dv-btn-danger-solid {
@@ -95,25 +381,44 @@
     align-items: center;
     justify-content: center;
     gap: 6px;
-    height: 32px;
-    padding: 0 12px;
-    border-radius: var(--dv-radius-ctrl);
-    font-size: 12px;
+    height: 36px;
+    padding: 0 14px;
+    border-radius: var(--r-md);
+    font-size: 14px;
+    line-height: 1;
     font-weight: 500;
     white-space: nowrap;
+    vertical-align: middle;
     border: 1px solid transparent;
-    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 100ms ease;
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      border-color var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out),
+      box-shadow var(--dur-fast) var(--ease-out),
+      transform var(--dur-fast) var(--ease-out);
   }
+  .dv-btn-primary > svg,
+  .dv-btn-secondary > svg,
+  .dv-btn-ghost > svg,
+  .dv-btn-tint > svg,
+  .dv-btn-danger > svg,
+  .dv-btn-danger-solid > svg {
+    flex-shrink: 0;
+  }
+
   .dv-btn-primary:focus-visible,
   .dv-btn-secondary:focus-visible,
+  .dv-btn-ghost:focus-visible,
   .dv-btn-tint:focus-visible,
   .dv-btn-danger:focus-visible,
   .dv-btn-danger-solid:focus-visible {
     outline: none;
-    box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px rgba(37, 99, 235, 0.45);
+    box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent-ring);
   }
+
   .dv-btn-primary:disabled,
   .dv-btn-secondary:disabled,
+  .dv-btn-ghost:disabled,
   .dv-btn-tint:disabled,
   .dv-btn-danger:disabled,
   .dv-btn-danger-solid:disabled {
@@ -122,57 +427,143 @@
   }
 
   .dv-btn-primary {
+    position: relative;
+    overflow: hidden;
     padding: 0 14px;
-    background-color: var(--dv-blue);
-    color: #ffffff;
-    font-weight: 600;
-    border-color: var(--dv-blue);
+    background-color: var(--accent-solid);
+    color: #FFFFFF;
+    font-weight: 500;
+    border-color: color-mix(in srgb, var(--accent-solid) 88%, #FFFFFF 12%);
+    box-shadow: var(--shadow-xs), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  }
+  .dv-btn-primary::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(
+      115deg,
+      transparent 28%,
+      rgba(255, 255, 255, 0.22) 50%,
+      transparent 72%
+    );
+    transform: translate3d(-120%, 0, 0);
+  }
+  :root:not([data-fx="off"]) .dv-btn-primary:hover:not(:disabled)::after {
+    animation: dv-btn-shine 620ms var(--ease-out) 1;
   }
   .dv-btn-primary:hover:not(:disabled) {
-    background-color: var(--dv-blue-hover);
-    border-color: var(--dv-blue-hover);
+    background-color: var(--accent-solid-hover);
+    border-color: var(--accent-solid-hover);
   }
   .dv-btn-primary:active:not(:disabled) {
-    transform: translateY(0.5px);
+    transform: scale(0.97);
   }
 
   .dv-btn-secondary {
-    background-color: #ffffff;
-    color: #334155;
-    border-color: var(--dv-line);
+    background-color: var(--surface);
+    color: var(--fg);
+    border-color: var(--line-strong);
+    box-shadow: var(--shadow-xs);
   }
   .dv-btn-secondary:hover:not(:disabled) {
-    border-color: var(--dv-blue);
-    background-color: #eff6ff;
-    color: var(--dv-blue);
+    background-color: var(--surface-2);
+    border-color: var(--line-strong);
+    color: var(--fg);
+  }
+  .dv-btn-secondary:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+
+  .dv-btn-ghost {
+    background-color: transparent;
+    color: var(--fg-2);
+    border-color: transparent;
+  }
+  .dv-btn-ghost:hover:not(:disabled) {
+    background-color: var(--surface-2);
+    color: var(--fg);
+  }
+  .dv-btn-ghost:active:not(:disabled) {
+    transform: scale(0.98);
   }
 
   .dv-btn-tint {
-    background-color: #eff6ff;
-    color: var(--dv-blue);
-    border-color: #bfdbfe;
-    font-weight: 600;
+    background-color: var(--accent-soft);
+    color: var(--accent-fg);
+    border-color: var(--accent-border);
+    font-weight: 500;
   }
   .dv-btn-tint:hover:not(:disabled) {
-    background-color: #dbeafe;
-    border-color: #93c5fd;
+    background-color: color-mix(in srgb, var(--accent) 20%, transparent);
+    border-color: color-mix(in srgb, var(--accent-fg) 42%, transparent);
+  }
+  .dv-btn-tint:active:not(:disabled) {
+    transform: scale(0.98);
   }
 
   .dv-btn-danger {
-    background-color: #ffffff;
-    color: #e11d48;
-    border-color: #fecdd3;
+    background-color: var(--surface);
+    color: var(--danger-fg);
+    border-color: color-mix(in srgb, var(--danger) 30%, var(--line));
+    box-shadow: var(--shadow-xs);
   }
   .dv-btn-danger:hover:not(:disabled) {
-    background-color: #fff1f2;
-    border-color: #fda4af;
+    background-color: var(--danger-soft);
+    border-color: color-mix(in srgb, var(--danger) 48%, var(--line));
+  }
+  .dv-btn-danger:active:not(:disabled) {
+    transform: scale(0.98);
   }
 
-  .dv-btn-sm {
-    height: 30px;
+  .dv-btn-danger-solid {
+    padding: 0 14px;
+    background-color: var(--danger-solid);
+    color: #FFFFFF;
+    font-weight: 500;
+    border-color: var(--danger-solid);
+    box-shadow: var(--shadow-xs), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  }
+  .dv-btn-danger-solid:hover:not(:disabled) {
+    background-color: var(--danger-solid-hover);
+    border-color: var(--danger-solid-hover);
+  }
+  .dv-btn-danger-solid:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+
+  /* 强制同高度按钮字号、行高与圆角完全一致，避免兄弟按钮出现 13px/14px 混用 */
+  .dv-btn-sm,
+  :is(.dv-btn-primary, .dv-btn-secondary, .dv-btn-ghost, .dv-btn-tint, .dv-btn-danger, .dv-btn-danger-solid).h-7 {
+    height: 28px;
     padding: 0 10px;
-    border-radius: var(--dv-radius-ctrl);
+    border-radius: var(--r-sm);
+    font-size: 13px;
+    line-height: 1;
+  }
+  :is(.dv-btn-primary, .dv-btn-secondary, .dv-btn-ghost, .dv-btn-tint, .dv-btn-danger, .dv-btn-danger-solid).h-6 {
+    height: 24px;
+    padding: 0 8px;
+    border-radius: var(--r-sm);
     font-size: 12px;
+    line-height: 1;
+  }
+  :is(.dv-btn-primary, .dv-btn-secondary, .dv-btn-ghost, .dv-btn-tint, .dv-btn-danger, .dv-btn-danger-solid).h-8 {
+    height: 32px;
+    border-radius: var(--r-md);
+    font-size: 13px;
+    line-height: 1;
+  }
+  :is(.dv-btn-primary, .dv-btn-secondary, .dv-btn-ghost, .dv-btn-tint, .dv-btn-danger, .dv-btn-danger-solid).h-9 {
+    height: 36px;
+    border-radius: var(--r-md);
+    font-size: 14px;
+    line-height: 1;
+  }
+  :is(.dv-btn-primary, .dv-btn-secondary, .dv-btn-ghost, .dv-btn-tint, .dv-btn-danger, .dv-btn-danger-solid).w-7,
+  :is(.dv-btn-primary, .dv-btn-secondary, .dv-btn-ghost, .dv-btn-tint, .dv-btn-danger, .dv-btn-danger-solid).w-8,
+  :is(.dv-btn-primary, .dv-btn-secondary, .dv-btn-ghost, .dv-btn-tint, .dv-btn-danger, .dv-btn-danger-solid).w-9 {
+    padding: 0;
   }
 
   .dv-btn-tint-xs {
@@ -182,19 +573,19 @@
     gap: 4px;
     height: 24px;
     padding: 0 8px;
-    border-radius: var(--dv-radius-ctrl);
-    border: 1px solid #bfdbfe;
-    background-color: #eff6ff;
-    color: var(--dv-blue);
-    font-size: 11px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--accent-border);
+    background-color: var(--accent-soft);
+    color: var(--accent-fg);
+    font-size: 12px;
+    line-height: 18px;
     font-weight: 500;
     white-space: nowrap;
     flex-shrink: 0;
-    transition: background-color 140ms ease, border-color 140ms ease;
+    transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
   }
   .dv-btn-tint-xs:hover:not(:disabled) {
-    background-color: #dbeafe;
-    border-color: #93c5fd;
+    background-color: color-mix(in srgb, var(--accent) 16%, transparent);
   }
   .dv-btn-tint-xs:disabled {
     cursor: not-allowed;
@@ -208,147 +599,136 @@
     gap: 4px;
     height: 28px;
     white-space: nowrap;
-    border-radius: var(--dv-radius-ctrl);
+    border-radius: var(--r-sm);
     padding: 0 8px;
     font-size: 12px;
+    line-height: 18px;
     font-weight: 500;
-    color: #e11d48;
-    transition: background-color 140ms ease;
+    color: var(--danger-fg);
+    transition: background-color var(--dur-fast) var(--ease-out);
   }
   .dv-btn-row-danger:focus-visible {
     outline: none;
-    box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px rgba(225, 29, 72, 0.35);
+    box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px color-mix(in srgb, var(--danger) 35%, transparent);
   }
   .dv-btn-row-danger:hover:not(:disabled) {
-    background-color: #fff1f2;
+    background-color: var(--danger-soft);
   }
   .dv-btn-row-danger:disabled {
     cursor: not-allowed;
     opacity: 0.4;
   }
 
-  .dv-btn-danger-solid {
-    padding: 0 14px;
-    background-color: #e11d48;
-    color: #ffffff;
-    font-weight: 600;
-    border-color: #e11d48;
-  }
-  .dv-btn-danger-solid:hover:not(:disabled) {
-    background-color: #be123c;
-    border-color: #be123c;
-  }
-
-  /* 利落卡片边框：1px 细线配轻微浮层阴影。 */
+  /* ── Cards & Panels (Unified Obsidian Hairline Bevel across ALL modules) ── */
   .dv-card {
-    border-radius: var(--dv-radius-card);
-    border: 1px solid var(--dv-line);
-    background-color: #ffffff;
-    box-shadow: 0 1px 2px rgba(37, 99, 235, 0.04);
+    border-radius: var(--r-lg);
+    border: 1px solid var(--line);
+    background-color: var(--surface);
+    box-shadow:
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.85),
+      var(--shadow-xs);
+  }
+  :root[data-theme="dark"] .dv-card {
+    border-color: rgba(255, 255, 255, 0.08);
+    box-shadow:
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.085),
+      0 4px 18px -4px rgba(0, 0, 0, 0.42);
   }
 
-  .dv-blueprint-frame {
-    background-color: var(--dv-line);
-    box-shadow: 0 1px 2px rgba(37, 99, 235, 0.05), 0 16px 36px -26px rgba(37, 99, 235, 0.24);
-    transition: box-shadow 180ms ease;
-  }
-  .dv-blueprint-frame:hover {
-    box-shadow: 0 1px 2px rgba(37, 99, 235, 0.08), 0 20px 42px -24px rgba(37, 99, 235, 0.3);
-  }
-
-  /* 纯 CSS 渐变绘制四角制图对位刻度（零额外 DOM 节点）。 */
-  .dv-blueprint-corners {
-    background-image:
-      linear-gradient(var(--dv-blue), var(--dv-blue)),
-      linear-gradient(var(--dv-blue), var(--dv-blue)),
-      linear-gradient(var(--dv-blue), var(--dv-blue)),
-      linear-gradient(var(--dv-blue), var(--dv-blue)),
-      linear-gradient(var(--dv-blue), var(--dv-blue)),
-      linear-gradient(var(--dv-blue), var(--dv-blue)),
-      linear-gradient(var(--dv-blue), var(--dv-blue)),
-      linear-gradient(var(--dv-blue), var(--dv-blue));
-    background-repeat: no-repeat;
-    background-size:
-      7px 1.5px, 1.5px 7px,
-      7px 1.5px, 1.5px 7px,
-      7px 1.5px, 1.5px 7px,
-      7px 1.5px, 1.5px 7px;
-    background-position:
-      top 0 left 0, top 0 left 0,
-      top 0 right 0, top 0 right 0,
-      bottom 0 left 0, bottom 0 left 0,
-      bottom 0 right 0, bottom 0 right 0;
-  }
-
-  /* 轻量蓝图制图网格线（主坐标间距 112px）。 */
-  .dv-blueprint-lines {
-    background-image:
-      linear-gradient(to right, rgba(37, 99, 235, 0.045) 1px, transparent 1px),
-      linear-gradient(to bottom, rgba(37, 99, 235, 0.045) 1px, transparent 1px);
-    background-size: 112px 112px;
-  }
-
-  /* 纯 GPU 合成的扫描线扫掠动画。 */
-  .dv-grid-scanline {
-    top: 0;
-    background: linear-gradient(
-      90deg,
-      transparent 0%,
-      rgba(37, 99, 235, 0.22) 24%,
-      rgba(56, 189, 248, 0.42) 50%,
-      rgba(37, 99, 235, 0.22) 76%,
-      transparent 100%
+  /* Unified module header strip with ultra-subtle dot-matrix tech texture */
+  .dv-module-header {
+    background-color: var(--surface);
+    background-image: radial-gradient(
+      color-mix(in srgb, var(--fg) 4%, transparent) 1px,
+      transparent 1px
     );
-    will-change: transform, opacity;
-    animation: dv-scanline 7.5s linear infinite;
+    background-size: 16px 16px;
+    border-bottom: 1px solid var(--line);
+  }
+  :root[data-theme="dark"] .dv-module-header {
+    background-image:
+      radial-gradient(rgba(147, 180, 255, 0.065) 1px, transparent 1px),
+      linear-gradient(180deg, rgba(91, 140, 255, 0.04) 0%, transparent 100%);
+    background-size: 16px 16px, 100% 100%;
+    border-bottom-color: rgba(255, 255, 255, 0.07);
   }
 
-  /* React Bits StarBorder 环绕流光边框（CSS @property 角度动画，零额外 DOM 与裁剪外溢）。 */
-  .dv-star-btn {
-    border: 1.5px solid transparent;
-    background:
-      linear-gradient(var(--dv-blue), var(--dv-blue)) padding-box,
-      conic-gradient(
-        from var(--dv-star-angle),
-        #60a5fa 0deg 255deg,
-        #38bdf8 298deg,
-        #e0f2fe 332deg,
-        #1d4ed8 360deg
-      ) border-box;
-    box-shadow: 0 2px 6px rgba(37, 99, 235, 0.2), 0 8px 20px -12px rgba(14, 165, 233, 0.45);
-    animation: dv-star-angle-spin 3.8s linear infinite;
+  .dv-call-chip-err {
+    animation: dv-chip-shake 320ms cubic-bezier(0.36, 0.07, 0.19, 0.97) 1;
   }
-  .dv-star-btn:hover:not(:disabled) {
-    background:
-      linear-gradient(var(--dv-blue-hover), var(--dv-blue-hover)) padding-box,
-      conic-gradient(
-        from var(--dv-star-angle),
-        #60a5fa 0deg 255deg,
-        #38bdf8 298deg,
-        #e0f2fe 332deg,
-        #1d4ed8 360deg
-      ) border-box;
+  @keyframes dv-chip-shake {
+    0%, 100% { transform: translate3d(0, 0, 0); }
+    20% { transform: translate3d(-4px, 0, 0); }
+    45% { transform: translate3d(4px, 0, 0); }
+    70% { transform: translate3d(-2px, 0, 0); }
+    88% { transform: translate3d(2px, 0, 0); }
   }
 
+  /* Clean canvas background (neutral, no blue dot matrix) */
   .dv-grid-bg {
-    background-color: var(--dv-canvas);
-    background-image: radial-gradient(rgba(37, 99, 235, 0.14) 1px, transparent 1px);
-    background-size: 20px 20px;
+    background-color: var(--bg);
   }
 
+  /* Subtle hero backdrop with gentle radial gradient + 3% film grain */
+  .dv-hero-backdrop {
+    background-color: var(--bg);
+    background-image:
+      radial-gradient(ellipse 68% 52% at 50% 0%, var(--accent-soft), transparent 72%),
+      url("data:image/svg+xml,%3Csvg viewBox='0 0 160 160' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.03'/%3E%3C/svg%3E");
+  }
+
+  /* ── Inputs ── */
   .dv-input {
     height: 32px;
-    border-radius: var(--dv-radius-ctrl);
-    border: 1px solid var(--dv-line);
-    background-color: #ffffff;
-    font-size: 12px;
-    color: var(--dv-ink);
-    transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+    border-radius: var(--r-md);
+    border: 1px solid var(--line-strong);
+    background-color: var(--surface);
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--fg);
+    transition:
+      border-color var(--dur-fast) var(--ease-out),
+      box-shadow var(--dur-fast) var(--ease-out),
+      background-color var(--dur-fast) var(--ease-out);
+  }
+  .dv-input::placeholder {
+    color: var(--fg-3);
+  }
+  .dv-input:hover:not(:disabled):not(:focus) {
+    border-color: color-mix(in srgb, var(--fg-3) 55%, var(--line-strong));
   }
   .dv-input:focus {
     outline: none;
-    border-color: var(--dv-blue);
-    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.16);
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-ring);
+  }
+  .dv-input:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+    background-color: var(--surface-sunken);
+  }
+
+  /* ── Embedded Dark Terminal / Code Panel ── */
+  .dv-term-panel {
+    background-color: var(--term-bg);
+    color: var(--term-fg);
+    border-color: var(--term-line);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  }
+
+  /* ── Table row helpers ── */
+  .dv-row-selected {
+    background-color: var(--accent-soft);
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+
+  .dv-row-dirty {
+    background-color: var(--warning-soft);
+    box-shadow: inset 2px 0 0 var(--warning);
+  }
+
+  .dv-thead-sticky {
+    box-shadow: inset 0 -1px 0 var(--line);
   }
 
   .dv-log-row {
@@ -356,43 +736,48 @@
     contain-intrinsic-size: 0 22px;
   }
 
-  .dv-stagger {
-    animation: dv-stagger-in 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+  /* ── Motion utilities ── */
+  .dv-view-in {
+    animation: dv-view-in var(--dur-base) var(--ease-out) both;
   }
 
   .dv-rise-in {
-    animation: dv-rise-in 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    animation: dv-popover-in var(--dur-fast) var(--ease-out) both;
+  }
+
+  .dv-modal-in {
+    animation: dv-modal-in var(--dur-slow) var(--ease-spring) both;
+  }
+
+  .dv-drawer-in-right {
+    animation: dv-drawer-right var(--dur-slow) var(--ease-out) both;
   }
 
   .dv-toast-in {
-    animation: dv-toast-in 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    animation: dv-toast-in var(--dur-base) var(--ease-out) both;
   }
 
   .dv-pulse {
     animation: dv-pulse-soft 1.8s ease-in-out infinite;
   }
 
-  /* React Bits ShinyText：纯 CSS GPU 合成微光文字扫掠（零 JS 开销）。 */
-  .dv-shiny-text {
-    background-image: linear-gradient(
-      110deg,
-      currentColor 35%,
-      #38bdf8 50%,
-      currentColor 65%
+  .dv-shimmer {
+    background: linear-gradient(
+      90deg,
+      var(--surface-sunken) 25%,
+      var(--surface-2) 50%,
+      var(--surface-sunken) 75%
     );
-    background-size: 220% 100%;
-    background-position: 120% 0;
-    -webkit-background-clip: text;
-    background-clip: text;
-    -webkit-text-fill-color: transparent;
-    animation: dv-shiny-sweep 3.8s linear infinite;
+    background-size: 200% 100%;
+    animation: dv-shimmer 1.4s ease-in-out infinite;
   }
 }
 
-@keyframes dv-stagger-in {
+/* ── Keyframes (transform / opacity / background-position only) ── */
+@keyframes dv-view-in {
   from {
-    opacity: 0.4;
-    transform: translate3d(0, 8px, 0);
+    opacity: 0;
+    transform: translate3d(0, 4px, 0);
   }
   to {
     opacity: 1;
@@ -400,43 +785,36 @@
   }
 }
 
-@keyframes dv-rise-in {
+@keyframes dv-popover-in {
   from {
-    opacity: 0.3;
-    transform: translate3d(0, 5px, 0);
+    opacity: 0;
+    transform: translate3d(0, -4px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes dv-modal-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes dv-drawer-right {
+  from {
+    opacity: 0;
+    transform: translate3d(16px, 0, 0);
   }
   to {
     opacity: 1;
     transform: translate3d(0, 0, 0);
-  }
-}
-
-@keyframes dv-scanline {
-  0% {
-    transform: translate3d(0, -10px, 0);
-    opacity: 0;
-  }
-  10% {
-    opacity: 0.85;
-  }
-  88% {
-    opacity: 0.65;
-  }
-  100% {
-    transform: translate3d(0, 100vh, 0);
-    opacity: 0;
-  }
-}
-
-@property --dv-star-angle {
-  syntax: '<angle>';
-  initial-value: 0deg;
-  inherits: false;
-}
-
-@keyframes dv-star-angle-spin {
-  to {
-    --dv-star-angle: 360deg;
   }
 }
 
@@ -449,12 +827,12 @@
   }
 }
 
-@keyframes dv-shiny-sweep {
-  from {
-    background-position: 130% 0;
+@keyframes dv-shimmer {
+  0% {
+    background-position: 200% 0;
   }
-  to {
-    background-position: -90% 0;
+  100% {
+    background-position: -200% 0;
   }
 }
 
@@ -497,10 +875,511 @@
   will-change: transform, opacity;
 }
 
+/* ── React Bits Round 2 FX utilities ── */
+.dv-glass-surface {
+  background-color: color-mix(in srgb, var(--surface) 92%, transparent);
+  backdrop-filter: blur(24px) saturate(1.5);
+  -webkit-backdrop-filter: blur(24px) saturate(1.5);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.04),
+    var(--shadow-lg);
+}
+:root[data-theme="light"] .dv-glass-surface {
+  background-color: color-mix(in srgb, var(--surface) 94%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    inset 0 0 0 1px rgba(16, 24, 40, 0.05),
+    var(--shadow-lg);
+}
+
+/* React Bits Specular Button: 指针跟随玻璃边缘高光 */
+.dv-btn-specular {
+  position: relative;
+  overflow: hidden;
+  --sp-x: 50%;
+  --sp-y: 0%;
+}
+.dv-btn-specular::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  opacity: 0;
+  background: radial-gradient(
+    90px circle at var(--sp-x) var(--sp-y),
+    rgba(255, 255, 255, 0.34),
+    transparent 65%
+  );
+  transition: opacity 180ms var(--ease-out);
+}
+:root:not([data-fx="off"]) .dv-btn-specular:hover:not(:disabled)::before {
+  opacity: 1;
+}
+:root[data-fx="off"] .dv-btn-specular::before {
+  display: none !important;
+}
+
+.dv-gradient-text-static {
+  background-image: linear-gradient(120deg, var(--fg) 30%, var(--accent) 78%, var(--info) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.dv-gradient-text-ai {
+  background-image: linear-gradient(
+    90deg,
+    var(--accent) 0%,
+    var(--info) 45%,
+    var(--accent) 100%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: dv-gradient-pan 6s ease-in-out infinite;
+}
+
+.dv-thought-shimmer {
+  background-image: linear-gradient(
+    90deg,
+    var(--fg-3) 0%,
+    var(--fg) 48%,
+    var(--fg-3) 100%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: dv-gradient-pan 2.1s linear infinite;
+}
+
+.dv-card-refresh-sweep {
+  position: relative;
+}
+.dv-card-refresh-sweep::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1.5px;
+  pointer-events: none;
+  z-index: 25;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--accent) 50%,
+    transparent 100%
+  );
+  transform-origin: left center;
+  animation: dv-top-sweep 760ms var(--ease-out) 1 both;
+}
+
+.dv-signal-ring {
+  animation: dv-signal-ripple 1.8s cubic-bezier(0.2, 0.8, 0.2, 1) infinite;
+}
+
+.dv-badge-bump {
+  animation: dv-bump 340ms var(--ease-spring) 1;
+}
+
+.dv-spin-once {
+  animation: dv-spin-once 460ms var(--ease-spring) 1;
+}
+
+.dv-row-error-flash {
+  animation: dv-error-flash 1.1s ease-out 1;
+}
+
+.dv-handle-flash-ok {
+  animation: dv-handle-ok 700ms var(--ease-out) 1;
+}
+
+.dv-handle-flash-err {
+  animation: dv-handle-err 700ms var(--ease-out) 1;
+}
+
+.dv-relay-flow {
+  stroke-dasharray: 5 7;
+  animation: dv-relay-dash 0.9s linear infinite;
+}
+
+.dv-token-fade-in {
+  animation: dv-token-in 120ms var(--ease-out) both;
+}
+
+/* ── Monochromatic Precision Dashboard Panel (Linear / Vercel / React Bits Default) ── */
+.dv-panel {
+  position: relative;
+  overflow: hidden;
+  border-radius: 14px;
+  background-color: var(--surface);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.85),
+    0 0 0 1px var(--line),
+    var(--shadow-xs);
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out);
+}
+:root[data-theme="dark"] .dv-panel {
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.1),
+    0 0 0 1px rgba(255, 255, 255, 0.08),
+    0 4px 20px -4px rgba(0, 0, 0, 0.45);
+}
+.dv-panel-hover:hover {
+  background-color: var(--surface-2);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.9),
+    0 0 0 1px var(--line-strong),
+    var(--shadow-sm);
+}
+:root[data-theme="dark"] .dv-panel-hover:hover {
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.13),
+    0 0 0 1px rgba(255, 255, 255, 0.15),
+    0 8px 28px -6px rgba(0, 0, 0, 0.6);
+}
+.dv-panel-alert {
+  box-shadow:
+    inset 0 1px 0 0 color-mix(in srgb, var(--danger) 30%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--danger) 42%, transparent),
+    0 4px 20px -4px color-mix(in srgb, var(--danger) 18%, transparent);
+}
+.dv-panel-stage {
+  background-color: color-mix(in srgb, var(--surface-sunken) 94%, transparent);
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--fg) 6%, transparent) 1px,
+    transparent 1px
+  );
+  background-size: 16px 16px;
+  border-bottom: 1px solid var(--line);
+}
+:root[data-theme="dark"] .dv-panel-stage {
+  background-color: rgba(6, 8, 12, 0.55);
+  background-image:
+    radial-gradient(rgba(147, 180, 255, 0.085) 1px, transparent 1px),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.015) 0%, rgba(0, 0, 0, 0.28) 100%);
+  background-size: 16px 16px, 100% 100%;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+.dv-hero-grid-bg {
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--accent) 12%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--accent) 12%, transparent) 1px, transparent 1px);
+  background-size: 36px 36px;
+  -webkit-mask-image: radial-gradient(ellipse 75% 85% at 88% 12%, #000 0%, rgba(0, 0, 0, 0.35) 55%, transparent 92%);
+  mask-image: radial-gradient(ellipse 75% 85% at 88% 12%, #000 0%, rgba(0, 0, 0, 0.35) 55%, transparent 92%);
+}
+:root[data-theme="light"] .dv-hero-grid-bg {
+  background-image:
+    linear-gradient(to right, rgba(37, 99, 235, 0.075) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(37, 99, 235, 0.075) 1px, transparent 1px);
+  background-size: 36px 36px;
+}
+.dv-hero-laser-bezel {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1.5px;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 25;
+}
+.dv-hero-laser-bezel::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -35%;
+  width: 38%;
+  height: 100%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--accent) 45%,
+    color-mix(in srgb, var(--info) 95%, #FFFFFF 30%) 65%,
+    transparent 100%
+  );
+  filter: drop-shadow(0 0 6px var(--accent));
+  animation: dv-bezel-sweep 5.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+@keyframes dv-bezel-sweep {
+  0% {
+    transform: translate3d(0%, 0, 0);
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.95;
+  }
+  58% {
+    transform: translate3d(360%, 0, 0);
+    opacity: 0.95;
+  }
+  70%, 100% {
+    transform: translate3d(360%, 0, 0);
+    opacity: 0;
+  }
+}
+:root[data-fx="off"] .dv-hero-laser-bezel::after {
+  animation: none;
+  display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dv-hero-laser-bezel::after {
+    animation: none;
+    display: none;
+  }
+}
+.dv-hero-spotlight {
+  background: radial-gradient(
+    540px circle at 82% -10%,
+    color-mix(in srgb, var(--accent) 18%, transparent),
+    transparent 62%
+  );
+}
+:root[data-theme="light"] .dv-hero-spotlight {
+  background: radial-gradient(
+    540px circle at 82% -10%,
+    rgba(37, 99, 235, 0.09),
+    transparent 62%
+  );
+}
+.dv-panel-pointer-glow {
+  background: radial-gradient(
+    360px circle at var(--p-x, 50%) var(--p-y, 50%),
+    color-mix(in srgb, var(--accent) 13%, transparent),
+    transparent 62%
+  );
+}
+:root[data-theme="light"] .dv-panel-pointer-glow {
+  background: radial-gradient(
+    360px circle at var(--p-x, 50%) var(--p-y, 50%),
+    rgba(37, 99, 235, 0.075),
+    transparent 62%
+  );
+}
+:root[data-theme="dark"] .dv-sidebar-active {
+  background-color: rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+:root[data-theme="light"] .dv-sidebar-active {
+  background-color: var(--surface);
+  box-shadow: var(--shadow-xs), 0 0 0 1px var(--line);
+}
+
+/* View Transitions radial theme reveal */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+.dv-vt-theme::view-transition-new(root) {
+  animation: dv-vt-reveal 440ms var(--ease-out) both;
+}
+
+@keyframes dv-btn-shine {
+  from {
+    transform: translate3d(-120%, 0, 0);
+  }
+  to {
+    transform: translate3d(120%, 0, 0);
+  }
+}
+
+@keyframes dv-gradient-pan {
+  0%, 100% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+}
+
+@keyframes dv-top-sweep {
+  0% {
+    opacity: 0;
+    transform: translate3d(-60%, 0, 0) scaleX(0.4);
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(60%, 0, 0) scaleX(0.6);
+  }
+}
+
+@keyframes dv-signal-ripple {
+  0% {
+    opacity: 0.75;
+    transform: scale(0.9);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.7);
+  }
+}
+
+@keyframes dv-bump {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.22);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes dv-spin-once {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes dv-error-flash {
+  0%, 50% {
+    background-color: var(--danger-soft);
+  }
+  25% {
+    background-color: color-mix(in srgb, var(--danger) 24%, transparent);
+  }
+  100% {
+    background-color: var(--danger-soft);
+  }
+}
+
+@keyframes dv-handle-ok {
+  0%, 100% {
+    background-color: var(--line-strong);
+  }
+  35% {
+    background-color: var(--success);
+    box-shadow: 0 0 10px color-mix(in srgb, var(--success) 60%, transparent);
+  }
+}
+
+@keyframes dv-handle-err {
+  0%, 100% {
+    background-color: var(--line-strong);
+  }
+  35% {
+    background-color: var(--danger);
+    box-shadow: 0 0 10px color-mix(in srgb, var(--danger) 60%, transparent);
+  }
+}
+
+@keyframes dv-relay-dash {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes dv-token-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes dv-vt-reveal {
+  from {
+    clip-path: circle(0px at var(--vt-x, 50%) var(--vt-y, 50%));
+  }
+  to {
+    clip-path: circle(var(--vt-r, 150vmax) at var(--vt-x, 50%) var(--vt-y, 50%));
+  }
+}
+
 @keyframes dv-toast-in {
   from {
     opacity: 0;
-    transform: translate3d(0, -10px, 0);
+    transform: translate3d(0, -8px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+/* ── React Bits: BorderGlow / AnimatedList / SquishSwitch ── */
+@property --bg-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 135deg;
+}
+.dv-border-glow {
+  --bg-angle: 135deg;
+  --bg-prox: 0;
+  --bg-glow-1: var(--accent);
+  --bg-glow-2: var(--info);
+  --bg-max-alpha: 0.85;
+  --bg-radius: var(--r-lg);
+}
+.dv-border-glow-ring {
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  padding: 1.5px;
+  z-index: 20;
+  background: conic-gradient(
+    from var(--bg-angle) at 50% 50%,
+    transparent 0deg,
+    color-mix(in srgb, var(--bg-glow-1) 88%, transparent) 42deg,
+    color-mix(in srgb, var(--bg-glow-2) 85%, transparent) 84deg,
+    transparent 132deg,
+    transparent 360deg
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: calc(var(--bg-prox) * var(--bg-max-alpha));
+  transition: opacity 220ms var(--ease-out);
+  will-change: opacity;
+}
+.dv-border-glow[data-intro="on"] .dv-border-glow-ring {
+  animation: dv-border-glow-intro 1.6s var(--ease-out) 1;
+}
+@keyframes dv-border-glow-intro {
+  0% {
+    opacity: 0;
+    --bg-angle: 0deg;
+  }
+  30% {
+    opacity: calc(var(--bg-max-alpha) * 0.72);
+  }
+  100% {
+    opacity: calc(var(--bg-prox) * var(--bg-max-alpha));
+    --bg-angle: 360deg;
+  }
+}
+
+.dv-list-item-in {
+  animation: dv-list-item-rise 280ms var(--ease-out) both;
+}
+@keyframes dv-list-item-rise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
   }
   to {
     opacity: 1;
@@ -508,28 +1387,109 @@
   }
 }
 
+.dv-squish-thumb[data-squish="right"] {
+  animation: dv-squish-right 260ms var(--ease-spring) 1;
+}
+.dv-squish-thumb[data-squish="left"] {
+  animation: dv-squish-left 260ms var(--ease-spring) 1;
+}
+@keyframes dv-squish-right {
+  0% {
+    transform: translate3d(2px, 0, 0) scale(1, 1);
+  }
+  42% {
+    transform: translate3d(13px, 0, 0) scale(1.28, 0.82);
+  }
+  76% {
+    transform: translate3d(19px, 0, 0) scale(0.92, 1.08);
+  }
+  100% {
+    transform: translate3d(18px, 0, 0) scale(1, 1);
+  }
+}
+@keyframes dv-squish-left {
+  0% {
+    transform: translate3d(18px, 0, 0) scale(1, 1);
+  }
+  42% {
+    transform: translate3d(7px, 0, 0) scale(1.28, 0.82);
+  }
+  76% {
+    transform: translate3d(1px, 0, 0) scale(0.92, 1.08);
+  }
+  100% {
+    transform: translate3d(2px, 0, 0) scale(1, 1);
+  }
+}
+
+:root[data-fx="off"] .dv-border-glow-ring {
+  display: none !important;
+}
+:root[data-fx="off"] .dv-list-item-in,
+:root[data-fx="off"] .dv-squish-thumb {
+  animation: none !important;
+}
+
+:root[data-fx="off"] .dv-gradient-text-ai,
+:root[data-fx="off"] .dv-thought-shimmer,
+:root[data-fx="off"] .dv-signal-ring,
+:root[data-fx="off"] .dv-card-refresh-sweep::before,
+:root[data-fx="off"] .dv-badge-bump,
+:root[data-fx="off"] .dv-spin-once,
+:root[data-fx="off"] .dv-relay-flow,
+:root[data-fx="off"] .dv-token-fade-in,
+:root[data-fx="off"] .dv-btn-primary::after {
+  animation: none !important;
+}
+:root[data-fx="off"] .dv-gradient-text-ai,
+:root[data-fx="off"] .dv-thought-shimmer {
+  background: none;
+  color: inherit;
+}
+:root[data-fx="off"] .dv-signal-ring,
+:root[data-fx="off"] .dv-card-refresh-sweep::before,
+:root[data-fx="off"] .dv-btn-primary::after {
+  display: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .dv-grid-scanline,
-  .dv-star-btn,
-  .dv-pulse,
+  .dv-view-in,
   .dv-rise-in,
+  .dv-modal-in,
+  .dv-drawer-in-right,
   .dv-toast-in,
-  .dv-stagger,
-  .dv-shiny-text,
+  .dv-pulse,
+  .dv-shimmer,
   .dv-indeterminate-bar,
-  .dv-lattice-dot {
-    animation: none;
+  .dv-lattice-dot,
+  .dv-gradient-text-ai,
+  .dv-thought-shimmer,
+  .dv-signal-ring,
+  .dv-card-refresh-sweep::before,
+  .dv-badge-bump,
+  .dv-spin-once,
+  .dv-row-error-flash,
+  .dv-handle-flash-ok,
+  .dv-handle-flash-err,
+  .dv-relay-flow,
+  .dv-token-fade-in,
+  .dv-btn-primary::after {
+    animation: none !important;
     opacity: 1;
     transform: none;
+  }
+  .dv-signal-ring,
+  .dv-card-refresh-sweep::before,
+  .dv-btn-primary::after {
+    display: none;
+  }
+  .dv-gradient-text-ai,
+  .dv-thought-shimmer {
+    background: none;
+    color: inherit;
   }
   .dv-indeterminate-bar {
     width: 100%;
     opacity: 0.65;
-  }
-  .dv-shiny-text {
-    -webkit-text-fill-color: currentColor;
-  }
-  .dv-grid-scanline {
-    display: none;
   }
 }

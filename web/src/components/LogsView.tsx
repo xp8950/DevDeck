@@ -1,20 +1,37 @@
-import { Fragment, memo, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownToLine,
+  Download,
   Pause,
   Play,
   PlugZap,
   ScrollText,
+  SlidersHorizontal,
   Trash2,
   WrapText,
   X,
 } from 'lucide-react';
 import { api } from '../api';
 import { useAutoScroll } from '../hooks/useAutoScroll';
+import { useClickOutside } from '../hooks/useClickOutside';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import { useLogFontSize } from '../hooks/useLogFontSize';
-import type { ContainerSummary, LogEntry, LogLevel } from '../types';
 import {
+  DEFAULT_AUTO_STREAMS,
+  computeReconnectDelayMs,
+  isSSHChannelLimitError,
+  shouldAutoReconnect,
+  suggestReducedStreamIds,
+} from '../logsReconnect';
+import {
+  formatMergedLogsExport,
+  mergeChronologicalLogBatch,
+  type SortableMergedLog,
+} from '../mergedLogs';
+import type { AutoRefreshSec, ContainerSummary, LogEntry } from '../types';
+import {
+  compileSearchRegex,
   detectLogLevel,
   extractLogDate,
   formatShortTime,
@@ -27,9 +44,12 @@ import {
   stripAnsi,
 } from '../utils';
 import DisconnectedState from './DisconnectedState';
+import EmptyState from './EmptyState';
+import GradualBlur from './fx/GradualBlur';
 import LogFontSizeControl from './LogFontSizeControl';
 import MultiSelectPopover, { type MultiSelectOption } from './MultiSelectPopover';
 import SearchInput from './SearchInput';
+import SegmentedControl from './SegmentedControl';
 
 interface Props {
   serverId: string;
@@ -39,32 +59,28 @@ interface Props {
   connected: boolean;
   connError: string;
   containers: ContainerSummary[];
+  initialStack?: string;
+  intentTick?: number;
+  autoRefreshSec?: AutoRefreshSec;
+  onPauseAutoRefresh?: () => void;
   onOpenContainer: (containerId: string) => void;
   onOpenServers: () => void;
   onRetry: () => void;
   onResetHostKey?: () => void;
 }
 
-interface MergedLine extends LogEntry {
-  id: number;
-  containerId: string;
-  containerName: string;
-  level: LogLevel;
-  stackTrace: boolean;
-  tsMs: number;
-  dateKey: string;
-}
+type MergedLine = SortableMergedLog;
 
 const MAX_LINES = 3000;
 const MAX_STREAMS = 12;
+const MAX_AUTO_RECONNECT_ATTEMPTS = 4;
+const STREAM_STAGGER_MS = 55;
 
 const TAG_PALETTE = [
-  'bg-blue-50 text-blue-700 border-blue-200',
-  'bg-sky-50 text-sky-700 border-sky-200',
-  'bg-indigo-50 text-indigo-700 border-indigo-200',
-  'bg-cyan-50 text-cyan-700 border-cyan-200',
-  'bg-slate-100 text-slate-700 border-slate-200',
-  'bg-teal-50 text-teal-700 border-teal-200',
+  'bg-accent-soft text-accent-fg border-accent-border',
+  'bg-info-soft text-info-fg border-info-border',
+  'bg-sunken text-fg-2 border-line',
+  'bg-success-soft text-success-fg border-success-border',
 ];
 
 function containerTagClass(containerId: string): string {
@@ -83,28 +99,28 @@ const MergedRow = memo(function MergedRow({
   const tagClass = containerTagClass(item.containerId);
   return (
     <div
-      className={`dv-log-row flex items-stretch transition-colors hover:bg-blue-50/55 ${
+      className={`dv-log-row flex items-stretch transition-colors hover:bg-surface-2 ${
         wrapLines ? 'w-full' : 'w-max min-w-full'
       } ${logRowToneClass(
         item.level,
         item.stackTrace,
       )}`}
     >
-      <span className="flex w-[100px] shrink-0 select-none items-start border-r border-[#E7EEF7] px-2 py-[3px] text-[11px] text-blue-700/80">
+      <span className="flex w-[100px] shrink-0 select-none items-start border-r border-line px-2 py-[3px] text-xs tabular-nums text-fg-3">
         {formatShortTime(item.ts)}
       </span>
-      <span className="flex w-[184px] shrink-0 items-start border-r border-[#E7EEF7] px-2 py-[2px]">
+      <span className="flex w-[184px] shrink-0 items-start border-r border-line px-2 py-[2px]">
         <button
           type="button"
           onClick={() => onOpen(item.containerId)}
           title={`跳转到容器 ${item.containerName}`}
-          className={`max-w-full truncate rounded-[4px] border px-1.5 py-[1px] text-[11px] font-semibold leading-4 hover:underline ${tagClass}`}
+          className={`max-w-full truncate rounded-sm border px-1.5 py-[1px] text-xs font-semibold leading-4 hover:underline ${tagClass}`}
         >
           {item.containerName}
         </button>
       </span>
       <span className="flex w-14 shrink-0 select-none items-start justify-center py-[3px]">
-        <span className={`rounded-[4px] px-1.5 text-[11px] font-bold leading-4 ${logLevelBadgeClass(item.level)}`}>
+        <span className={`rounded-sm px-1.5 text-xs font-semibold leading-4 ${logLevelBadgeClass(item.level)}`}>
           {item.level}
         </span>
       </span>
@@ -127,6 +143,10 @@ export default function LogsView({
   connected,
   connError,
   containers,
+  initialStack,
+  intentTick,
+  autoRefreshSec = 0,
+  onPauseAutoRefresh,
   onOpenContainer,
   onOpenServers,
   onRetry,
@@ -140,22 +160,34 @@ export default function LogsView({
   const [fontSize, setFontSize] = useLogFontSize();
   const [subscribedIds, setSubscribedIds] = useState<string[]>([]);
   const [userCleared, setUserCleared] = useState(false);
-  const [onlyErrors, setOnlyErrors] = useState(false);
+  const [levelFilter, setLevelFilter] = useState<'all' | 'ERR' | 'WARN'>('all');
   const [hideDebug, setHideDebug] = useState(false);
   const [wrapLines, setWrapLines] = useState(true);
   const [paused, setPaused] = useState(false);
   const [autoScroll, setAutoScroll] = useState(true);
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
+  const [useRegex, setUseRegex] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLDivElement>(null);
+  const closeMore = useCallback(() => setMoreOpen(false), []);
+  useEscapeKey(moreOpen, closeMore);
+  useClickOutside(moreRef, moreOpen, closeMore);
 
   const [lines, setLines] = useState<MergedLine[]>([]);
   const [activeCount, setActiveCount] = useState(0);
+  const [endedCount, setEndedCount] = useState(0);
+  const [droppedCount, setDroppedCount] = useState(0);
+  const [reconnectingCount, setReconnectingCount] = useState(0);
   const [connecting, setConnecting] = useState(false);
   const [streamError, setStreamError] = useState('');
+  const [channelLimitHit, setChannelLimitHit] = useState(false);
   const [reconnectTick, setReconnectTick] = useState(0);
 
   const seqRef = useRef(0);
   const batchRef = useRef<MergedLine[]>([]);
+  const lastTsByCtrRef = useRef<Map<string, number>>(new Map());
+  const pendingStackRef = useRef<string | null>(initialStack ?? null);
   const pausedRef = useRef(paused);
 
   const lastLineId = lines.length > 0 ? lines[lines.length - 1].id : 0;
@@ -166,25 +198,55 @@ export default function LogsView({
   }, [paused]);
 
   useEffect(() => {
+    if (initialStack) {
+      pendingStackRef.current = initialStack;
+    }
+  }, [initialStack, intentTick]);
+
+  useEffect(() => {
     setSubscribedIds([]);
     setUserCleared(false);
     setPaused(false);
     pausedRef.current = false;
+    pendingStackRef.current = null;
     setAutoScroll(true);
     setStreamError('');
+    setChannelLimitHit(false);
+    setEndedCount(0);
+    setDroppedCount(0);
+    setReconnectingCount(0);
     batchRef.current = [];
+    lastTsByCtrRef.current.clear();
     setLines([]);
   }, [serverId]);
 
-  // 默认自动勾选最多 MAX_STREAMS 个容器，除非用户已主动清空。
+  // 默认自动勾选最多 DEFAULT_AUTO_STREAMS (6) 个容器（避免首次打开即占满远端 OpenSSH MaxSessions 10；手动仍可选至 12 个）。
   useEffect(() => {
     if (!connected || allEligible.length === 0) return;
+    if (pendingStackRef.current) {
+      const targetStack = pendingStackRef.current;
+      const matched = allEligible
+        .filter((c) => c.stack === targetStack)
+        .slice(0, MAX_STREAMS)
+        .map((c) => c.id);
+      if (matched.length === 0 && retrying) {
+        return;
+      }
+      pendingStackRef.current = null;
+      setUserCleared(matched.length === 0);
+      setSubscribedIds(matched);
+      return;
+    }
     setSubscribedIds((cur) => {
       const valid = cur.filter((id) => allEligible.some((c) => c.id === id));
       if (valid.length > 0 || userCleared) return valid;
-      return allEligible.slice(0, MAX_STREAMS).map((c) => c.id);
+      const liveFirst = [
+        ...allEligible.filter((c) => c.state === 'running' || c.state === 'restarting'),
+        ...allEligible.filter((c) => c.state !== 'running' && c.state !== 'restarting'),
+      ];
+      return liveFirst.slice(0, DEFAULT_AUTO_STREAMS).map((c) => c.id);
     });
-  }, [connected, allEligible, userCleared]);
+  }, [connected, allEligible, userCleared, initialStack, intentTick, retrying]);
 
   // 使用稳定键值，避免手动刷新容器列表时断开现有 WebSocket。
   const subKey = useMemo(() => [...subscribedIds].sort().join(','), [subscribedIds]);
@@ -202,8 +264,13 @@ export default function LogsView({
   useEffect(() => {
     let disposed = false;
     batchRef.current = [];
+    lastTsByCtrRef.current.clear();
     setLines([]);
     setStreamError('');
+    setChannelLimitHit(false);
+    setEndedCount(0);
+    setDroppedCount(0);
+    setReconnectingCount(0);
     const ids = connected && subKey ? subKey.split(',') : [];
     if (ids.length === 0) {
       setActiveCount(0);
@@ -211,114 +278,214 @@ export default function LogsView({
       return;
     }
 
-    const sockets: WebSocket[] = [];
-    let openCnt = 0;
-    let pendingCnt = ids.length;
-    setConnecting(true);
-    const timer = window.setInterval(() => {
-      if (disposed || document.hidden || pausedRef.current || batchRef.current.length === 0) return;
+    const flushQueuedBatch = () => {
+      if (disposed || pausedRef.current || batchRef.current.length === 0) return;
       const take = batchRef.current.splice(0, batchRef.current.length);
-      setLines((prev) => {
-        const prevLastTs = prev.length > 0 ? prev[prev.length - 1].tsMs : 0;
-        const needsSort = take.some((l, i) => {
-          if (prevLastTs > 0 && l.tsMs === 0) return true;
-          if (l.tsMs > 0 && l.tsMs < prevLastTs) return true;
-          if (i > 0) {
-            const prevItem = take[i - 1];
-            if (prevItem.tsMs > 0 && l.tsMs === 0) return true;
-            if (l.tsMs > 0 && prevItem.tsMs > 0 && l.tsMs < prevItem.tsMs) return true;
-          }
-          return false;
-        });
-        const merged = prev.concat(take);
-        if (needsSort) {
-          merged.sort((a, b) => {
-            const aHas = a.tsMs > 0;
-            const bHas = b.tsMs > 0;
-            if (aHas !== bHas) return aHas ? 1 : -1;
-            if (aHas && a.tsMs !== b.tsMs) return a.tsMs - b.tsMs;
-            return a.id - b.id;
-          });
-        }
-        return merged.length > MAX_LINES ? merged.slice(-MAX_LINES) : merged;
-      });
+      setLines((prev) => mergeChronologicalLogBatch(prev, take, lastTsByCtrRef.current, MAX_LINES));
+    };
+
+    type SlotState = 'connecting' | 'open' | 'reconnecting' | 'ended' | 'dropped';
+    interface StreamSlot {
+      cid: string;
+      ws: WebSocket | null;
+      timer: number | null;
+      state: SlotState;
+      attempt: number;
+      channelLimited: boolean;
+      lastErr: string;
+    }
+
+    const slots: StreamSlot[] = ids.map((cid) => ({
+      cid,
+      ws: null,
+      timer: null,
+      state: 'connecting',
+      attempt: 0,
+      channelLimited: false,
+      lastErr: '',
+    }));
+
+    const syncCounts = () => {
+      if (disposed) return;
+      let openCnt = 0;
+      let endedCnt = 0;
+      let droppedCnt = 0;
+      let reconnCnt = 0;
+      let initPending = 0;
+      let anyLimited = false;
+      let firstErr = '';
+      for (const s of slots) {
+        if (s.state === 'open') openCnt++;
+        else if (s.state === 'ended') endedCnt++;
+        else if (s.state === 'dropped') droppedCnt++;
+        else if (s.state === 'reconnecting') reconnCnt++;
+        else initPending++;
+        if (s.channelLimited) anyLimited = true;
+        if (!firstErr && s.lastErr) firstErr = s.lastErr;
+      }
+      setActiveCount(openCnt);
+      setEndedCount(endedCnt);
+      setDroppedCount(droppedCnt);
+      setReconnectingCount(reconnCnt);
+      setConnecting(initPending > 0);
+      setChannelLimitHit(anyLimited);
+      if (droppedCnt === 0 && reconnCnt === 0 && !firstErr) {
+        setStreamError('');
+      } else if (firstErr) {
+        setStreamError(firstErr);
+      }
+    };
+
+    setConnecting(true);
+    const flushTimer = window.setInterval(() => {
+      if (document.hidden) return;
+      flushQueuedBatch();
     }, 140);
 
-    let hasStreamErr = false;
-    ids.forEach((cid) => {
-      const ws = new WebSocket(api.logsWsUrl(serverId, cid, 60, true));
-      let settled = false;
-      let opened = false;
-      const markSettled = () => {
-        if (!settled) {
-          settled = true;
-          pendingCnt = Math.max(0, pendingCnt - 1);
-          if (pendingCnt === 0) setConnecting(false);
-        }
-      };
+    const connectSlot = (slot: StreamSlot, isRetry: boolean) => {
+      if (disposed) return;
+      if (slot.timer !== null) {
+        window.clearTimeout(slot.timer);
+        slot.timer = null;
+      }
+      slot.state = isRetry ? 'reconnecting' : 'connecting';
+      syncCounts();
+
+      const ws = new WebSocket(api.logsWsUrl(serverId, slot.cid, isRetry ? 20 : 60, true));
+      slot.ws = ws;
+
       ws.onopen = () => {
-        if (disposed) return;
-        markSettled();
-        if (!opened) {
-          opened = true;
-          openCnt++;
-          setActiveCount(openCnt);
-        }
-        if (openCnt === ids.length && !hasStreamErr) setStreamError('');
+        if (disposed || slot.ws !== ws) return;
+        slot.state = 'open';
+        syncCounts();
       };
+
       ws.onmessage = (ev) => {
-        if (disposed) return;
+        if (disposed || slot.ws !== ws) return;
         try {
           const msg = JSON.parse(ev.data as string);
-          if (msg.type === 'logs' && Array.isArray(msg.entries)) {
-            const cname = nameMapRef.current.get(cid) ?? cid.slice(0, 12);
+          if (msg.type === 'ready') {
+            slot.attempt = 0;
+            slot.channelLimited = false;
+            slot.lastErr = '';
+            slot.state = 'open';
+            syncCounts();
+          } else if (msg.type === 'logs' && Array.isArray(msg.entries)) {
+            if (slot.attempt > 0 || slot.lastErr) {
+              slot.attempt = 0;
+              slot.channelLimited = false;
+              slot.lastErr = '';
+              syncCounts();
+            }
+            const cname = nameMapRef.current.get(slot.cid) ?? slot.cid.slice(0, 12);
             for (const e of msg.entries as LogEntry[]) {
               const cleanLine = stripAnsi(e.line);
+              const parsedTs = parseLogTimeMs(e.ts);
+              if (parsedTs > 0) {
+                lastTsByCtrRef.current.set(slot.cid, parsedTs);
+              }
               batchRef.current.push({
                 ...e,
                 line: cleanLine,
                 id: ++seqRef.current,
-                containerId: cid,
+                containerId: slot.cid,
                 containerName: cname,
                 level: detectLogLevel(cleanLine),
                 stackTrace: isStackTraceLine(cleanLine),
-                tsMs: parseLogTimeMs(e.ts),
+                tsMs: parsedTs,
+                sortTsMs: parsedTs,
                 dateKey: extractLogDate(e.ts),
               });
             }
             if (batchRef.current.length > MAX_LINES) {
               batchRef.current.splice(0, batchRef.current.length - MAX_LINES);
             }
+          } else if (msg.type === 'end') {
+            slot.state = 'ended';
+            slot.attempt = 0;
+            slot.channelLimited = false;
+            slot.lastErr = '';
+            syncCounts();
+            flushQueuedBatch();
           } else if (msg.type === 'error') {
-            hasStreamErr = true;
-            setStreamError(msg.message || '部分容器日志流异常');
+            const errText = String(msg.message || '部分容器日志流异常');
+            slot.lastErr = errText;
+            if (isSSHChannelLimitError(errText)) {
+              slot.channelLimited = true;
+            }
+            syncCounts();
           }
         } catch {
           // 忽略格式异常的数据包。
         }
       };
+
       ws.onerror = () => {
-        if (disposed) return;
-        hasStreamErr = true;
-        markSettled();
-        setStreamError('部分容器日志流连接失败');
+        if (disposed || slot.ws !== ws) return;
+        if (!slot.lastErr) {
+          slot.lastErr = '部分容器日志流连接失败';
+        }
+        syncCounts();
       };
+
       ws.onclose = () => {
-        if (disposed) return;
-        markSettled();
-        if (opened) {
-          opened = false;
-          openCnt = Math.max(0, openCnt - 1);
-          setActiveCount(openCnt);
+        if (disposed || slot.ws !== ws) return;
+        slot.ws = null;
+        if (slot.state === 'ended') {
+          flushQueuedBatch();
+          syncCounts();
+          return;
+        }
+        flushQueuedBatch();
+        const canRetry = shouldAutoReconnect({
+          attempt: slot.attempt,
+          maxAttempts: MAX_AUTO_RECONNECT_ATTEMPTS,
+          endedCleanly: false,
+          disposed,
+          paused: pausedRef.current,
+        });
+        if (canRetry) {
+          const delay = computeReconnectDelayMs(slot.attempt, slot.channelLimited);
+          slot.attempt += 1;
+          slot.state = 'reconnecting';
+          syncCounts();
+          slot.timer = window.setTimeout(() => {
+            slot.timer = null;
+            connectSlot(slot, true);
+          }, delay);
+        } else {
+          slot.state = 'dropped';
+          syncCounts();
         }
       };
-      sockets.push(ws);
+    };
+
+    // 错峰发起连接，避免同时打开多条 SSH 通道导致瞬时撞上 MaxSessions。
+    slots.forEach((slot, idx) => {
+      if (idx === 0) {
+        connectSlot(slot, false);
+      } else {
+        slot.timer = window.setTimeout(() => {
+          slot.timer = null;
+          connectSlot(slot, false);
+        }, idx * STREAM_STAGGER_MS);
+      }
     });
 
     return () => {
       disposed = true;
-      window.clearInterval(timer);
-      sockets.forEach((s) => s.close());
+      window.clearInterval(flushTimer);
+      for (const s of slots) {
+        if (s.timer !== null) {
+          window.clearTimeout(s.timer);
+          s.timer = null;
+        }
+        if (s.ws) {
+          const ws = s.ws;
+          s.ws = null;
+          ws.close();
+        }
+      }
     };
   }, [serverId, connected, subKey, reconnectTick]);
 
@@ -336,19 +503,24 @@ export default function LogsView({
 
   const clearLines = () => {
     batchRef.current = [];
+    lastTsByCtrRef.current.clear();
     setLines([]);
     setStreamError('');
   };
 
+  const { re: matchRe, invalid: invalidRegex } = useMemo(
+    () => compileSearchRegex(deferredSearch, useRegex, 'i'),
+    [deferredSearch, useRegex],
+  );
+
   const filtered = useMemo(() => {
-    const q = deferredSearch.trim().toLowerCase();
     const keepStackByCtr = new Map<string, boolean>();
     return lines.filter((item) => {
-      if (onlyErrors) {
-        if (item.level === 'ERR') {
+      if (levelFilter !== 'all') {
+        if (item.level === levelFilter) {
           keepStackByCtr.set(item.containerId, true);
         } else if (keepStackByCtr.get(item.containerId) && item.stackTrace) {
-          // 保留该容器上一条匹配错误后的异常堆栈行。
+          // 保留该容器上一条匹配错误/警告后的异常堆栈行。
         } else {
           keepStackByCtr.set(item.containerId, false);
           return false;
@@ -356,9 +528,11 @@ export default function LogsView({
       } else if (hideDebug && item.level === 'DEBUG') {
         return false;
       }
-      return !q || item.line.toLowerCase().includes(q) || item.containerName.toLowerCase().includes(q);
+      if (!matchRe) return true;
+      const hay = useRegex && item.line.length > 8192 ? item.line.slice(0, 8192) : item.line;
+      return matchRe.test(hay) || matchRe.test(item.containerName);
     });
-  }, [lines, onlyErrors, hideDebug, deferredSearch]);
+  }, [lines, levelFilter, hideDebug, matchRe, useRegex]);
 
   const { errCount, debugCount } = useMemo(() => {
     let err = 0;
@@ -382,17 +556,48 @@ export default function LogsView({
         return {
           id: c.id,
           label: c.name,
-          hint: c.image,
+          hint: c.stack ? `${c.stack} · ${c.image}` : c.image,
           badge: c.abnormal ? st.label : undefined,
-          badgeClass: 'bg-rose-50 text-rose-600',
+          badgeClass: 'bg-danger-soft text-danger-fg',
         };
       }),
     [allEligible],
   );
 
+  const stackNames = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const c of allEligible) {
+      if (c.stack) counts.set(c.stack, (counts.get(c.stack) ?? 0) + 1);
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 6)
+      .map(([name]) => name);
+  }, [allEligible]);
+
+  const selectStackPreset = (stackName: string) => {
+    const ids = allEligible
+      .filter((c) => c.stack === stackName)
+      .slice(0, MAX_STREAMS)
+      .map((c) => c.id);
+    setUserCleared(ids.length === 0);
+    setSubscribedIds(ids);
+  };
+
+  const reducedStreamIds = useMemo(
+    () => suggestReducedStreamIds(subscribedIds),
+    [subscribedIds],
+  );
+  const showStreamGuidance =
+    connected &&
+    subscribedIds.length > 0 &&
+    (channelLimitHit || isSSHChannelLimitError(streamError) || (!connecting && droppedCount > 0));
+
   const selectRunningPreset = () => {
     setUserCleared(false);
-    setSubscribedIds(allEligible.filter((c) => c.state === 'running').slice(0, MAX_STREAMS).map((c) => c.id));
+    setSubscribedIds(
+      allEligible.filter((c) => c.state === 'running').slice(0, DEFAULT_AUTO_STREAMS).map((c) => c.id),
+    );
   };
 
   const selectAbnormalPreset = () => {
@@ -406,8 +611,26 @@ export default function LogsView({
     setSubscribedIds([]);
   };
 
+  const exportMergedLogs = () => {
+    if (filtered.length === 0) return;
+    const text = formatMergedLogsExport(filtered) + '\n';
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const now = new Date();
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `devdeck-merged-logs-${stamp}.log`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   const toggleClass = (active: boolean) =>
-    `dv-btn-secondary w-8 px-0 ${active ? 'border-blue-200 bg-blue-50 text-[#2563EB]' : 'text-slate-600'}`;
+    `dv-btn-secondary ${active ? 'border-accent-border bg-accent-soft text-accent-fg' : 'text-fg-2'}`;
+  const hasExtraFilter = hideDebug && levelFilter === 'all';
 
   if (!connected) {
     return (
@@ -424,73 +647,75 @@ export default function LogsView({
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[#F4F8FF]">
-      <div className="space-y-2 border-b border-[#DCE5F2] bg-white px-5 py-2.5">
-        <div className="flex flex-wrap items-center gap-2">
+    <main className="flex h-full min-h-0 flex-col bg-bg">
+      <div className="dv-module-header space-y-1.5 border-b border-line bg-surface px-4 py-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <SearchInput
             compact
             value={search}
             onChange={setSearch}
-            placeholder="搜索日志或容器名…"
-            className="min-w-[180px] max-w-sm flex-1"
+            placeholder={useRegex ? '正则过滤日志或容器名…' : '搜索日志或容器名…'}
+            ariaLabel="搜索聚合日志"
+            className="min-w-[160px] max-w-xs flex-1"
+            inputClassName={invalidRegex ? 'border-danger/60' : ''}
+            rightSlot={
+              <button
+                type="button"
+                aria-pressed={useRegex}
+                aria-label="切换正则表达式"
+                onClick={() => setUseRegex((v) => !v)}
+                title="切换正则表达式"
+                className={`rounded-sm px-1 py-0.5 font-mono-code text-xs font-semibold leading-none transition ${
+                  useRegex ? 'bg-accent-solid text-white' : 'bg-sunken text-fg-3 hover:bg-line'
+                }`}
+              >
+                .*
+              </button>
+            }
           />
 
-          <button
-            type="button"
-            aria-pressed={onlyErrors}
-            onClick={() => setOnlyErrors((v) => !v)}
-            className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[6px] border px-3 text-xs font-semibold transition ${
-              onlyErrors
-                ? 'border-rose-600 bg-rose-600 text-white'
-                : errCount > 0
-                  ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
-                  : 'border-[#DCE5F2] bg-white font-medium text-slate-600 hover:border-blue-300 hover:text-blue-700'
-            }`}
-          >
-            <AlertTriangle className="h-3.5 w-3.5" />
-            <span className="tabular-nums">仅看报错 ({errCount})</span>
-          </button>
-
-          <button
-            type="button"
-            aria-pressed={hideDebug}
-            disabled={onlyErrors}
-            onClick={() => setHideDebug((v) => !v)}
-            title="隐藏 DEBUG / TRACE 调试日志"
-            className={`inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] border px-2.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
-              hideDebug && !onlyErrors
-                ? 'border-blue-200 bg-blue-50 font-semibold text-[#2563EB]'
-                : 'border-[#DCE5F2] bg-white text-slate-600 hover:border-blue-300 hover:text-blue-700'
-            }`}
-          >
-            <span>隐藏调试</span>
-            {debugCount > 0 && <span className="tabular-nums text-[11px] opacity-80">({debugCount})</span>}
-          </button>
+          <SegmentedControl
+            size="xs"
+            ariaLabel="日志级别筛选"
+            value={levelFilter}
+            onChange={(lv) => setLevelFilter((cur) => (cur === lv && lv !== 'all' ? 'all' : lv))}
+            options={[
+              { value: 'all', label: '全部' },
+              {
+                value: 'ERR',
+                label: errCount > 0 ? `错误 ${errCount}` : '错误',
+                activeClass: 'bg-danger-solid text-white',
+              },
+              { value: 'WARN', label: '警告', activeClass: 'bg-warning-solid text-white' },
+            ]}
+          />
 
           {allEligible.length > 0 && (
             <MultiSelectPopover
+              compact
               label="选择容器"
               options={selectorOptions}
               selectedIds={subscribedIds}
               maxSelected={MAX_STREAMS}
-              searchPlaceholder="搜索容器名或镜像…"
+              searchPlaceholder="搜索容器名、编排栈或镜像…"
               quickActions={[
                 { label: '运行中', onClick: selectRunningPreset },
                 { label: '仅异常', onClick: selectAbnormalPreset },
+                ...stackNames.map((s) => ({ label: `栈:${s}`, onClick: () => selectStackPreset(s) })),
                 { label: '清空', onClick: clearSubscriptions },
               ]}
               onToggle={toggleSub}
             />
           )}
 
-          <div className="ml-auto flex flex-wrap items-center gap-1.5">
+          <div className="ml-auto flex shrink-0 items-center gap-1">
             <button
               type="button"
               aria-pressed={wrapLines}
               aria-label={wrapLines ? '切换为横向滚动' : '切换为自动换行'}
               title={wrapLines ? '切换为横向滚动（长 JSON 更清晰）' : '切换为自动换行'}
               onClick={() => setWrapLines((v) => !v)}
-              className={toggleClass(wrapLines)}
+              className={`${toggleClass(wrapLines)} h-7 w-7 px-0`}
             >
               <WrapText className="h-3.5 w-3.5" />
             </button>
@@ -500,41 +725,94 @@ export default function LogsView({
               aria-label="自动滚到底部"
               title={autoScroll ? '关闭自动跟随' : '开启自动跟随'}
               onClick={() => setAutoScroll((v) => !v)}
-              className={toggleClass(autoScroll)}
+              className={`${toggleClass(autoScroll)} h-7 w-7 px-0`}
             >
               <ArrowDownToLine className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={filtered.length === 0}
+              aria-label="导出当前筛选日志"
+              title="导出当前筛选的聚合日志 (.log)"
+              onClick={exportMergedLogs}
+              className="dv-btn-secondary h-7 w-7 px-0 text-fg-2 disabled:opacity-45"
+            >
+              <Download className="h-3.5 w-3.5" />
             </button>
             <button
               type="button"
               aria-label="清空日志"
               title="清空日志"
               onClick={clearLines}
-              className="dv-btn-secondary w-8 px-0 text-slate-600"
+              className="dv-btn-secondary h-7 w-7 px-0 text-fg-2"
             >
               <Trash2 className="h-3.5 w-3.5" />
             </button>
 
-            <LogFontSizeControl value={fontSize} onChange={setFontSize} />
+            <div ref={moreRef} className="relative">
+              <button
+                type="button"
+                aria-haspopup="dialog"
+                aria-expanded={moreOpen}
+                aria-label="更多显示设置"
+                title="显示与降噪设置"
+                onClick={() => setMoreOpen((v) => !v)}
+                className={`${toggleClass(moreOpen || hasExtraFilter)} relative h-7 w-7 px-0`}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                {hasExtraFilter && (
+                  <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-accent" />
+                )}
+              </button>
 
-            <span className="mx-0.5 h-4 w-px bg-[#DCE5F2]" aria-hidden="true" />
+              {moreOpen && (
+                <div
+                  role="dialog"
+                  aria-label="更多显示设置"
+                  className="dv-rise-in absolute right-0 top-[calc(100%+6px)] z-30 w-[224px] space-y-2.5 rounded-lg border border-line bg-surface p-3 text-xs shadow-lg"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-fg-2">日志字号</span>
+                    <LogFontSizeControl value={fontSize} onChange={setFontSize} />
+                  </div>
+                  <div className="border-t border-line pt-2.5">
+                    <button
+                      type="button"
+                      aria-pressed={hideDebug}
+                      disabled={levelFilter !== 'all'}
+                      onClick={() => setHideDebug((v) => !v)}
+                      className={`${toggleClass(hideDebug && levelFilter === 'all')} h-7 w-full justify-between px-2.5 disabled:opacity-50`}
+                    >
+                      <span>隐藏 DEBUG / TRACE</span>
+                      <span className="tabular-nums text-xs opacity-80">{debugCount}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <span className="mx-0.5 h-4 w-px bg-line" aria-hidden="true" />
 
             <button
               type="button"
               aria-pressed={paused}
               onClick={() => setPaused((v) => !v)}
-              className={paused ? 'dv-btn-secondary border-amber-300 bg-amber-50 text-amber-700' : 'dv-btn-secondary'}
+              className={`dv-btn-secondary h-7 px-2.5 text-xs ${
+                paused ? 'border-warning-border bg-warning-soft text-warning-fg' : ''
+              }`}
             >
               {paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
               {paused ? '继续' : '暂停'}
             </button>
-            {(streamError || (connected && !connecting && subscribedIds.length > 0 && activeCount === 0)) && (
+            {(streamError || (connected && !connecting && subscribedIds.length > 0 && (droppedCount > 0 || reconnectingCount > 0))) && (
               <button
                 type="button"
                 onClick={() => {
                   setStreamError('');
+                  setChannelLimitHit(false);
                   setReconnectTick((t) => t + 1);
                 }}
-                className="dv-btn-primary"
+                className="dv-btn-primary h-7 px-2.5 text-xs"
               >
                 <PlugZap className="h-3.5 w-3.5" />
                 重连
@@ -544,11 +822,12 @@ export default function LogsView({
         </div>
 
         {subscribedContainers.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="relative">
+          <div className="dv-no-scrollbar flex items-center gap-1.5 overflow-x-auto py-0.5 pr-8">
             {subscribedContainers.map((c) => (
               <span
                 key={c.id}
-                className={`inline-flex items-center gap-1 rounded-[4px] border pl-2 pr-1 py-0.5 text-[11px] font-medium ${containerTagClass(c.id)}`}
+                className={`inline-flex shrink-0 items-center gap-1 rounded-sm border py-0.5 pl-2 pr-1 text-xs font-medium ${containerTagClass(c.id)}`}
               >
                 <button
                   type="button"
@@ -570,31 +849,87 @@ export default function LogsView({
               </span>
             ))}
           </div>
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-surface to-transparent"
+          />
+          </div>
         )}
       </div>
 
+      {showStreamGuidance && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-warning-border bg-warning-soft px-4 py-2 text-xs text-warning-fg"
+        >
+          <span className="flex min-w-0 items-center gap-2 font-medium">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">
+              {channelLimitHit || isSSHChannelLimitError(streamError)
+                ? reconnectingCount > 0
+                  ? `远端 SSH 并发通道紧张（MaxSessions），已为 ${reconnectingCount} 条流开启指数退避重连，建议降低并发流数`
+                  : '远端 SSH 并发通道数已达上限（MaxSessions），部分容器流已暂停，建议降低并发流数或暂停后台自动刷新'
+                : `${droppedCount} 条容器日志流已断开${reconnectingCount > 0 ? `，另有 ${reconnectingCount} 条正在自动重连` : ''}`}
+            </span>
+          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {reducedStreamIds.length < subscribedIds.length && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStreamError('');
+                  setChannelLimitHit(false);
+                  setSubscribedIds(reducedStreamIds);
+                }}
+                className="dv-btn-secondary h-7 px-2.5 text-xs"
+              >
+                降至 {reducedStreamIds.length} 路流
+              </button>
+            )}
+            {autoRefreshSec > 0 && onPauseAutoRefresh && (
+              <button
+                type="button"
+                onClick={onPauseAutoRefresh}
+                className="dv-btn-secondary h-7 px-2.5 text-xs"
+              >
+                暂停后台自动刷新
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setStreamError('');
+                setChannelLimitHit(false);
+                setReconnectTick((t) => t + 1);
+              }}
+              className="dv-btn-secondary h-7 px-2.5 text-xs"
+            >
+              <PlugZap className="h-3 w-3" />
+              立即重连
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="relative flex min-h-0 flex-1 flex-col">
       <div
         ref={scrollRef}
         onScroll={onScroll}
         style={{ fontSize }}
-        className="font-mono-code min-h-0 flex-1 overflow-auto bg-white leading-[1.5]"
+        className="font-mono-code min-h-0 flex-1 overflow-auto bg-sunken leading-[1.6]"
       >
         {allEligible.length === 0 ? (
           <div className="dv-grid-bg font-ui-sans flex h-full flex-col items-center justify-center p-6 text-center">
-            <div className="dv-card w-full max-w-md px-7 py-7">
-              <div className="mx-auto mb-3.5 flex h-11 w-11 items-center justify-center rounded-[10px] border border-[#D4E2F4] bg-[#F4F8FF] text-[#2563EB]">
-                <ScrollText className="h-5 w-5" />
-              </div>
-              <p className="text-[15px] font-bold tracking-tight text-slate-900">
-                暂无运行中或异常容器
-              </p>
-              <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
-                启动容器后，此处会自动汇总最多 12 个容器的实时日志流。
-              </p>
-            </div>
+            <EmptyState
+              variant="stage"
+              icon={<ScrollText className="h-5 w-5" />}
+              title="暂无运行中或异常容器"
+              description="启动容器后，此处会自动汇总最多 12 个容器的实时日志流。"
+              tags={['实时聚合', '最多 12 流', '级别筛选']}
+            />
           </div>
         ) : filtered.length === 0 ? (
-          <div className="dv-grid-bg font-ui-sans flex h-full items-center justify-center px-6 text-center text-xs text-slate-400">
+          <div className="dv-grid-bg font-ui-sans flex h-full items-center justify-center px-6 text-center text-xs text-fg-3">
             {subscribedIds.length === 0
               ? '请先在上方「选择容器」勾选要聚合的容器'
               : `暂无匹配日志行（已连接 ${activeCount} 个容器流）`}
@@ -607,7 +942,7 @@ export default function LogsView({
             return (
               <Fragment key={item.id}>
                 {showDateDivider && (
-                  <div className="flex items-center gap-2 border-y border-[#E7EEF7] bg-[#F4F8FF] px-3 py-0.5 text-[11px] font-semibold text-slate-500">
+                  <div className="flex items-center gap-2 border-y border-line bg-bg px-3 py-0.5 text-xs font-semibold text-fg-3">
                     <span>{item.dateKey}</span>
                   </div>
                 )}
@@ -617,18 +952,37 @@ export default function LogsView({
           });
         })()}
       </div>
+      <GradualBlur scrollRef={scrollRef} position="both" size={24} fadeColor="var(--surface-sunken)" />
+      </div>
 
-      <footer className="flex h-[var(--dv-footer-h)] shrink-0 items-center justify-between gap-3 border-t border-[#D4E2F4] bg-[#F7FAFE] px-5 text-xs text-slate-600">
+      <footer className="flex h-[var(--dv-footer-h)] shrink-0 items-center justify-between gap-3 border-t border-line bg-surface-2 px-5 text-xs text-fg-2">
         <span
           title={streamError || undefined}
-          className={`min-w-0 truncate font-medium ${streamError ? 'text-rose-600' : 'text-slate-700'}`}
+          className={`min-w-0 truncate font-medium ${
+            streamError
+              ? channelLimitHit || isSSHChannelLimitError(streamError)
+                ? 'text-warning-fg'
+                : 'text-danger-fg'
+              : reconnectingCount > 0
+                ? 'text-warning-fg'
+                : 'text-fg-2'
+          }`}
         >
-          {streamError || (connecting ? '正在连接实时流…' : `已连接 ${activeCount} 条实时流`)}
+          {streamError ||
+            (connecting
+              ? '正在连接实时流…'
+              : reconnectingCount > 0
+                ? `已连接 ${activeCount} 条实时流 · ${reconnectingCount} 条正在退避重连…`
+                : activeCount === 0 && endedCount > 0
+                  ? `已读取 ${endedCount} 个已退出容器历史日志`
+                  : endedCount > 0
+                    ? `已连接 ${activeCount} 条实时流 · ${endedCount} 个已退出`
+                    : `已连接 ${activeCount} 条实时流`)}
         </span>
-        <span className="tabular-nums shrink-0 whitespace-nowrap text-slate-500">
+        <span className="tabular-nums shrink-0 whitespace-nowrap text-fg-3">
           显示 {filtered.length} / {lines.length} 行
         </span>
       </footer>
-    </div>
+    </main>
   );
 }

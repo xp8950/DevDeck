@@ -32,12 +32,23 @@ var (
 	geminiModelSuffixRE = regexp.MustCompile(`(?i):generatecontent$`)
 )
 
+// ToolStep 记录 Eino ReAct 诊断智能体在单轮回答前自动执行的只读取证工具步骤摘要（不含原始敏感载荷）。
+type ToolStep struct {
+	CallID     string `json:"callId,omitempty"`
+	Tool       string `json:"tool"`
+	Label      string `json:"label"`
+	Summary    string `json:"summary,omitempty"`
+	OK         bool   `json:"ok"`
+	DurationMs int64  `json:"durationMs,omitempty"`
+}
+
 // ChatMessage 表示 AI 诊断会话中的单轮对话消息。
 type ChatMessage struct {
-	Role      string `json:"role"`
-	Content   string `json:"content"`
-	Model     string `json:"model,omitempty"`
-	CreatedAt string `json:"createdAt,omitempty"`
+	Role      string     `json:"role"`
+	Content   string     `json:"content"`
+	Model     string     `json:"model,omitempty"`
+	Steps     []ToolStep `json:"steps,omitempty"`
+	CreatedAt string     `json:"createdAt,omitempty"`
 }
 
 // CompletionRequest 保存发送给已配置模型服务的系统提示词与单轮或多轮消息。
@@ -50,11 +61,12 @@ type CompletionRequest struct {
 
 // CompletionResponse 返回提取的助手文本及 Token 元数据。
 type CompletionResponse struct {
-	Text         string `json:"reply"`
-	Model        string `json:"model"`
-	InputTokens  int    `json:"inputTokens"`
-	OutputTokens int    `json:"outputTokens"`
-	LatencyMs    int64  `json:"latencyMs"`
+	Text         string     `json:"reply"`
+	Model        string     `json:"model"`
+	Steps        []ToolStep `json:"steps,omitempty"`
+	InputTokens  int        `json:"inputTokens"`
+	OutputTokens int        `json:"outputTokens"`
+	LatencyMs    int64      `json:"latencyMs"`
 }
 
 func isOpenAIReasoningModel(model string) bool {

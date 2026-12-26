@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, type KeyboardEvent as ReactKeybo
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useEscapeKey } from '../hooks/useEscapeKey';
+import { useFxLevel } from './fx/useFxLevel';
 
 interface Props {
   open: boolean;
@@ -24,7 +25,7 @@ export default function Modal({
   title,
   subtitle,
   icon,
-  iconBgClass = 'bg-blue-600 text-white',
+  iconBgClass = 'border border-line bg-surface-2 text-fg-2',
   maxWidthClass = 'max-w-2xl',
   closeLabel = '关闭弹窗',
   closeDisabled = false,
@@ -32,14 +33,16 @@ export default function Modal({
   onClose,
 }: Props) {
   const titleId = useId();
+  const { isVivid } = useFxLevel();
   const dialogRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLDivElement>(null);
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
   const prevActiveRef = useRef<HTMLElement | null>(null);
   const closeDisabledRef = useRef(closeDisabled);
   const onCloseRef = useRef(onClose);
   closeDisabledRef.current = closeDisabled;
   onCloseRef.current = onClose;
 
-  // 始终以 open 作为唯一栈生命周期键，避免忙碌态切换导致嵌套弹窗 Escape 栈顺序翻转。
   const handleEscape = useCallback(() => {
     if (!closeDisabledRef.current) {
       onCloseRef.current();
@@ -54,8 +57,11 @@ export default function Modal({
       const el = dialogRef.current;
       if (!el) return;
       if (!el.contains(document.activeElement)) {
-        const first = el.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
-        (first ?? el).focus();
+        const visibleFocusable = Array.from(
+          el.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+        ).filter((n) => n.offsetParent !== null || n.getClientRects().length > 0);
+        const firstInBody = visibleFocusable.find((n) => !headerRef.current?.contains(n));
+        (firstInBody ?? closeBtnRef.current ?? visibleFocusable[0] ?? el).focus();
       }
     });
     return () => {
@@ -104,7 +110,7 @@ export default function Modal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/25 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay)] p-4 backdrop-blur-[2px]"
       onDragEnter={(e) => e.stopPropagation()}
       onDragOver={(e) => e.stopPropagation()}
       onDragLeave={(e) => e.stopPropagation()}
@@ -120,32 +126,38 @@ export default function Modal({
         aria-modal="true"
         aria-labelledby={titleId}
         onKeyDown={handleKeyDown}
-        className={`dv-rise-in flex max-h-[90vh] w-full ${maxWidthClass} flex-col overflow-hidden rounded-[8px] border border-[#D4E2F4] bg-white shadow-xl shadow-blue-500/10 focus:outline-none`}
+        className={`dv-modal-in flex max-h-[90vh] w-full ${maxWidthClass} flex-col overflow-hidden rounded-xl border border-line shadow-lg focus:outline-none ${
+          isVivid ? 'dv-glass-surface' : 'bg-surface'
+        }`}
       >
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#DCE5F2] bg-white px-5 py-3.5">
+        <div
+          ref={headerRef}
+          className="flex shrink-0 items-center justify-between gap-3 border-b border-line bg-surface px-5 py-4"
+        >
           <div className="flex min-w-0 flex-1 items-center gap-3">
             {icon && (
-              <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] ${iconBgClass}`}>
+              <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md ${iconBgClass}`}>
                 {icon}
               </div>
             )}
             <div className="min-w-0 flex-1">
-              <h2 id={titleId} className="truncate text-[15px] font-bold text-slate-900">
+              <h2 id={titleId} className="truncate text-lg font-semibold text-fg">
                 {title}
               </h2>
               {subtitle && (
-                <p title={subtitle} className="mt-0.5 truncate text-xs text-slate-500">
+                <p title={subtitle} className="mt-0.5 truncate text-xs text-fg-3">
                   {subtitle}
                 </p>
               )}
             </div>
           </div>
           <button
+            ref={closeBtnRef}
             type="button"
             disabled={closeDisabled}
             aria-label={closeLabel}
             onClick={onClose}
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/45 disabled:cursor-not-allowed disabled:opacity-40"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-fg-3 transition hover:bg-surface-2 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-ring disabled:cursor-not-allowed disabled:opacity-40"
           >
             <X className="h-4 w-4" />
           </button>

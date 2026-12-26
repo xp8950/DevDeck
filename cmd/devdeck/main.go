@@ -72,6 +72,23 @@ func setupFileLogging(dataDir string) func() {
 	return func() { _ = f.Close() }
 }
 
+func newAppHTTPServer(appCtx context.Context, handler http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return appCtx },
+	}
+}
+
+func shutdownHTTPServer(httpServer *http.Server, appCancel context.CancelFunc, timeout time.Duration) {
+	if appCancel != nil {
+		appCancel()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	_ = httpServer.Shutdown(ctx)
+}
+
 func tryOpenExistingInstance(dataDir string, noOpen, browserTab bool) (bool, error) {
 	existingURL, ok := findExistingInstance(dataDir, defaultHealthProbe)
 	if !ok {
@@ -188,6 +205,7 @@ func runWithLog(host *string, port *int, dataDir *string, noOpen, browserTab *bo
 
 	exePath, _ := os.Executable()
 	apiSrv := api.NewServer(st, mgr, staticFS)
+	defer apiSrv.Close()
 	apiSrv.SetWorkbench(wfSvc)
 	apiSrv.SetDatabase(database)
 	apiSrv.SetRuntime(api.RuntimeInfo{
@@ -211,10 +229,9 @@ func runWithLog(host *string, port *int, dataDir *string, noOpen, browserTab *bo
 		defer removeInstanceFile(*dataDir, os.Getpid())
 	}
 
-	httpServer := &http.Server{
-		Handler:           apiSrv.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	appCtx, appCancel := context.WithCancel(context.Background())
+	defer appCancel()
+	httpServer := newAppHTTPServer(appCtx, apiSrv.Handler())
 
 	log.Printf("%s v%s 已启动: %s (配置目录: %s)", buildinfo.AppName, buildinfo.Version, url, *dataDir)
 
@@ -243,12 +260,11 @@ func runWithLog(host *string, port *int, dataDir *string, noOpen, browserTab *bo
 	case <-shutdownCh:
 		log.Printf("收到界面退出指令，正在关闭 %s...", buildinfo.AppName)
 	case serveErr := <-errCh:
+		appCancel()
 		return fmt.Errorf("HTTP 服务异常退出: %w", serveErr)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = httpServer.Shutdown(ctx)
+	shutdownHTTPServer(httpServer, appCancel, 5*time.Second)
 	return nil
 }
 

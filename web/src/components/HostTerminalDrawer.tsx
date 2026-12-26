@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -6,14 +8,18 @@ import {
   useState,
   type MouseEvent as ReactMouseEvent,
 } from 'react';
+import { m } from 'motion/react';
 import {
   BookmarkPlus,
+  ChevronDown,
+  CornerDownLeft,
+  FolderInput,
   FolderSearch,
   History,
   ListX,
   Maximize2,
   Minimize2,
-  Minus,
+  Pencil,
   PlugZap,
   Plus,
   Search,
@@ -42,13 +48,10 @@ import {
 } from '../terminal/completion';
 import Select from './Select';
 import SnippetManagerModal, { SNIPPETS_CHANGED_EVENT } from './SnippetManagerModal';
-import XTermSession, { type TermConnState, type XTermSessionHandle } from './XTermSession';
+import { useFxLevel } from './fx/useFxLevel';
 
-export interface HostTermOpenRequest {
-  seq: number;
-  serverId: string;
-  cwd?: string;
-}
+const FaultyTerminal = lazy(() => import('./fx/FaultyTerminal'));
+import XTermSession, { type TermConnState, type XTermSessionHandle } from './XTermSession';
 
 interface HostTermTab {
   id: string;
@@ -72,7 +75,7 @@ interface Props {
   open: boolean;
   activeServerId: string;
   servers: ServerView[];
-  openRequest: HostTermOpenRequest | null;
+  preferredCwd?: string;
   onClose: () => void;
   onOpenServers: () => void;
   onSessionCountChange: (count: number) => void;
@@ -99,23 +102,23 @@ const HOST_QUICK_COMMANDS = [
 const KIND_META: Record<CompletionItem['kind'], { label: string; activeClass: string; idleClass: string }> = {
   history: {
     label: '历史',
-    activeClass: 'bg-white/20 text-amber-100',
-    idleClass: 'border-amber-400/25 bg-amber-500/15 text-amber-300',
+    activeClass: 'border-warning-border bg-warning/20 text-warning-fg',
+    idleClass: 'border-warning-border bg-warning-soft text-warning-fg',
   },
   path: {
     label: '路径',
-    activeClass: 'bg-white/20 text-sky-100',
-    idleClass: 'border-sky-400/25 bg-sky-500/15 text-sky-300',
+    activeClass: 'border-info-border bg-info/20 text-info-fg',
+    idleClass: 'border-info-border bg-info-soft text-info-fg',
   },
   command: {
     label: '命令',
-    activeClass: 'bg-white/20 text-blue-100',
-    idleClass: 'border-blue-400/25 bg-blue-500/15 text-blue-300',
+    activeClass: 'border-accent-border bg-accent-soft text-accent-fg',
+    idleClass: 'border-accent-border/70 bg-accent-soft text-accent-fg',
   },
   subcommand: {
     label: '子命令',
-    activeClass: 'bg-white/20 text-emerald-100',
-    idleClass: 'border-emerald-400/25 bg-emerald-500/15 text-emerald-300',
+    activeClass: 'border-success-border bg-success/20 text-success-fg',
+    idleClass: 'border-success-border bg-success-soft text-success-fg',
   },
 };
 
@@ -156,6 +159,10 @@ function shortCwdLabel(cwd: string, homeDir = ''): string {
   return parts.length > 0 ? parts[parts.length - 1] : cwd;
 }
 
+function shellQuotePosix(s: string): string {
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
 function TabTerminalPane({
   tab,
   visible,
@@ -169,6 +176,8 @@ function TabTerminalPane({
   onRecordCommand,
   onManageSnippets,
   onRegisterSearch,
+  onRegisterCd,
+  onNotify,
 }: {
   tab: HostTermTab;
   visible: boolean;
@@ -182,6 +191,8 @@ function TabTerminalPane({
   onRecordCommand: (serverId: string, command: string) => void;
   onManageSnippets: () => void;
   onRegisterSearch: (tabId: string, openFn: (() => void) | null) => void;
+  onRegisterCd: (tabId: string, cdFn: ((dir: string) => void) | null) => void;
+  onNotify: NotifyFn;
 }) {
   const termRef = useRef<XTermSessionHandle>(null);
 
@@ -466,6 +477,27 @@ function TabTerminalPane({
     termRef.current?.focus();
   };
 
+  useEffect(() => {
+    onRegisterCd(tab.id, (dir: string) => {
+      if (!dir || tab.connState !== 'connected') return;
+      if (suppressedRef.current || termRef.current?.isAlternateBuffer()) {
+        onNotify(false, '当前终端处于密码输入或全屏交互程序，请先退出后再切换目录');
+        return;
+      }
+      const cmd = `cd -- ${shellQuotePosix(dir)}`;
+      trackerRef.current.reset();
+      setDraftLine('');
+      setLineUncertain(false);
+      setDismissed(false);
+      // 先发送 Ctrl+E + Ctrl+U 清空命令行上可能残留的未回车草稿，避免拼接到部分输入后误执行。
+      termRef.current?.send('\x05\x15' + cmd + '\r');
+      cwdRef.current = dir;
+      onCwdChange(tab.id, dir);
+      termRef.current?.focus();
+    });
+    return () => onRegisterCd(tab.id, null);
+  }, [tab.id, tab.connState, onCwdChange, onRegisterCd, onNotify]);
+
   return (
     <div className={`relative flex min-h-0 flex-1 flex-col ${visible ? '' : 'hidden'}`}>
       <XTermSession
@@ -481,20 +513,21 @@ function TabTerminalPane({
         customKeyEventHandler={handleKeyEvent}
       />
 
-      {/* 固定 32px 深色一体化底栏：融入 #181C24 终端本体 */}
+      {/* 固定 32px 深色一体化底栏：融入嵌入深色终端面板 */}
       {candidates.length > 0 ? (
-        <div className="flex h-8 shrink-0 items-center gap-2 border-t border-[#2B3D5E] bg-[#141923] px-3">
-          <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-[#60A5FA]">
+        <div className="flex h-8 shrink-0 items-center gap-2 border-t border-term-line bg-term-surface px-3">
+          <span className="inline-flex shrink-0 items-center gap-1 text-caption font-medium text-accent-fg">
             <Wand2 className="h-3 w-3" />
             补全
           </span>
-          <span className="h-3 w-px shrink-0 bg-[#2A3140]" aria-hidden="true" />
-          <div
-            role="listbox"
-            aria-orientation="horizontal"
-            aria-label="命令补全候选"
-            className="dv-no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-0.5"
-          >
+          <span className="h-3 w-px shrink-0 bg-term-line" aria-hidden="true" />
+          <div className="relative flex min-w-0 flex-1 items-center">
+            <div
+              role="listbox"
+              aria-orientation="horizontal"
+              aria-label="命令补全候选"
+              className="dv-no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-0.5 pr-6"
+            >
             {candidates.map((item, idx) => {
               const active = idx === clampedIdx;
               const meta = KIND_META[item.kind];
@@ -513,15 +546,15 @@ function TabTerminalPane({
                   }}
                   onClick={() => applyCandidate(item)}
                   onMouseEnter={() => setActiveIdx(idx)}
-                  className={`inline-flex h-[22px] max-w-[260px] shrink-0 items-center gap-1.5 rounded-[4px] border px-2 text-[11px] transition-colors ${
+                  className={`inline-flex h-[22px] max-w-[260px] shrink-0 items-center gap-1.5 rounded-sm border px-2 text-caption transition-colors ${
                     active
-                      ? 'border-[#3B82F6] bg-[#2563EB] font-semibold text-white'
-                      : 'border-[#2E374A] bg-[#1E2431] font-medium text-slate-200 hover:border-[#60A5FA]/60 hover:text-white'
+                      ? 'border-accent/55 bg-accent-soft font-semibold text-term-fg'
+                      : 'border-term-line bg-term-surface-2 font-medium text-term-fg/85 hover:border-accent/45 hover:text-term-fg'
                   }`}
                 >
                   <span className="font-mono-code truncate">{item.label}</span>
                   <span
-                    className={`shrink-0 rounded border px-1 text-[10px] leading-[14px] ${
+                    className={`shrink-0 rounded-sm border px-1 text-caption leading-[14px] ${
                       active ? meta.activeClass : meta.idleClass
                     }`}
                   >
@@ -530,58 +563,74 @@ function TabTerminalPane({
                 </button>
               );
             })}
+            </div>
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-term-surface to-transparent"
+            />
           </div>
-          <span className="hidden shrink-0 items-center gap-1 text-[10px] text-slate-500 lg:inline-flex">
-            <kbd className="rounded border border-[#2E374A] bg-[#1E2431] px-1 font-mono-code text-[10px] text-slate-300">Tab</kbd>
+          <span className="hidden shrink-0 items-center gap-1 text-caption text-term-muted lg:inline-flex">
+            <kbd className="rounded-sm border border-term-line bg-term-surface-2 px-1 font-mono-code text-caption text-term-fg">Tab</kbd>
             采纳 ·
-            <kbd className="rounded border border-[#2E374A] bg-[#1E2431] px-1 font-mono-code text-[10px] text-slate-300">↑↓</kbd>
+            <kbd className="rounded-sm border border-term-line bg-term-surface-2 px-1 font-mono-code text-caption text-term-fg">↑↓</kbd>
             切换 ·
-            <kbd className="rounded border border-[#2E374A] bg-[#1E2431] px-1 font-mono-code text-[10px] text-slate-300">Esc</kbd>
+            <kbd className="rounded-sm border border-term-line bg-term-surface-2 px-1 font-mono-code text-caption text-term-fg">Esc</kbd>
             收起
           </span>
         </div>
       ) : (
-        <div className="flex h-8 shrink-0 items-center gap-2 border-t border-[#262C38] bg-[#13171F] px-3">
+        <div className="flex h-8 shrink-0 items-center gap-2 border-t border-term-line bg-term-surface px-3">
           <button
             type="button"
             onClick={onManageSnippets}
             title="管理自定义快捷命令片段"
             aria-label="管理自定义快捷命令"
-            className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[4px] border border-[#2E374A] bg-[#1C222E] px-1.5 text-[11px] font-medium text-slate-300 transition hover:border-[#60A5FA]/60 hover:text-white"
+            className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-sm border border-term-line bg-term-surface-2 px-1.5 text-caption font-medium text-term-fg transition hover:border-accent-border hover:text-term-fg"
           >
-            <BookmarkPlus className="h-3 w-3 text-[#60A5FA]" />
+            <BookmarkPlus className="h-3 w-3 text-accent-fg" />
             <span>快捷</span>
           </button>
-          <span className="h-3 w-px shrink-0 bg-[#2A3140]" aria-hidden="true" />
-          <div className="dv-no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
-            {snippets.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                disabled={tab.connState !== 'connected'}
-                onClick={() => sendSnippet(s.command, s.autoRun)}
-                title={`${s.autoRun ? '点击立即执行' : '点击填充命令（不自动回车）'}：${s.command}`}
-                className="font-mono-code inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[4px] border border-[#3B82F6]/35 bg-[#1D2A40] px-2 text-[11px] text-[#93C5FD] transition-colors hover:border-[#60A5FA] hover:bg-[#2563EB]/30 hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
-              >
-                <span>{s.name}</span>
-                {!s.autoRun && <span className="text-[9px] text-amber-300">✎</span>}
-              </button>
-            ))}
-            {HOST_QUICK_COMMANDS.map((q) => (
-              <button
-                key={q.label}
-                type="button"
-                disabled={tab.connState !== 'connected'}
-                onClick={() => sendSnippet(q.cmd, true)}
-                title={`${q.hint}：${q.cmd}`}
-                className="font-mono-code inline-flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[4px] px-2 text-[11px] text-slate-400 transition-colors hover:bg-[#222836] hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-35"
-              >
-                {q.label}
-              </button>
-            ))}
+          <span className="h-3 w-px shrink-0 bg-term-line" aria-hidden="true" />
+          <div className="relative flex min-w-0 flex-1 items-center">
+            <div className="dv-no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pr-8">
+              {snippets.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  disabled={tab.connState !== 'connected'}
+                  onClick={() => sendSnippet(s.command, s.autoRun)}
+                  title={`${s.autoRun ? '点击立即执行' : '点击填充命令（不自动回车）'}：${s.command}`}
+                  className="font-mono-code inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-sm border border-accent-border bg-accent-soft px-2 text-caption text-term-fg transition-colors hover:border-accent hover:bg-accent/25 disabled:cursor-not-allowed disabled:opacity-55"
+                >
+                  {s.autoRun ? (
+                    <CornerDownLeft className="h-3 w-3 shrink-0 text-accent-fg" />
+                  ) : (
+                    <Pencil className="h-2.5 w-2.5 shrink-0 text-warning-fg" />
+                  )}
+                  <span>{s.name}</span>
+                </button>
+              ))}
+              {HOST_QUICK_COMMANDS.map((q) => (
+                <button
+                  key={q.label}
+                  type="button"
+                  disabled={tab.connState !== 'connected'}
+                  onClick={() => sendSnippet(q.cmd, true)}
+                  title={`${q.hint}：${q.cmd}`}
+                  className="font-mono-code inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-sm px-2 text-caption text-term-fg/85 transition-colors hover:bg-term-surface-2 hover:text-term-fg disabled:cursor-not-allowed disabled:opacity-55"
+                >
+                  <CornerDownLeft className="h-3 w-3 shrink-0 opacity-70" />
+                  {q.label}
+                </button>
+              ))}
+            </div>
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-term-surface to-transparent"
+            />
           </div>
           {autocompleteEnabled && (
-            <span className="hidden shrink-0 text-[10px] text-slate-600 xl:inline">
+            <span className="hidden shrink-0 text-caption text-term-muted xl:inline">
               输入 2+ 字符或 / 触发补全 · Ctrl+F 搜索
             </span>
           )}
@@ -595,7 +644,7 @@ export default function HostTerminalDrawer({
   open,
   activeServerId,
   servers,
-  openRequest,
+  preferredCwd = '',
   onClose,
   onOpenServers,
   onSessionCountChange,
@@ -613,10 +662,10 @@ export default function HostTerminalDrawer({
   const [snippetModalOpen, setSnippetModalOpen] = useState(false);
 
   const seqRef = useRef(0);
-  const consumedReqRef = useRef(0);
   const dirCacheRef = useRef<Map<string, CachedDir>>(new Map());
   const inFlightDirsRef = useRef<Set<string>>(new Set());
   const searchHandlersRef = useRef<Map<string, () => void>>(new Map());
+  const cdHandlersRef = useRef<Map<string, (dir: string) => void>>(new Map());
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const latestHeightRef = useRef<number>(height);
 
@@ -641,6 +690,14 @@ export default function HostTerminalDrawer({
       searchHandlersRef.current.set(tabId, openFn);
     } else {
       searchHandlersRef.current.delete(tabId);
+    }
+  }, []);
+
+  const registerCdHandler = useCallback((tabId: string, cdFn: ((dir: string) => void) | null) => {
+    if (cdFn) {
+      cdHandlersRef.current.set(tabId, cdFn);
+    } else {
+      cdHandlersRef.current.delete(tabId);
     }
   }, []);
 
@@ -705,19 +762,12 @@ export default function HostTerminalDrawer({
     [servers, historyMap, loadHistory],
   );
 
-  // 合并外部打开请求与冷启动自动建签，避免同一提交内创建双标签页。
+  // 冷启动打开抽屉时自动建签；若当前正在文件页浏览某目录，则直接在该目录下启动会话。
   useEffect(() => {
-    if (openRequest && openRequest.seq !== consumedReqRef.current) {
-      consumedReqRef.current = openRequest.seq;
-      if (openRequest.serverId && openRequest.serverId !== 'local') {
-        createTab(openRequest.serverId, openRequest.cwd ?? '');
-        return;
-      }
-    }
     if (open && tabs.length === 0 && activeServerId && activeServerId !== 'local') {
-      createTab(activeServerId, '');
+      createTab(activeServerId, preferredCwd);
     }
-  }, [open, openRequest, tabs.length, activeServerId, createTab]);
+  }, [open, tabs.length, activeServerId, preferredCwd, createTab]);
 
   const closeTab = (id: string) => {
     const idx = tabs.findIndex((t) => t.id === id);
@@ -788,18 +838,42 @@ export default function HostTerminalDrawer({
     }
   };
 
+  const handleDisconnectAll = async () => {
+    if (tabs.length === 0) return;
+    const ok = await onConfirm(
+      '断开全部终端',
+      `确定断开并关闭当前全部 ${tabs.length} 个 SSH 终端会话吗？`,
+      { confirmLabel: '断开全部', danger: true },
+    );
+    if (!ok) return;
+    setTabs([]);
+    setActiveTabId(null);
+    setMaximized(false);
+    onClose();
+  };
+
   const startResize = (e: ReactMouseEvent<HTMLDivElement>) => {
     if (maximized) return;
     e.preventDefault();
     const startY = e.clientY;
     const startH = latestHeightRef.current;
     const maxH = Math.max(MIN_HEIGHT + 80, Math.round(window.innerHeight * 0.75));
+    let moveRaf = 0;
     const onMove = (ev: MouseEvent) => {
       const next = Math.min(maxH, Math.max(MIN_HEIGHT, startH + (startY - ev.clientY)));
       latestHeightRef.current = next;
-      setHeight(next);
+      if (moveRaf) return;
+      moveRaf = requestAnimationFrame(() => {
+        moveRaf = 0;
+        setHeight(latestHeightRef.current);
+      });
     };
     const cleanup = () => {
+      if (moveRaf) {
+        cancelAnimationFrame(moveRaf);
+        moveRaf = 0;
+      }
+      setHeight(latestHeightRef.current);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', cleanup);
       dragCleanupRef.current = null;
@@ -814,8 +888,26 @@ export default function HostTerminalDrawer({
     dragCleanupRef.current = cleanup;
   };
 
+  const { enabled: fxEnabled } = useFxLevel();
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0] ?? null;
   const canCreateOnCurrent = activeServerId !== 'local' && servers.some((s) => s.id === activeServerId);
+  const prevConnRef = useRef<HostTermTab['connState'] | null>(null);
+  const [handleFlash, setHandleFlash] = useState<'none' | 'ok' | 'err'>('none');
+  const [handleFlashKey, setHandleFlashKey] = useState(0);
+
+  useEffect(() => {
+    const cur = activeTab?.connState ?? null;
+    const prev = prevConnRef.current;
+    prevConnRef.current = cur;
+    if (!fxEnabled || !cur || prev === null || prev === cur) return;
+    if (cur === 'connected') {
+      setHandleFlash('ok');
+      setHandleFlashKey((k) => k + 1);
+    } else if (cur === 'closed') {
+      setHandleFlash('err');
+      setHandleFlashKey((k) => k + 1);
+    }
+  }, [activeTab?.connState, fxEnabled]);
 
   return (
     <section
@@ -824,65 +916,91 @@ export default function HostTerminalDrawer({
       className={`${open ? 'flex' : 'hidden'} ${
         maximized
           ? 'absolute inset-0 z-30'
-          : 'relative shrink-0 border-t border-[#2A3140]'
-      } min-h-0 flex-col bg-[#181C24] shadow-[0_-10px_28px_-16px_rgba(15,23,42,0.45)]`}
+          : 'relative shrink-0 border-t border-line'
+      } min-h-0 flex-col bg-surface shadow-lg`}
     >
-      {/* 顶部拖拽调高条 */}
+      {/* 顶部 6px 拖拽调高把手（居中 32×4 rounded-full bg-line-strong） */}
       {!maximized && (
         <div
           role="separator"
           aria-orientation="horizontal"
           aria-label="拖动调整终端高度"
           onMouseDown={startResize}
-          className="absolute -top-1 left-0 right-0 z-10 h-2 cursor-ns-resize transition hover:bg-[#3B82F6]/45"
-        />
+          className="group flex h-1.5 shrink-0 cursor-ns-resize items-center justify-center bg-surface-2 transition hover:bg-sunken"
+        >
+          <span
+            key={handleFlashKey}
+            aria-hidden="true"
+            className={`h-1 w-8 rounded-full bg-line-strong transition group-hover:bg-accent ${
+              handleFlash === 'ok'
+                ? 'dv-handle-flash-ok'
+                : handleFlash === 'err'
+                  ? 'dv-handle-flash-err'
+                  : ''
+            }`}
+          />
+        </div>
       )}
 
-      {/* 深炭色一体化抽屉标签与操作栏 */}
-      <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[#2A3140] bg-[#1E232E] px-2.5">
-        <div className="dv-no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
-          <div className="mr-1 flex shrink-0 items-center gap-1.5 px-1 text-xs font-semibold text-slate-200">
-            <Terminal className="h-3.5 w-3.5 text-[#60A5FA]" />
+      {/* 36px 主题融合标签栏：与下方嵌入深色终端面板由 1px border-line 分隔 */}
+      <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-line bg-surface-2 px-2.5">
+        <div className="dv-no-scrollbar flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+          <div className="mr-1 flex shrink-0 items-center gap-1.5 px-1 text-xs font-semibold text-fg-2">
+            <Terminal className="h-3.5 w-3.5 text-fg-3" />
             <span className="hidden sm:inline">SSH 终端</span>
           </div>
 
-          <div role="tablist" aria-label="SSH 终端会话标签" className="flex items-center gap-1">
+          <div role="tablist" aria-label="SSH 终端会话标签" className="flex h-full items-stretch gap-0.5">
           {tabs.map((t) => {
             const active = t.id === activeTab?.id;
             const dotClass =
               t.connState === 'connected'
-                ? 'bg-emerald-400'
+                ? 'bg-success'
                 : t.connState === 'connecting'
-                  ? 'bg-[#60A5FA] dv-pulse'
-                  : 'bg-rose-400';
+                  ? 'bg-accent dv-pulse'
+                  : 'bg-danger';
             return (
               <div
                 key={t.id}
-                className={`group flex h-[26px] shrink-0 items-center rounded-[5px] border text-xs transition ${
+                className={`group relative flex h-full shrink-0 items-center border-x text-xs transition ${
                   active
-                    ? 'border-[#39445A] bg-[#283040] font-semibold text-slate-100'
-                    : 'border-transparent text-slate-400 hover:bg-[#252B37] hover:text-slate-200'
+                    ? 'border-line bg-surface font-semibold text-fg'
+                    : 'border-transparent text-fg-3 hover:bg-sunken/70 hover:text-fg'
                 }`}
               >
+                {active &&
+                  (fxEnabled ? (
+                    <m.span
+                      layoutId="dv-term-tab-bar"
+                      transition={{ type: 'spring', stiffness: 520, damping: 38 }}
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-accent"
+                    />
+                  ) : (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-accent"
+                    />
+                  ))}
                 <button
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  title={`${t.serverName} — ${t.cwd || t.initialCwd || '~'}`}
+                  title={`${t.serverName} — ${t.cwd || '~'}`}
                   onClick={() => setActiveTabId(t.id)}
-                  className="flex h-full items-center gap-1.5 pl-2 pr-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#3B82F6]"
+                  className="flex h-full items-center gap-1.5 pl-2.5 pr-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-ring"
                 >
                   <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`} />
                   <span className="max-w-[110px] truncate">{t.serverName}</span>
-                  <span className="font-mono-code max-w-[110px] truncate text-[10px] font-normal text-slate-400">
-                    {shortCwdLabel(t.cwd || t.initialCwd, t.homeDir)}
+                  <span className="font-mono-code max-w-[110px] truncate text-caption font-normal text-fg-3">
+                    {shortCwdLabel(t.cwd, t.homeDir)}
                   </span>
                 </button>
                 <button
                   type="button"
                   aria-label={`关闭 ${t.serverName} 终端`}
                   onClick={() => closeTab(t.id)}
-                  className="mr-1 rounded p-0.5 text-slate-500 hover:bg-white/10 hover:text-rose-400"
+                  className="mr-1 rounded-sm p-0.5 text-fg-3 opacity-0 transition hover:bg-danger-soft hover:text-danger-fg group-hover:opacity-100 focus-visible:opacity-100"
                 >
                   <X className="h-3 w-3" />
                 </button>
@@ -894,10 +1012,14 @@ export default function HostTerminalDrawer({
           {canCreateOnCurrent && (
             <button
               type="button"
-              onClick={() => createTab(activeServerId, '')}
-              title="新建当前主机终端标签"
+              onClick={() => createTab(activeServerId, preferredCwd)}
+              title={
+                preferredCwd
+                  ? `在当前浏览目录 (${preferredCwd}) 新建终端标签`
+                  : '新建当前主机终端标签'
+              }
               aria-label="新建终端标签"
-              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[5px] text-slate-400 transition hover:bg-white/10 hover:text-[#60A5FA]"
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-sm text-fg-3 transition hover:bg-sunken hover:text-fg"
             >
               <Plus className="h-3.5 w-3.5" />
             </button>
@@ -912,10 +1034,10 @@ export default function HostTerminalDrawer({
                 aria-pressed={autocompleteEnabled}
                 onClick={() => setAutocompleteEnabled((v) => !v)}
                 title="切换智能补全条（历史 / 路径 / 命令词典；关闭后仅使用远端原生 Tab 补全）"
-                className={`inline-flex h-7 items-center gap-1 rounded-[5px] border px-2 text-[11px] font-medium transition ${
+                className={`inline-flex h-7 items-center gap-1 rounded-sm border px-2 text-caption font-medium transition ${
                   autocompleteEnabled
-                    ? 'border-[#3B82F6]/45 bg-[#2563EB]/20 text-[#93C5FD]'
-                    : 'border-[#323A49] bg-[#252B37] text-slate-400 hover:text-slate-200'
+                    ? 'border-accent-border bg-accent-soft text-accent-fg'
+                    : 'border-line bg-surface text-fg-2 hover:text-fg'
                 }`}
               >
                 <Wand2 className="h-3 w-3" />
@@ -924,7 +1046,6 @@ export default function HostTerminalDrawer({
 
               <Select
                 size="xs"
-                tone="dark"
                 ariaLabel="选择宿主机终端 Shell"
                 value={activeTab.shell}
                 onChange={(v) =>
@@ -949,10 +1070,25 @@ export default function HostTerminalDrawer({
                 onClick={() => searchHandlersRef.current.get(activeTab.id)?.()}
                 title="搜索终端输出 (Ctrl+F)"
                 aria-label="搜索终端输出"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-[5px] text-slate-400 transition hover:bg-white/10 hover:text-slate-100"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-sm text-fg-2 transition hover:bg-sunken hover:text-fg"
               >
                 <Search className="h-3.5 w-3.5" />
               </button>
+
+              {preferredCwd &&
+                activeTab.serverId === activeServerId &&
+                activeTab.connState === 'connected' &&
+                activeTab.cwd !== preferredCwd && (
+                  <button
+                    type="button"
+                    onClick={() => cdHandlersRef.current.get(activeTab.id)?.(preferredCwd)}
+                    title={`切换到文件页当前浏览目录：${preferredCwd}`}
+                    className="inline-flex h-7 items-center gap-1 rounded-sm border border-accent-border bg-accent-soft px-2 text-caption font-medium text-accent-fg transition hover:border-accent"
+                  >
+                    <FolderInput className="h-3 w-3" />
+                    <span className="hidden lg:inline">cd 当前目录</span>
+                  </button>
+                )}
 
               {onOpenFilePath && (
                 <button
@@ -965,7 +1101,7 @@ export default function HostTerminalDrawer({
                       : `当前终端属于「${activeTab.serverName}」，请先在顶部切换至该主机`
                   }
                   aria-label="在文件管理中打开当前目录"
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-[5px] text-slate-400 transition hover:bg-white/10 hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-35"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-sm text-fg-2 transition hover:bg-sunken hover:text-fg disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <FolderSearch className="h-3.5 w-3.5" />
                 </button>
@@ -977,7 +1113,7 @@ export default function HostTerminalDrawer({
                 onClick={() => void handleClearHistory()}
                 title={`清空 ${activeTab.serverName} 补全历史（${(historyMap[activeTab.serverId] ?? []).length} 条）`}
                 aria-label="清空补全历史"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-[5px] text-slate-400 transition hover:bg-rose-500/15 hover:text-rose-400 disabled:cursor-not-allowed disabled:opacity-35"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-sm text-fg-2 transition hover:bg-danger-soft hover:text-danger-fg disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <History className="h-3.5 w-3.5" />
               </button>
@@ -991,10 +1127,26 @@ export default function HostTerminalDrawer({
                 }
                 title="重连当前会话"
                 aria-label="重连当前会话"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-[5px] text-slate-400 transition hover:bg-white/10 hover:text-slate-100"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-sm text-fg-2 transition hover:bg-sunken hover:text-fg"
               >
                 <PlugZap className="h-3.5 w-3.5" />
               </button>
+            </>
+          )}
+
+          {tabs.length > 0 && (
+            <>
+              <button
+                type="button"
+                onClick={() => void handleDisconnectAll()}
+                title="断开全部终端会话"
+                aria-label="断开全部终端"
+                className="inline-flex h-7 items-center gap-1 rounded-sm px-2 text-caption font-medium text-fg-2 transition hover:bg-danger-soft hover:text-danger-fg"
+              >
+                <ListX className="h-3.5 w-3.5" />
+                <span className="hidden lg:inline">断开全部</span>
+              </button>
+              <span className="mx-0.5 h-3.5 w-px bg-line" aria-hidden="true" />
             </>
           )}
 
@@ -1003,7 +1155,7 @@ export default function HostTerminalDrawer({
             onClick={() => setMaximized((v) => !v)}
             title={maximized ? '还原终端高度' : '最大化终端'}
             aria-label={maximized ? '还原终端高度' : '最大化终端'}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-[5px] text-slate-400 transition hover:bg-white/10 hover:text-slate-100"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-sm text-fg-2 transition hover:bg-sunken hover:text-fg"
           >
             {maximized ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
           </button>
@@ -1013,41 +1165,28 @@ export default function HostTerminalDrawer({
             onClick={onClose}
             title="收起终端（保持后台连接，Ctrl+` 再次打开）"
             aria-label="收起终端抽屉"
-            className="inline-flex h-7 w-7 items-center justify-center rounded-[5px] text-slate-400 transition hover:bg-white/10 hover:text-slate-100"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-sm text-fg-2 transition hover:bg-sunken hover:text-fg"
           >
-            <Minus className="h-3.5 w-3.5" />
+            <ChevronDown className="h-4 w-4" />
           </button>
-
-          {tabs.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                setTabs([]);
-                setActiveTabId(null);
-                setMaximized(false);
-                onClose();
-              }}
-              title="断开并关闭全部终端标签"
-              aria-label="关闭全部终端标签"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-[5px] text-slate-400 transition hover:bg-rose-500/15 hover:text-rose-400"
-            >
-              <ListX className="h-3.5 w-3.5" />
-            </button>
-          )}
         </div>
       </div>
 
-      {/* 终端内容区 */}
+      {/* 嵌入深色终端内容区 */}
       {tabs.length === 0 ? (
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center bg-[#181C24] p-4 text-center">
-          <div className="mb-2.5 flex h-9 w-9 items-center justify-center rounded-lg border border-[#3B82F6]/30 bg-[#2563EB]/15 text-[#60A5FA]">
+        <div className="dv-term-panel relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden p-4 text-center">
+          <Suspense fallback={null}>
+            <FaultyTerminal />
+          </Suspense>
+          <div className="relative z-10 flex flex-col items-center">
+          <div className="mb-2.5 flex h-9 w-9 items-center justify-center rounded-lg border border-term-line bg-term-surface text-term-muted">
             <Terminal className="h-4 w-4" />
           </div>
-          <p className="text-sm font-semibold text-slate-200">
+          <p className="text-sm font-semibold text-term-fg">
             {servers.length > 0 ? '选择远程 SSH 主机' : '暂无远程 SSH 主机'}
           </p>
           {servers.length === 0 && (
-            <p className="mt-1 text-xs text-slate-400">添加远程主机后即可打开终端。</p>
+            <p className="mt-1 text-xs text-term-muted">添加远程主机后即可打开终端。</p>
           )}
           <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
             {servers.length > 0 ? (
@@ -1055,10 +1194,10 @@ export default function HostTerminalDrawer({
                 <button
                   key={s.id}
                   type="button"
-                  onClick={() => createTab(s.id, '')}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-[6px] border border-[#323A49] bg-[#252B37] px-3 text-xs font-medium text-slate-200 transition hover:border-[#60A5FA] hover:text-white"
+                  onClick={() => createTab(s.id, s.id === activeServerId ? preferredCwd : '')}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-sm border border-term-line bg-term-surface-2 px-3 text-xs font-medium text-term-fg transition hover:border-accent"
                 >
-                  <Terminal className="h-3.5 w-3.5 text-[#60A5FA]" />
+                  <Terminal className="h-3.5 w-3.5 text-accent-fg" />
                   连接 {s.name}
                 </button>
               ))
@@ -1066,16 +1205,18 @@ export default function HostTerminalDrawer({
               <button
                 type="button"
                 onClick={onOpenServers}
-                className="inline-flex h-8 items-center gap-1.5 rounded-[6px] border border-[#323A49] bg-[#252B37] px-3 text-xs font-medium text-slate-200 transition hover:border-[#60A5FA] hover:text-white"
+                className="inline-flex h-8 items-center gap-1.5 rounded-sm border border-term-line bg-term-surface-2 px-3 text-xs font-medium text-term-fg transition hover:border-accent"
               >
-                <Plus className="h-3.5 w-3.5 text-[#60A5FA]" />
+                <Plus className="h-3.5 w-3.5 text-accent-fg" />
                 添加远程 SSH 主机
               </button>
             )}
           </div>
+          </div>
         </div>
       ) : (
-        tabs.map((tab) => (
+        <div className="dv-term-panel flex min-h-0 flex-1 flex-col overflow-hidden">
+        {tabs.map((tab) => (
           <TabTerminalPane
             key={tab.id}
             tab={tab}
@@ -1090,8 +1231,11 @@ export default function HostTerminalDrawer({
             onRecordCommand={handleRecordCommand}
             onManageSnippets={() => setSnippetModalOpen(true)}
             onRegisterSearch={registerSearchHandler}
+            onRegisterCd={registerCdHandler}
+            onNotify={onNotify}
           />
-        ))
+        ))}
+        </div>
       )}
 
       <SnippetManagerModal

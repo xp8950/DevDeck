@@ -68,8 +68,11 @@ type Client struct {
 	httpClient      *http.Client
 	dial            DialFunc
 	transport       string
+	proxyServerID   string
 	closeFn         func() error
-	execShell       func(ctx context.Context, project, dir, yamlContent string) (string, error)
+	execCompose     func(ctx context.Context, opts composeExecOptions) (string, error)
+	readComposeFile func(ctx context.Context, remotePath string) (string, error)
+	downCompose     func(ctx context.Context, project, dir, fileName string) (string, error)
 	runCmd          func(ctx context.Context, cmd string) (string, error)
 	sftpMu          sync.Mutex
 	sftpClient      *sftp.Client
@@ -77,6 +80,8 @@ type Client struct {
 	openSFTP        func() (*sftp.Client, error)
 	shellMu         sync.Mutex
 	openShell       func(ctx context.Context, opts HostShellOptions) (PTYSession, error)
+	dialRemoteTCP   func(ctx context.Context, addr string) (net.Conn, error)
+	openCmdStream   func(ctx context.Context, cmd string) (io.ReadCloser, error)
 	closed          atomic.Bool
 	metricsMu       sync.Mutex
 	metricsInFlight *metricsFlight
@@ -89,11 +94,22 @@ type Client struct {
 
 // NewClient 使用 dial 和可选的关闭回调创建 Docker Engine 客户端。
 func NewClient(dial DialFunc, transport string, closeFn func() error) *Client {
+	maxIdle := 10
+	idleTimeout := 30 * time.Second
+	switch transport {
+	case "ssh-dial-stdio":
+		// ssh-dial-stdio 下每条空闲连接都占用 1 个 ssh.Session，严格收窄空闲池避免占满远端 MaxSessions。
+		maxIdle = 2
+		idleTimeout = 10 * time.Second
+	case "ssh-streamlocal":
+		maxIdle = 4
+		idleTimeout = 15 * time.Second
+	}
 	tr := &http.Transport{
 		DialContext:         dial,
 		DisableKeepAlives:   false,
-		MaxIdleConnsPerHost: 10,
-		IdleConnTimeout:     30 * time.Second,
+		MaxIdleConnsPerHost: maxIdle,
+		IdleConnTimeout:     idleTimeout,
 	}
 	return &Client{
 		httpClient: &http.Client{Transport: tr},
@@ -113,6 +129,45 @@ func (c *Client) MarkClosed() {
 // IsClosed 返回客户端是否已被标记为关闭。
 func (c *Client) IsClosed() bool {
 	return c == nil || c.closed.Load()
+}
+
+// SetRemoteTCPDialer 绑定通过当前 SSH 连接向远端目标地址发起 TCP 转发的拨号函数。
+func (c *Client) SetRemoteTCPDialer(fn func(ctx context.Context, addr string) (net.Conn, error)) {
+	c.dialRemoteTCP = fn
+}
+
+// SupportsTunnel 判断当前客户端是否支持通过 SSH 隧道转发远端 TCP 端口。
+func (c *Client) SupportsTunnel() bool {
+	return c != nil && c.dialRemoteTCP != nil && !c.IsClosed()
+}
+
+// DialRemoteTCP 通过已建立的 SSH 通道连接远端 host:port（用于本地端口转发）。
+func (c *Client) DialRemoteTCP(ctx context.Context, addr string) (net.Conn, error) {
+	if c == nil || c.dialRemoteTCP == nil {
+		return nil, errors.New("当前主机连接不支持 SSH 端口转发")
+	}
+	if c.IsClosed() {
+		return nil, fmt.Errorf("SSH 连接已关闭: %w", net.ErrClosed)
+	}
+	conn, err := c.dialRemoteTCP(ctx, addr)
+	if err != nil {
+		return nil, err
+	}
+	return wrapSSHDeadlineConn(conn), nil
+}
+
+// SetComposeHooksForTest 注入自定义 Compose 文件读取与下线回调（供 API 单元测试使用）。
+func (c *Client) SetComposeHooksForTest(
+	readFn func(ctx context.Context, remotePath string) (string, error),
+	downFn func(ctx context.Context, project, dir, fileName string) (string, error),
+) {
+	c.readComposeFile = readFn
+	c.downCompose = downFn
+}
+
+// SetCmdStreamOpener 绑定远端流式标准输出命令执行器（如流式 tar 打包下载）。
+func (c *Client) SetCmdStreamOpener(fn func(ctx context.Context, cmd string) (io.ReadCloser, error)) {
+	c.openCmdStream = fn
 }
 
 // Close 释放空闲 HTTP 连接、SFTP 会话，并在持有底层传输时将其关闭。
@@ -277,6 +332,7 @@ func toContainerSummary(item rawContainer, publicPortsOnly bool) ContainerSummar
 		Created:  item.Created,
 		Ports:    formatContainerPorts(item.Ports, publicPortsOnly),
 		Abnormal: isAbnormal(item.State, item.Status),
+		Stack:    strings.TrimSpace(item.Labels["com.docker.compose.project"]),
 	}
 }
 
@@ -596,7 +652,11 @@ func (c *Client) OpenLogsSince(ctx context.Context, containerID string, follow b
 		q.Set("since", s)
 	}
 	path := fmt.Sprintf("/containers/%s/logs?%s", url.PathEscape(containerID), q.Encode())
-	resp, err := c.doRequest(ctx, http.MethodGet, path, nil)
+	reqCtx := ctx
+	if follow {
+		reqCtx = withSSHChannelPriority(ctx, sshPriorityLow)
+	}
+	resp, err := c.doRequest(reqCtx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -627,7 +687,7 @@ func (c *Client) CreateExec(ctx context.Context, containerID string, cmd []strin
 		"Cmd":          cmd,
 	}
 	path := fmt.Sprintf("/containers/%s/exec", url.PathEscape(containerID))
-	if err := c.doJSON(ctx, http.MethodPost, path, body, &out); err != nil {
+	if err := c.doJSON(withSSHChannelPriority(ctx, sshPriorityHigh), http.MethodPost, path, body, &out); err != nil {
 		return "", err
 	}
 	if out.ID == "" {
@@ -641,7 +701,7 @@ func (c *Client) AttachExec(ctx context.Context, execID string) (net.Conn, *bufi
 	if err := validateDockerRef(execID); err != nil {
 		return nil, nil, err
 	}
-	conn, err := c.dial(ctx, "docker", "unix")
+	conn, err := c.dial(withSSHChannelPriority(ctx, sshPriorityHigh), "docker", "unix")
 	if err != nil {
 		return nil, nil, err
 	}

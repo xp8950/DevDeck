@@ -253,7 +253,7 @@ export default function WorkflowModal({
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label htmlFor="wf-name" className="mb-1 block text-xs font-semibold text-slate-700">
+              <label htmlFor="wf-name" className="mb-1 block text-xs font-semibold text-fg-2">
                 名称 *
               </label>
               <input
@@ -267,7 +267,7 @@ export default function WorkflowModal({
               />
             </div>
             <div>
-              <label htmlFor="wf-kind" className="mb-1 block text-xs font-semibold text-slate-700">
+              <label htmlFor="wf-kind" className="mb-1 block text-xs font-semibold text-fg-2">
                 项目类型
               </label>
               <Select
@@ -286,7 +286,7 @@ export default function WorkflowModal({
               />
             </div>
             <div>
-              <label htmlFor="wf-server" className="mb-1 block text-xs font-semibold text-slate-700">
+              <label htmlFor="wf-server" className="mb-1 block text-xs font-semibold text-fg-2">
                 目标主机
               </label>
               <Select
@@ -307,11 +307,11 @@ export default function WorkflowModal({
             </div>
             <div>
               <div className="mb-1 flex items-center justify-between gap-2">
-                <label htmlFor="wf-ctr" className="text-xs font-semibold text-slate-700">
+                <label htmlFor="wf-ctr" className="text-xs font-semibold text-fg-2">
                   目标容器名
                 </label>
                 {loadingContainers ? (
-                  <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+                  <span className="inline-flex items-center gap-1 text-xs text-fg-3">
                     <Loader2 className="h-3 w-3 animate-spin" />
                     获取容器…
                   </span>
@@ -319,12 +319,12 @@ export default function WorkflowModal({
                   <button
                     type="button"
                     onClick={() => setManualContainerMode((v) => !v)}
-                    className="text-[11px] font-medium text-[#2563EB] hover:underline"
+                    className="text-xs font-medium text-accent-fg hover:underline"
                   >
                     {manualContainerMode ? '从列表选择' : '手动输入'}
                   </button>
                 ) : containerFetchFailed && serverId ? (
-                  <span className="text-[11px] text-slate-400">主机暂未连通，支持手动输入</span>
+                  <span className="text-xs text-fg-3">主机暂未连通，支持手动输入</span>
                 ) : null}
               </div>
               {containerOptions.length > 0 && !manualContainerMode ? (
@@ -357,7 +357,7 @@ export default function WorkflowModal({
               )}
             </div>
             <div className="sm:col-span-2">
-              <label htmlFor="wf-repo" className="mb-1 block text-xs font-semibold text-slate-700">
+              <label htmlFor="wf-repo" className="mb-1 block text-xs font-semibold text-fg-2">
                 本地 Git 仓库路径（可选，用于关联代码快照）
               </label>
               <input
@@ -371,11 +371,11 @@ export default function WorkflowModal({
             </div>
           </div>
 
-          <section className="space-y-3 rounded-[8px] border border-[#DCE5F2] bg-[#F8FAFD] p-3.5">
+          <section className="space-y-3 rounded-md border border-line bg-surface-2 p-3.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold text-slate-800">采集与清洗参数</span>
+              <span className="text-xs font-semibold text-fg">采集与清洗参数</span>
               {!parsedCurrentDef && (
-                <span className="text-[11px] font-medium text-amber-700">
+                <span className="text-xs font-medium text-warning-fg">
                   高级 JSON 语法待修复，暂不可通过表单修改
                 </span>
               )}
@@ -383,7 +383,7 @@ export default function WorkflowModal({
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div>
-                <label htmlFor="wf-tail" className="mb-1 block text-[11px] font-semibold text-slate-600">
+                <label htmlFor="wf-tail" className="mb-1 block text-xs font-semibold text-fg-2">
                   默认日志行数
                 </label>
                 <Select
@@ -397,7 +397,7 @@ export default function WorkflowModal({
                 />
               </div>
               <div>
-                <label htmlFor="wf-since" className="mb-1 block text-[11px] font-semibold text-slate-600">
+                <label htmlFor="wf-since" className="mb-1 block text-xs font-semibold text-fg-2">
                   默认时间范围
                 </label>
                 <Select
@@ -418,7 +418,7 @@ export default function WorkflowModal({
                 />
               </div>
               <div title={hasWriteSteps ? '含写操作步骤的工作流不支持开启自动巡检' : undefined}>
-                <label htmlFor="wf-auto" className="mb-1 block text-[11px] font-semibold text-slate-600">
+                <label htmlFor="wf-auto" className="mb-1 block text-xs font-semibold text-fg-2">
                   自动巡检
                 </label>
                 <Select
@@ -434,8 +434,8 @@ export default function WorkflowModal({
             </div>
 
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <label className="flex items-center justify-between gap-2 rounded-[6px] border border-[#E7EEF7] bg-white px-3 py-2">
-                <span className="text-xs font-medium text-slate-700">采集 Git 只读快照</span>
+              <label className="flex items-center justify-between gap-2 rounded-md border border-line bg-surface px-3 py-2">
+                <span className="text-xs font-medium text-fg-2">采集 Git 只读快照</span>
                 <ToggleSwitch
                   checked={formState.includeGitSnapshot}
                   disabled={!parsedCurrentDef}
@@ -443,8 +443,8 @@ export default function WorkflowModal({
                   ariaLabel="采集 Git 只读快照"
                 />
               </label>
-              <label className="flex items-center justify-between gap-2 rounded-[6px] border border-[#E7EEF7] bg-white px-3 py-2">
-                <span className="text-xs font-medium text-slate-700">过滤 DEBUG 噪声</span>
+              <label className="flex items-center justify-between gap-2 rounded-md border border-line bg-surface px-3 py-2">
+                <span className="text-xs font-medium text-fg-2">过滤 DEBUG 噪声</span>
                 <ToggleSwitch
                   checked={formState.dropDebug}
                   disabled={!parsedCurrentDef || !hasCleanStep}
@@ -456,7 +456,7 @@ export default function WorkflowModal({
 
             {hasCleanStep && (
               <div>
-                <label htmlFor="wf-noise" className="mb-1 block text-[11px] font-semibold text-slate-600">
+                <label htmlFor="wf-noise" className="mb-1 block text-xs font-semibold text-fg-2">
                   额外噪声正则（每行一条，命中则过滤）
                 </label>
                 <textarea
@@ -467,20 +467,20 @@ export default function WorkflowModal({
                   placeholder="例如：^.*(health|heartbeat).*$"
                   value={formState.noisePatternsText}
                   onChange={(e) => updateFormPatch({ noisePatternsText: e.target.value })}
-                  className="font-mono-code w-full resize-y rounded-[6px] border border-[#D4E2F4] bg-white px-3 py-2 text-xs text-slate-800 focus:border-[#2563EB] focus:outline-none focus:shadow-[0_0_0_2px_rgba(37,99,235,0.16)] disabled:opacity-60"
+                  className="font-mono-code w-full resize-y rounded-md border border-line bg-surface px-3 py-2 text-xs text-fg focus:border-accent focus:outline-none focus:ring-2 ring-accent-ring disabled:opacity-60"
                 />
               </div>
             )}
           </section>
 
-          <div className="rounded-[8px] border border-[#DCE5F2] bg-white">
+          <div className="rounded-md border border-line bg-surface">
             <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
               <button
                 type="button"
                 aria-expanded={showAdvancedJson}
                 aria-controls="wf-def"
                 onClick={() => setShowAdvancedJson((v) => !v)}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 transition hover:text-[#2563EB]"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-fg-2 transition hover:text-accent-fg"
               >
                 {showAdvancedJson ? (
                   <ChevronDown className="h-3.5 w-3.5 shrink-0" />
@@ -488,7 +488,7 @@ export default function WorkflowModal({
                   <ChevronRight className="h-3.5 w-3.5 shrink-0" />
                 )}
                 <span>高级步骤定义（JSON）</span>
-                <span className="font-mono-code text-[11px] font-normal text-slate-400">
+                <span className="font-mono-code text-xs font-normal text-fg-3">
                   {defLineCount} 行
                 </span>
               </button>
@@ -499,7 +499,7 @@ export default function WorkflowModal({
               )}
             </div>
             {showAdvancedJson && (
-              <div className="border-t border-[#E7EEF7] p-3">
+              <div className="border-t border-line p-3">
                 <textarea
                   id="wf-def"
                   aria-label="高级步骤定义 JSON"
@@ -508,9 +508,9 @@ export default function WorkflowModal({
                   spellCheck={false}
                   value={defText}
                   onChange={(e) => handleDefTextChange(e.target.value)}
-                  className="font-mono-code max-h-[34vh] min-h-[160px] w-full resize-y rounded-[6px] border border-[#D4E2F4] bg-[#F4F8FF] px-3.5 py-2.5 text-xs leading-relaxed text-slate-900 focus:border-[#2563EB] focus:bg-white focus:outline-none focus:shadow-[0_0_0_2px_rgba(37,99,235,0.16)]"
+                  className="font-mono-code max-h-[34vh] min-h-[160px] w-full resize-y rounded-md border border-line bg-bg px-3.5 py-2.5 text-xs leading-relaxed text-fg focus:border-accent focus:bg-surface focus:outline-none focus:ring-2 ring-accent-ring"
                 />
-                <p className="mt-1.5 text-[11px] text-slate-400">
+                <p className="mt-1.5 text-xs text-fg-3">
                   如需自定义 local_cmd 或 ssh_cmd 步骤，请在此显式设置 allowWrite: true。
                 </p>
               </div>
@@ -520,7 +520,7 @@ export default function WorkflowModal({
           {error && <InlineAlert message={error} />}
         </div>
 
-        <div className="flex shrink-0 justify-end gap-2 border-t border-[#E7EEF7] bg-[#F7FAFE] px-5 py-3">
+        <div className="flex shrink-0 justify-end gap-2 border-t border-line bg-surface-2 px-5 py-3">
           <button
             type="button"
             disabled={saving}

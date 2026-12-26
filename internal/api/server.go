@@ -23,6 +23,8 @@ import (
 	"devdeck/internal/db"
 	"devdeck/internal/docker"
 	"devdeck/internal/mcpserver"
+	"devdeck/internal/mysqlclient"
+	"devdeck/internal/redisclient"
 	"devdeck/internal/store"
 	"devdeck/internal/terminal"
 	"devdeck/internal/workflow"
@@ -43,6 +45,11 @@ type RuntimeInfo struct {
 	OnShutdown     func()
 }
 
+type activeWSConn struct {
+	ws     *websocket.Conn
+	cancel context.CancelFunc
+}
+
 // Server 暴露 DevDeck REST/WebSocket API 并托管内嵌的前端静态文件。
 type Server struct {
 	store         *store.Store
@@ -51,6 +58,9 @@ type Server struct {
 	termSnippets  *terminal.SnippetStore
 	fileBookmarks *BookmarkStore
 	mgr           *docker.Manager
+	tunnels       *docker.TunnelManager
+	dbPool        *mysqlclient.PoolManager
+	redisPool     *redisclient.PoolManager
 	workbench     *workflow.Service
 	mcpHandler    http.Handler
 	staticFS      fs.FS
@@ -58,6 +68,10 @@ type Server struct {
 	upgrader      websocket.Upgrader
 	runtime       RuntimeInfo
 	shutdownOnce  sync.Once
+
+	wsMu     sync.Mutex
+	wsClosed bool
+	activeWS map[*activeWSConn]struct{}
 }
 
 // SetRuntime 绑定桌面运行时元数据与安全回调，须在开始服务请求前调用。
@@ -95,9 +109,12 @@ func (s *Server) SetWorkbench(svc *workflow.Service) {
 // NewServer 使用 st、mgr 和可选的 staticFS 创建 HTTP API 服务器。
 func NewServer(st *store.Store, mgr *docker.Manager, staticFS fs.FS) *Server {
 	s := &Server{
-		store:    st,
-		mgr:      mgr,
-		staticFS: staticFS,
+		store:     st,
+		mgr:       mgr,
+		tunnels:   docker.NewTunnelManager(mgr, st),
+		dbPool:    mysqlclient.NewPoolManager(mgr, st),
+		redisPool: redisclient.NewPoolManager(mgr, st),
+		staticFS:  staticFS,
 	}
 	s.upgrader = websocket.Upgrader{
 		ReadBufferSize:  8192,
@@ -108,6 +125,104 @@ func NewServer(st *store.Store, mgr *docker.Manager, staticFS fs.FS) *Server {
 		s.fileServer = http.FileServer(http.FS(staticFS))
 	}
 	return s
+}
+
+// Close 释放 API 服务器持有的已劫持 WebSocket 连接、本地端口转发监听与数据库连接池等后台资源。
+func (s *Server) Close() {
+	if s == nil {
+		return
+	}
+	s.wsMu.Lock()
+	s.wsClosed = true
+	conns := make([]*activeWSConn, 0, len(s.activeWS))
+	for c := range s.activeWS {
+		conns = append(conns, c)
+	}
+	clear(s.activeWS)
+	s.wsMu.Unlock()
+
+	for _, c := range conns {
+		if c.cancel != nil {
+			c.cancel()
+		}
+		if c.ws != nil {
+			_ = c.ws.WriteControl(
+				websocket.CloseMessage,
+				websocket.FormatCloseMessage(websocket.CloseGoingAway, "应用正在退出"),
+				time.Now().Add(120*time.Millisecond),
+			)
+			_ = c.ws.Close()
+		}
+	}
+	if s.tunnels != nil {
+		s.tunnels.CloseAll()
+	}
+	if s.dbPool != nil {
+		s.dbPool.CloseAll()
+	}
+	if s.redisPool != nil {
+		s.redisPool.CloseAll()
+	}
+}
+
+func (s *Server) upgradeAndTrackWS(
+	w http.ResponseWriter,
+	r *http.Request,
+) (*websocket.Conn, context.Context, context.CancelFunc, func(), error) {
+	s.wsMu.Lock()
+	if s.wsClosed {
+		s.wsMu.Unlock()
+		writeError(w, http.StatusServiceUnavailable, "服务正在关闭")
+		return nil, nil, nil, nil, errors.New("server closed")
+	}
+	s.wsMu.Unlock()
+
+	ws, err := s.upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	entry := &activeWSConn{ws: ws, cancel: cancel}
+
+	s.wsMu.Lock()
+	if s.wsClosed {
+		s.wsMu.Unlock()
+		cancel()
+		_ = ws.Close()
+		return nil, nil, nil, nil, errors.New("server closed")
+	}
+	if s.activeWS == nil {
+		s.activeWS = make(map[*activeWSConn]struct{})
+	}
+	s.activeWS[entry] = struct{}{}
+	s.wsMu.Unlock()
+
+	var once sync.Once
+	cleanup := func() {
+		once.Do(func() {
+			s.wsMu.Lock()
+			delete(s.activeWS, entry)
+			s.wsMu.Unlock()
+			cancel()
+			_ = ws.Close()
+		})
+	}
+	return ws, ctx, cancel, cleanup, nil
+}
+
+func (s *Server) abortStreamedDownload(
+	r *http.Request,
+	tw *trackingResponseWriter,
+	serverID string,
+	c *docker.Client,
+	label string,
+	err error,
+) {
+	log.Printf("%s: %v", label, err)
+	if tw.writeErr == nil && r.Context().Err() == nil {
+		s.maybeInvalidateClient(serverID, c, err)
+	}
+	panic(http.ErrAbortHandler)
 }
 
 func splitHostPortSafe(hostport string) (string, string) {
@@ -137,10 +252,17 @@ func isLoopbackRemoteAddr(remoteAddr string) bool {
 
 type trackingResponseWriter struct {
 	http.ResponseWriter
+	wrote    bool
 	writeErr error
 }
 
+func (tw *trackingResponseWriter) WriteHeader(statusCode int) {
+	tw.wrote = true
+	tw.ResponseWriter.WriteHeader(statusCode)
+}
+
 func (tw *trackingResponseWriter) Write(p []byte) (int, error) {
+	tw.wrote = true
 	n, err := tw.ResponseWriter.Write(p)
 	if err != nil && tw.writeErr == nil {
 		tw.writeErr = err
@@ -265,6 +387,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/servers/{id}/info", s.handleServerInfo)
 	mux.HandleFunc("GET /api/servers/{id}/host-metrics", s.handleHostMetrics)
+	mux.HandleFunc("GET /api/servers/{id}/host-inspect", s.handleHostInspect)
 	mux.HandleFunc("GET /api/servers/{id}/containers", s.handleListContainers)
 	mux.HandleFunc("POST /api/servers/{id}/containers", s.handleCreateContainer)
 	mux.HandleFunc("GET /api/servers/{id}/containers/{cid}", s.handleInspectContainer)
@@ -272,6 +395,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/servers/{id}/containers/{cid}/{action}", s.handleContainerAction)
 	mux.HandleFunc("GET /api/servers/{id}/containers/{cid}/stats", s.handleContainerStats)
 	mux.HandleFunc("GET /api/servers/{id}/containers/{cid}/logs/download", s.handleDownloadLogs)
+	mux.HandleFunc("POST /api/servers/{id}/containers/{cid}/logs/diagnose/stream", s.handleDiagnoseContainerLogsStream)
 	mux.HandleFunc("GET /api/servers/{id}/containers/{cid}/logs/ws", s.handleLogsWS)
 	mux.HandleFunc("GET /api/servers/{id}/containers/{cid}/exec/ws", s.handleExecWS)
 
@@ -292,9 +416,14 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/servers/{id}/stacks", s.handleListStacks)
 	mux.HandleFunc("POST /api/servers/{id}/stacks/deploy", s.handleDeployStack)
+	mux.HandleFunc("GET /api/servers/{id}/stacks/{name}/config", s.handleGetStackConfig)
+	mux.HandleFunc("POST /api/servers/{id}/stacks/{name}/down", s.handleDownStack)
 	mux.HandleFunc("POST /api/servers/{id}/stacks/{name}/{action}", s.handleStackAction)
 
 	s.registerFileRoutes(mux)
+	s.registerLocalFSRoutes(mux)
+	s.registerTunnelRoutes(mux)
+	s.registerDatabaseRoutes(mux)
 	s.registerTerminalRoutes(mux)
 	s.registerWorkbenchRoutes(mux)
 	s.registerAIMCPRoutes(mux)
@@ -313,7 +442,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeError(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, map[string]string{"error": msg})
+	writeJSON(w, status, map[string]string{"error": friendlyErrorMessage(msg)})
 }
 
 func writeErrorCode(w http.ResponseWriter, status int, msg, code string) {
@@ -321,7 +450,7 @@ func writeErrorCode(w http.ResponseWriter, status int, msg, code string) {
 		writeError(w, status, msg)
 		return
 	}
-	writeJSON(w, status, map[string]string{"error": msg, "code": code})
+	writeJSON(w, status, map[string]string{"error": friendlyErrorMessage(msg), "code": code})
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) bool {
@@ -472,6 +601,18 @@ func (s *Server) handleUpdateServer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if s.tunnels != nil {
+		s.tunnels.StopServer(id)
+		for _, depID := range s.store.DependentServerIDs(id) {
+			s.tunnels.StopServer(depID)
+		}
+	}
+	if s.dbPool != nil {
+		s.dbPool.InvalidateServer(id)
+	}
+	if s.redisPool != nil {
+		s.redisPool.InvalidateServer(id)
+	}
 	s.mgr.Invalidate(id)
 	writeJSON(w, http.StatusOK, updated)
 }
@@ -483,8 +624,24 @@ func (s *Server) handleDeleteServer(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "主机不存在")
 			return
 		}
+		if errors.Is(err, store.ErrProxyInUse) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if s.tunnels != nil {
+		s.tunnels.StopServer(id)
+	}
+	if s.dbPool != nil {
+		s.dbPool.InvalidateServer(id)
+	}
+	if s.redisPool != nil {
+		s.redisPool.InvalidateServer(id)
+	}
+	if s.store != nil {
+		_, _ = s.store.ClearServerDBConns(id)
 	}
 	s.mgr.Invalidate(id)
 	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
@@ -500,7 +657,7 @@ func (s *Server) handleDeleteServer(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleResetHostKey(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	removed, err := s.mgr.ResetHostKey(id)
+	removed, affected, err := s.mgr.ResetHostKey(id)
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrNotFound):
@@ -512,13 +669,29 @@ func (s *Server) handleResetHostKey(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if s.tunnels != nil {
+		for _, sid := range affected {
+			s.tunnels.StopServer(sid)
+		}
+	}
+	if s.dbPool != nil {
+		for _, sid := range affected {
+			s.dbPool.InvalidateServer(sid)
+		}
+	}
+	if s.redisPool != nil {
+		for _, sid := range affected {
+			s.redisPool.InvalidateServer(sid)
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"removed": removed})
 }
 
 func (s *Server) handleResetHostKeyByAddr(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Host string `json:"host"`
-		Port int    `json:"port"`
+		Host      string `json:"host"`
+		Port      int    `json:"port"`
+		ScopedKey string `json:"scopedKey"`
 	}
 	if !decodeJSON(w, r, 16<<10, &body) {
 		return
@@ -526,7 +699,7 @@ func (s *Server) handleResetHostKeyByAddr(w http.ResponseWriter, r *http.Request
 	if body.Port == 0 {
 		body.Port = 22
 	}
-	removed, err := s.mgr.ResetHostKeyByAddr(body.Host, body.Port)
+	removed, affected, err := s.mgr.ResetHostKeyByAddr(body.Host, body.Port, body.ScopedKey)
 	if err != nil {
 		if docker.IsBadInput(err) {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -534,6 +707,21 @@ func (s *Server) handleResetHostKeyByAddr(w http.ResponseWriter, r *http.Request
 		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if s.tunnels != nil {
+		for _, sid := range affected {
+			s.tunnels.StopServer(sid)
+		}
+	}
+	if s.dbPool != nil {
+		for _, sid := range affected {
+			s.dbPool.InvalidateServer(sid)
+		}
+	}
+	if s.redisPool != nil {
+		for _, sid := range affected {
+			s.redisPool.InvalidateServer(sid)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"removed": removed})
 }
@@ -558,6 +746,26 @@ func (s *Server) handleHostMetrics(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleHostInspect(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if id == "" || id == docker.LocalServerID {
+		writeErrorCode(w, http.StatusBadRequest, docker.ErrMetricsUnsupported.Error(), "metrics_unsupported")
+		return
+	}
+	s.withClient(w, r, 12*time.Second, func(ctx context.Context, c *docker.Client) error {
+		res, err := c.HostInspect(ctx)
+		if err != nil {
+			if errors.Is(err, docker.ErrMetricsUnsupported) {
+				writeErrorCode(w, http.StatusBadRequest, err.Error(), "metrics_unsupported")
+				return nil
+			}
+			return err
+		}
+		writeJSON(w, http.StatusOK, res)
+		return nil
+	})
+}
+
 func (s *Server) handleTestServer(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ID string `json:"id"`
@@ -571,7 +779,7 @@ func (s *Server) handleTestServer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
 	defer cancel()
 	info, err := s.mgr.TestConnection(ctx, cfg)
 	if err != nil {
@@ -683,11 +891,12 @@ func (s *Server) handleDownloadLogs(w http.ResponseWriter, r *http.Request) {
 			_, wErr := fmt.Fprintf(tw, "[%s] %s\n", e.Stream, e.Line)
 			return wErr
 		}); err != nil {
-			log.Printf("下载日志流中断 (%s): %v", cid, err)
-			// 仅在上游 Docker/SSH 流错误且非浏览器取消下载时剔除共享连接，不连累其他终端。
-			if tw.writeErr == nil && r.Context().Err() == nil {
-				s.maybeInvalidateClient(r.PathValue("id"), c, err)
+			if !tw.wrote {
+				w.Header().Del("Content-Type")
+				w.Header().Del("Content-Disposition")
+				return err
 			}
+			s.abortStreamedDownload(r, tw, r.PathValue("id"), c, fmt.Sprintf("下载日志流中断 (%s)", cid), err)
 		}
 		return nil
 	})

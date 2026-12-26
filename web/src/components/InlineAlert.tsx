@@ -11,20 +11,20 @@ interface Props {
 export default function InlineAlert({
   tone = 'error',
   message,
-  mono = true,
+  mono = false,
   preWrap = false,
   className = '',
 }: Props) {
   const toneCls =
     tone === 'success'
-      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+      ? 'border-success-border bg-success-soft text-success-fg'
       : tone === 'warning'
-        ? 'border-amber-200 bg-amber-50 text-amber-800'
-        : 'border-rose-200 bg-rose-50 text-rose-700';
+        ? 'border-warning-border bg-warning-soft text-warning-fg'
+        : 'border-danger-border bg-danger-soft text-danger-fg';
   return (
     <div
       role={tone === 'success' ? 'status' : 'alert'}
-      className={`flex items-start gap-2 rounded-[8px] border px-3 py-2 text-xs ${toneCls} ${
+      className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${toneCls} ${
         mono ? 'font-mono-code' : ''
       } ${preWrap ? 'whitespace-pre-wrap' : ''} ${className}`}
     >

@@ -13,9 +13,9 @@ var (
 	ansiRE          = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))`)
 	pemBeginRE      = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
 	pemEndRE        = regexp.MustCompile(`-----END [A-Z0-9 ]*PRIVATE KEY-----`)
-	pemBodyRE       = regexp.MustCompile(`^(?:\s*|\s*(?:Proc-Type|DEK-Info):.*|\s*[A-Za-z0-9+/=]{1,120}\s*)$`)
-	pemBlockRE      = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:.*?-----END [A-Z0-9 ]*PRIVATE KEY-----|.*$)`)
-	urlCredRE       = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^:\s/@]+:)[^@\s/]+(@)`)
+	pemLeadTimeRE   = regexp.MustCompile(`^(?:\[\d{2}:\d{2}:\d{2}\]\s*|\d{4}[/-]\d{2}[/-]\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})?\s*)`)
+	pemBodyRE       = regexp.MustCompile(`^(?:(?:Proc-Type|DEK-Info):.*|[A-Za-z0-9+/]+={0,2})$`)
+	urlCredRE       = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^:\s/@]*:)[^@\s/]+(@)`)
 	goMysqlDSNRE    = regexp.MustCompile(`([A-Za-z0-9._-]+:)[^@\s/]+(@(?:tcp|unix)\()`)
 	bearerRE        = regexp.MustCompile(`(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]{8,}`)
 	authHeaderRE    = regexp.MustCompile(`(?i)(\bauthorization\s*[:=]\s*(?:bearer|basic|token|digest)\s+)[A-Za-z0-9._~+/=-]{8,}`)
@@ -39,13 +39,66 @@ func StripANSI(text string) string {
 	return ansiRE.ReplaceAllString(text, "")
 }
 
+// pemScrubber 维护单套流式多行 PEM 私钥块脱敏状态机，同时服务于 StripPEMBlocks 与 StreamFilter/ProcessWithStats。
+type pemScrubber struct {
+	inPEM bool
+}
+
+func (ps *pemScrubber) step(line string) (out string, drop bool) {
+	trimmedCR := strings.TrimRight(line, "\r")
+	if ps.inPEM {
+		if endLoc := pemEndRE.FindStringIndex(trimmedCR); endLoc != nil {
+			ps.inPEM = false
+			trailing := strings.TrimSpace(trimmedCR[endLoc[1]:])
+			if trailing == "" {
+				return "", true
+			}
+			trimmedCR = trailing
+		} else {
+			payload := strings.TrimSpace(pemLeadTimeRE.ReplaceAllString(trimmedCR, ""))
+			if payload == "" || pemBodyRE.MatchString(payload) {
+				return "", true
+			}
+			ps.inPEM = false
+		}
+	}
+	beginLoc := pemBeginRE.FindStringIndex(trimmedCR)
+	if beginLoc == nil {
+		return line, false
+	}
+	if endLoc := pemEndRE.FindStringIndex(trimmedCR[beginLoc[1]:]); endLoc != nil {
+		endIdx := beginLoc[1] + endLoc[1]
+		return trimmedCR[:beginLoc[0]] + "[REDACTED_PRIVATE_KEY]" + trimmedCR[endIdx:], false
+	}
+	ps.inPEM = true
+	return trimmedCR[:beginLoc[0]] + "[REDACTED_PRIVATE_KEY]", false
+}
+
+// StripPEMBlocks 剥离并脱敏单行或多行 PEM 私钥块（含带时间戳前缀的容器日志行及未闭合截断块），保留前后正常日志。
+func StripPEMBlocks(s string) string {
+	if !strings.Contains(s, "-----BEGIN") {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	out := make([]string, 0, len(lines))
+	var ps pemScrubber
+	for _, line := range lines {
+		replaced, drop := ps.step(line)
+		if drop {
+			continue
+		}
+		out = append(out, replaced)
+	}
+	return strings.Join(out, "\n")
+}
+
 // Redact 在入库前对凭据、令牌、DSN 密码、PEM 私钥块、Cookie 和手机号进行脱敏。
 func Redact(text string) string {
 	if text == "" {
 		return ""
 	}
 	s := StripANSI(text)
-	s = pemBlockRE.ReplaceAllString(s, "[REDACTED_PRIVATE_KEY]")
+	s = StripPEMBlocks(s)
 	s = urlCredRE.ReplaceAllString(s, "${1}***${2}")
 	s = goMysqlDSNRE.ReplaceAllString(s, "${1}***${2}")
 	s = authHeaderRE.ReplaceAllString(s, "${1}[REDACTED]")

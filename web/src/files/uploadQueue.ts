@@ -1,3 +1,6 @@
+import { isAbortError } from '../aiStream.ts';
+import { errorMessage } from '../utils.ts';
+
 export interface UploadFileItem {
   relPath: string;
   file: File;
@@ -264,23 +267,6 @@ function isConflictError(err: unknown): boolean {
   return typeof err === 'object' && err !== null && (err as { status?: unknown }).status === 409;
 }
 
-function isAbortError(err: unknown): boolean {
-  if (typeof err !== 'object' || err === null) return false;
-  const e = err as { code?: unknown; name?: unknown };
-  return e.code === 'aborted' || e.name === 'AbortError';
-}
-
-function errorMessage(err: unknown, fallback = '上传失败'): string {
-  if (err instanceof Error && err.message) {
-    if (err.message === 'Failed to fetch') {
-      return '无法连接到本地服务，请确认 DevDeck 后台仍在运行';
-    }
-    return err.message;
-  }
-  if (typeof err === 'string' && err) return err;
-  return fallback;
-}
-
 function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal, onAbortValue: T): Promise<T> {
   if (signal.aborted) return Promise.resolve(onAbortValue);
   return new Promise<T>((resolve, reject) => {
@@ -327,7 +313,7 @@ export async function runUploadBatch(opts: RunUploadBatchOptions): Promise<Uploa
     files,
     emptyDirs,
     initialFailures = [],
-    concurrency = 4,
+    concurrency = 3,
     signal: externalSignal,
     ensureDir,
     uploadOne,
@@ -354,6 +340,7 @@ export async function runUploadBatch(opts: RunUploadBatchOptions): Promise<Uploa
   let skipped = 0;
   let fileFailedCount = 0;
   let approvedOverwritesInFlight = 0;
+  let approvedSkipsInFlight = 0;
   let emptyDirsCreated = 0;
   let dirFailedCount = 0;
   let cancelled = batchCtrl.signal.aborted;
@@ -440,7 +427,13 @@ export async function runUploadBatch(opts: RunUploadBatchOptions): Promise<Uploa
 
         const remainingCount = Math.max(
           0,
-          totalFiles - (uploaded + skipped + fileFailedCount + approvedOverwritesInFlight) - 1,
+          totalFiles -
+            (uploaded +
+              skipped +
+              fileFailedCount +
+              approvedOverwritesInFlight +
+              approvedSkipsInFlight) -
+            1,
         );
         const choice = await raceWithAbort(
           resolveConflict({ relPath, remainingCount }),
@@ -459,11 +452,13 @@ export async function runUploadBatch(opts: RunUploadBatchOptions): Promise<Uploa
             return 'overwrite';
           case 'skip_all':
             policy = 'skip_all';
+            approvedSkipsInFlight++;
             return 'skip';
           case 'overwrite_one':
             approvedOverwritesInFlight++;
             return 'overwrite';
           case 'skip_one':
+            approvedSkipsInFlight++;
             return 'skip';
           case 'cancel':
           default:
@@ -524,6 +519,7 @@ export async function runUploadBatch(opts: RunUploadBatchOptions): Promise<Uploa
                 return;
               }
               if (decision === 'skip') {
+                approvedSkipsInFlight = Math.max(0, approvedSkipsInFlight - 1);
                 loadedByIndex[idx] = item.file.size;
                 skipped++;
                 emitProgress();

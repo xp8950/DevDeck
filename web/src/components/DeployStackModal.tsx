@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Layers, Loader2 } from 'lucide-react';
 import { api } from '../api';
-import type { NotifyFn } from '../types';
+import type { NotifyFn, StackSummary } from '../types';
 import { errorMessage } from '../utils';
 import InlineAlert from './InlineAlert';
 import Modal from './Modal';
@@ -10,6 +10,7 @@ interface Props {
   open: boolean;
   serverId: string;
   isLocal: boolean;
+  editingStack?: StackSummary | null;
   onClose: () => void;
   onDeployed: () => void;
   onNotify: NotifyFn;
@@ -23,41 +24,96 @@ const STARTER_YAML = `services:
       - "8088:80"
 `;
 
+function extractBaseConfigName(raw?: string): string {
+  if (!raw) return '';
+  const first = raw.split(',')[0]?.trim() ?? '';
+  if (!first) return '';
+  const norm = first.replace(/\\/g, '/');
+  const idx = norm.lastIndexOf('/');
+  return idx >= 0 ? norm.slice(idx + 1) : norm;
+}
+
 export default function DeployStackModal({
   open,
   serverId,
   isLocal,
+  editingStack = null,
   onClose,
   onDeployed,
   onNotify,
 }: Props) {
   const [stackName, setStackName] = useState('');
   const [workingDir, setWorkingDir] = useState('');
+  const [configFile, setConfigFile] = useState('');
+  const [pullImages, setPullImages] = useState(false);
   const [yaml, setYaml] = useState(STARTER_YAML);
+  const [loadingConfig, setLoadingConfig] = useState(false);
+  const [loadWarn, setLoadWarn] = useState('');
   const [deploying, setDeploying] = useState(false);
   const [deployErr, setDeployErr] = useState('');
   const [deployOut, setDeployOut] = useState('');
   const activeServerRef = useRef(serverId);
   const serverSeqRef = useRef(0);
+  const loadSeqRef = useRef(0);
 
   useEffect(() => {
     activeServerRef.current = serverId;
     serverSeqRef.current++;
+    loadSeqRef.current++;
     setDeploying(false);
+    setLoadingConfig(false);
   }, [serverId]);
 
   useEffect(() => {
-    if (!open) return;
-    setStackName('');
-    setWorkingDir('');
-    setYaml(STARTER_YAML);
+    if (!open) {
+      loadSeqRef.current++;
+      setLoadingConfig(false);
+      return;
+    }
     setDeployErr('');
     setDeployOut('');
-  }, [open, serverId]);
+    setLoadWarn('');
+    setPullImages(false);
+
+    if (!editingStack) {
+      setStackName('');
+      setWorkingDir('');
+      setConfigFile('');
+      setYaml(STARTER_YAML);
+      setLoadingConfig(false);
+      return;
+    }
+
+    const targetServer = serverId;
+    const seq = ++loadSeqRef.current;
+    setStackName(editingStack.name);
+    setWorkingDir(editingStack.workingDir || '');
+    setConfigFile(extractBaseConfigName(editingStack.configFile) || 'docker-compose.yml');
+    setYaml('');
+    setLoadingConfig(true);
+
+    void api
+      .getStackConfig(targetServer, editingStack.name)
+      .then((res) => {
+        if (seq !== loadSeqRef.current || activeServerRef.current !== targetServer) return;
+        setWorkingDir(res.workingDir || editingStack.workingDir || '');
+        setConfigFile(res.configFile || extractBaseConfigName(editingStack.configFile) || 'docker-compose.yml');
+        setYaml(res.yaml);
+      })
+      .catch((err) => {
+        if (seq !== loadSeqRef.current || activeServerRef.current !== targetServer) return;
+        setLoadWarn(`未能读取原编排文件（${errorMessage(err)}），可直接粘贴新 YAML 覆盖部署。`);
+      })
+      .finally(() => {
+        if (seq === loadSeqRef.current && activeServerRef.current === targetServer) {
+          setLoadingConfig(false);
+        }
+      });
+  }, [open, serverId, editingStack]);
 
   const handleDeploy = async (e: FormEvent) => {
     e.preventDefault();
-    if (deploying) return;
+    if (deploying || loadingConfig) return;
     const name = stackName.trim();
     const yamlText = yaml.trim();
     if (!name) {
@@ -65,7 +121,7 @@ export default function DeployStackModal({
       return;
     }
     if (!yamlText) {
-      setDeployErr('请填写 docker-compose.yml 内容');
+      setDeployErr('请填写 Compose YAML 内容');
       return;
     }
     const targetServer = serverId;
@@ -78,10 +134,17 @@ export default function DeployStackModal({
         name,
         yaml,
         workingDir: workingDir.trim() || undefined,
+        configFile: configFile.trim() || undefined,
+        pull: pullImages || undefined,
       });
       if (activeServerRef.current !== targetServer || serverSeqRef.current !== reqSeq) return;
       setDeployOut(res.output || '部署成功');
-      onNotify(true, `编排项目「${name}」部署完成`);
+      onNotify(
+        true,
+        editingStack
+          ? `编排项目「${name}」已${pullImages ? '拉取镜像并' : ''}更新应用`
+          : `编排项目「${name}」部署完成`,
+      );
       onDeployed();
     } catch (err) {
       if (activeServerRef.current !== targetServer || serverSeqRef.current !== reqSeq) return;
@@ -91,11 +154,18 @@ export default function DeployStackModal({
     }
   };
 
+  const isEdit = Boolean(editingStack);
+  const busy = deploying || loadingConfig;
+
   return (
     <Modal
       open={open}
-      title="部署 Compose 编排项目"
-      subtitle="写入 docker-compose.yml 并执行 docker compose up -d"
+      title={isEdit ? `编辑 / 更新编排 · ${editingStack?.name ?? ''}` : '部署 Compose 编排项目'}
+      subtitle={
+        isEdit
+          ? `写入 ${configFile || 'docker-compose.yml'} 并执行 docker compose up -d --remove-orphans`
+          : '写入 docker-compose.yml 并执行 docker compose up -d'
+      }
       icon={<Layers className="h-4 w-4" />}
       maxWidthClass="max-w-3xl"
       closeLabel="关闭部署弹窗"
@@ -106,66 +176,91 @@ export default function DeployStackModal({
     >
       <form onSubmit={handleDeploy} className="flex min-h-0 flex-1 flex-col text-xs">
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-5">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
-            <label htmlFor="stack-name" className="mb-1 block text-xs font-semibold text-slate-700">
-              项目名称 *
-            </label>
-            <input
-              id="stack-name"
-              type="text"
-              required
-              placeholder="my-app"
-              value={stackName}
-              onChange={(e) => setStackName(e.target.value)}
-              className="dv-input font-mono-code h-9 w-full px-3"
-            />
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label htmlFor="stack-name" className="mb-1 block text-xs font-semibold text-fg-2">
+                项目名称 *
+              </label>
+              <input
+                id="stack-name"
+                type="text"
+                required
+                readOnly={isEdit}
+                placeholder="my-app"
+                value={stackName}
+                onChange={(e) => setStackName(e.target.value)}
+                className={`dv-input font-mono-code h-9 w-full px-3 ${isEdit ? 'bg-surface-2 text-fg-3' : ''}`}
+              />
+            </div>
+            <div>
+              <label htmlFor="stack-dir" className="mb-1 block text-xs font-semibold text-fg-2">
+                存放目录{isEdit ? '' : '（可选）'}
+              </label>
+              <input
+                id="stack-dir"
+                type="text"
+                readOnly={isEdit && Boolean(workingDir)}
+                placeholder={isLocal ? '默认 stacks/项目名' : '默认 /opt/devdeck/stacks/项目名'}
+                value={workingDir}
+                onChange={(e) => setWorkingDir(e.target.value)}
+                className={`dv-input font-mono-code h-9 w-full px-3 ${
+                  isEdit && workingDir ? 'bg-surface-2 text-fg-3' : ''
+                }`}
+              />
+            </div>
           </div>
+
           <div>
-            <label htmlFor="stack-dir" className="mb-1 block text-xs font-semibold text-slate-700">
-              存放目录（可选）
-            </label>
-            <input
-              id="stack-dir"
-              type="text"
-              placeholder={isLocal ? '默认 stacks/项目名' : '默认 /opt/devdeck/stacks/项目名'}
-              value={workingDir}
-              onChange={(e) => setWorkingDir(e.target.value)}
-              className="dv-input font-mono-code h-9 w-full px-3"
-            />
+            <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+              <label htmlFor="stack-yaml" className="block text-xs font-semibold text-fg-2">
+                {configFile || 'docker-compose.yml'} *
+              </label>
+              <label className="inline-flex cursor-pointer select-none items-center gap-1.5 text-xs font-medium text-fg-2 hover:text-fg">
+                <input
+                  type="checkbox"
+                  checked={pullImages}
+                  disabled={busy}
+                  onChange={(e) => setPullImages(e.target.checked)}
+                  className="h-3.5 w-3.5 cursor-pointer accent-accent"
+                />
+                <span>部署前拉取最新镜像（docker compose pull）</span>
+              </label>
+            </div>
+            {loadingConfig ? (
+              <div className="flex h-[220px] items-center justify-center gap-2 rounded-md border border-line bg-bg text-xs text-fg-3">
+                <Loader2 className="h-4 w-4 animate-spin text-accent-fg" />
+                <span>正在读取宿主机编排配置…</span>
+              </div>
+            ) : (
+              <textarea
+                id="stack-yaml"
+                rows={10}
+                required
+                value={yaml}
+                onChange={(e) => setYaml(e.target.value)}
+                spellCheck={false}
+                placeholder="services:\n  app:\n    image: ..."
+                className="font-mono-code max-h-[44vh] min-h-[200px] w-full resize-y rounded-md border border-line bg-bg px-3.5 py-3 text-xs leading-relaxed text-fg focus:border-accent focus:bg-surface focus:outline-none focus:ring-2 ring-accent-ring"
+              />
+            )}
           </div>
+
+          {loadWarn && <InlineAlert tone="warning" message={loadWarn} />}
+          {deployErr && <InlineAlert message={deployErr} preWrap />}
+          {deployOut && (
+            <pre className="font-mono-code max-h-36 overflow-auto rounded-md border border-success-border bg-success-soft p-3 text-xs text-success-fg">
+              {deployOut}
+            </pre>
+          )}
         </div>
 
-        <div>
-          <label htmlFor="stack-yaml" className="mb-1 block text-xs font-semibold text-slate-700">
-            docker-compose.yml *
-          </label>
-          <textarea
-            id="stack-yaml"
-            rows={9}
-            required
-            value={yaml}
-            onChange={(e) => setYaml(e.target.value)}
-            spellCheck={false}
-            className="font-mono-code max-h-[42vh] min-h-[180px] w-full resize-y rounded-[6px] border border-[#D4E2F4] bg-[#F4F8FF] px-3.5 py-3 text-xs leading-relaxed text-slate-900 focus:border-[#2563EB] focus:bg-white focus:outline-none focus:shadow-[0_0_0_2px_rgba(37,99,235,0.16)]"
-          />
-        </div>
-
-        {deployErr && <InlineAlert message={deployErr} preWrap />}
-        {deployOut && (
-          <pre className="font-mono-code max-h-36 overflow-auto rounded-[8px] border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">
-            {deployOut}
-          </pre>
-        )}
-        </div>
-
-        <div className="flex shrink-0 justify-end gap-2 border-t border-[#E7EEF7] bg-[#F7FAFE] px-5 py-3">
+        <div className="flex shrink-0 justify-end gap-2 border-t border-line bg-surface-2 px-5 py-3">
           <button type="button" disabled={deploying} onClick={onClose} className="dv-btn-secondary">
             关闭
           </button>
-          <button type="submit" disabled={deploying} className="dv-btn-primary">
+          <button type="submit" disabled={busy} className="dv-btn-primary">
             {deploying && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            部署并启动
+            {isEdit ? (pullImages ? '拉取并更新' : '应用配置更新') : pullImages ? '拉取并部署' : '部署并启动'}
           </button>
         </div>
       </form>

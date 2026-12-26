@@ -1,10 +1,13 @@
+import { consumeSSEStream, upsertToolStep, type AISSEEvent } from './aiStream';
 import type {
   AIAnalysis,
+  AIChatMessage,
   AIConfigInput,
   AIPreset,
   AIProviderInput,
   AIProviderView,
   AITestResult,
+  AIToolStep,
   AIWorkspacePatch,
   AIWorkspaceView,
   ContainerAction,
@@ -12,6 +15,33 @@ import type {
   ContainerDetail,
   ContainerStats,
   ContainerSummary,
+  DBConnInput,
+  DBConnView,
+  DBDatabaseSummary,
+  DBEngineType,
+  DBExportFormat,
+  DBMutateRowsInput,
+  DBMutateRowsResult,
+  DBSqlExecuteInput,
+  DBSqlExecuteResult,
+  DBTableDetail,
+  DBTableRowsQuery,
+  DBTableRowsResult,
+  DBTableSummary,
+  DBTestResult,
+  DiscoveredDBContainer,
+  RedisDeleteInput,
+  RedisDeleteResult,
+  RedisExecInput,
+  RedisExecResult,
+  RedisKeyDetail,
+  RedisKeyDetailInput,
+  RedisKeySetInput,
+  RedisRenameInput,
+  RedisScanInput,
+  RedisScanResult,
+  RedisServerSummary,
+  RedisTTLInput,
   FileBookmark,
   FileDeleteBatchResult,
   FileEntry,
@@ -19,19 +49,25 @@ import type {
   FileReadResult,
   FileWriteResult,
   HealthInfo,
+  HostInspectResult,
   HostMetrics,
   ImageSummary,
+  LocalFSListResult,
+  LocalUploadCheckResult,
   MCPInfo,
   NetworkSummary,
   PruneResult,
   ServerInfo,
   ServerInput,
   ServerView,
+  StackConfigResult,
   StackSummary,
   TerminalHistoryEntry,
   TerminalSnippet,
   TerminalSnippetInput,
   TerminalSnippetScope,
+  TunnelCreateInput,
+  TunnelView,
   VolumeSummary,
   ErrorCluster,
   GitWorktree,
@@ -86,9 +122,38 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   }
 }
 
-async function requestList<T>(url: string): Promise<T[]> {
-  const data = await request<T[] | null>(url);
+async function requestList<T>(url: string, init?: RequestInit): Promise<T[]> {
+  const data = await request<T[] | null>(url, init);
   return Array.isArray(data) ? data : [];
+}
+
+async function streamSSE(
+  url: string,
+  body: unknown,
+  opts: {
+    signal?: AbortSignal;
+    onEvent: (ev: AISSEEvent) => void;
+  },
+): Promise<void> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: opts.signal,
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw parseApiError(text, res.status);
+  }
+  if (!res.body) {
+    throw new ApiError('服务端未返回流式数据通道', res.status);
+  }
+  await consumeSSEStream(res.body, (ev) => {
+    if (ev.type === 'error') {
+      throw new ApiError(ev.error || '流式请求处理失败', 502);
+    }
+    opts.onEvent(ev);
+  });
 }
 
 const enc = encodeURIComponent;
@@ -130,15 +195,27 @@ export const api = {
     request<ServerInfo>('/api/servers/test', { method: 'POST', body: JSON.stringify(input) }),
   resetServerHostKey: (id: string) =>
     request<{ removed: boolean }>(`/api/servers/${enc(id)}/host-key`, { method: 'DELETE' }),
-  resetHostKeyByAddr: (host: string, port: number) =>
+  resetHostKeyByAddr: (host: string, port: number, scopedKey?: string) =>
     request<{ removed: boolean }>('/api/servers/host-key/reset', {
       method: 'POST',
-      body: JSON.stringify({ host, port }),
+      body: JSON.stringify(scopedKey ? { host, port, scopedKey } : { host, port }),
     }),
 
   getInfo: (serverId: string) => request<ServerInfo>(`/api/servers/${enc(serverId)}/info`),
   getHostMetrics: (serverId: string) =>
     request<HostMetrics>(`/api/servers/${enc(serverId)}/host-metrics`),
+  getHostInspect: (serverId: string) =>
+    request<HostInspectResult>(`/api/servers/${enc(serverId)}/host-inspect`),
+
+  // SSH 本地端口转发隧道
+  listTunnels: () => requestList<TunnelView>('/api/tunnels'),
+  createTunnel: (serverId: string, input: TunnelCreateInput) =>
+    request<TunnelView>(`/api/servers/${enc(serverId)}/tunnels`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  stopTunnel: (tunnelId: string) =>
+    request<void>(`/api/tunnels/${enc(tunnelId)}`, { method: 'DELETE' }),
 
   // 容器管理
   listContainers: (serverId: string, all = true) =>
@@ -168,6 +245,71 @@ export const api = {
       throw parseApiError(text, res.status, '下载失败');
     }
     return res.blob();
+  },
+  diagnoseContainerLogsStream: async (
+    serverId: string,
+    cid: string,
+    input: {
+      containerName: string;
+      image?: string;
+      status?: string;
+      filterDesc?: string;
+      lines: string[];
+      messages?: AIChatMessage[];
+      question?: string;
+    },
+    opts: {
+      signal?: AbortSignal;
+      onMeta?: (meta: { model?: string; lineCount?: number; errCount?: number; warnCount?: number }) => void;
+      onToolStep?: (steps: AIToolStep[]) => void;
+      onDelta: (delta: string) => void;
+    },
+  ): Promise<{ reply: string; model: string; steps: AIToolStep[] }> => {
+    let reply = '';
+    let model = '';
+    let steps: AIToolStep[] = [];
+    await streamSSE(`/api/servers/${enc(serverId)}/containers/${enc(cid)}/logs/diagnose/stream`, input, {
+      signal: opts.signal,
+      onEvent: (ev) => {
+        if (ev.type === 'meta') {
+          if (ev.model) model = ev.model;
+          opts.onMeta?.({
+            model: ev.model,
+            lineCount: ev.lineCount,
+            errCount: ev.errCount,
+            warnCount: ev.warnCount,
+          });
+        } else if (ev.type === 'tool_call' && ev.tool) {
+          steps = upsertToolStep(steps, {
+            callId: ev.callId,
+            tool: ev.tool,
+            label: ev.label || ev.tool,
+            ok: true,
+            running: true,
+          });
+          opts.onToolStep?.(steps);
+        } else if (ev.type === 'tool_result' && ev.tool) {
+          steps = upsertToolStep(steps, {
+            callId: ev.callId,
+            tool: ev.tool,
+            label: ev.label || ev.tool,
+            summary: ev.summary,
+            ok: ev.ok !== false,
+            durationMs: ev.durationMs,
+            running: false,
+          });
+          opts.onToolStep?.(steps);
+        } else if (ev.type === 'delta' && typeof ev.text === 'string') {
+          reply += ev.text;
+          opts.onDelta(ev.text);
+        } else if (ev.type === 'done') {
+          if (typeof ev.reply === 'string') reply = ev.reply;
+          if (ev.model) model = ev.model;
+          if (Array.isArray(ev.steps)) steps = ev.steps;
+        }
+      },
+    });
+    return { reply, model, steps };
   },
   logsWsUrl: (serverId: string, cid: string, tail: number, timestamps = true) =>
     buildWsUrl(`/api/servers/${enc(serverId)}/containers/${enc(cid)}/logs/ws`, { tail, timestamps }),
@@ -211,8 +353,8 @@ export const api = {
     request<void>(`/api/terminal/snippets/${enc(id)}`, { method: 'DELETE' }),
 
   // 镜像管理
-  listImages: (serverId: string) =>
-    requestList<ImageSummary>(`/api/servers/${enc(serverId)}/images`),
+  listImages: (serverId: string, signal?: AbortSignal) =>
+    requestList<ImageSummary>(`/api/servers/${enc(serverId)}/images`, { signal }),
   pullImage: (serverId: string, image: string) =>
     request<{ status: string; message: string }>(`/api/servers/${enc(serverId)}/images/pull`, {
       method: 'POST',
@@ -226,8 +368,8 @@ export const api = {
     request<PruneResult>(`/api/servers/${enc(serverId)}/images/prune`, { method: 'POST' }),
 
   // 数据卷管理
-  listVolumes: (serverId: string) =>
-    requestList<VolumeSummary>(`/api/servers/${enc(serverId)}/volumes`),
+  listVolumes: (serverId: string, signal?: AbortSignal) =>
+    requestList<VolumeSummary>(`/api/servers/${enc(serverId)}/volumes`, { signal }),
   createVolume: (serverId: string, name: string, driver = 'local') =>
     request<VolumeSummary>(`/api/servers/${enc(serverId)}/volumes`, {
       method: 'POST',
@@ -241,8 +383,8 @@ export const api = {
     request<PruneResult>(`/api/servers/${enc(serverId)}/volumes/prune`, { method: 'POST' }),
 
   // 网络管理
-  listNetworks: (serverId: string) =>
-    requestList<NetworkSummary>(`/api/servers/${enc(serverId)}/networks`),
+  listNetworks: (serverId: string, signal?: AbortSignal) =>
+    requestList<NetworkSummary>(`/api/servers/${enc(serverId)}/networks`, { signal }),
   createNetwork: (
     serverId: string,
     input: { name: string; driver: string; subnet?: string; gateway?: string; internal?: boolean },
@@ -257,14 +399,24 @@ export const api = {
     request<PruneResult>(`/api/servers/${enc(serverId)}/networks/prune`, { method: 'POST' }),
 
   // 编排栈（Compose）
-  listStacks: (serverId: string) =>
-    requestList<StackSummary>(`/api/servers/${enc(serverId)}/stacks`),
+  listStacks: (serverId: string, signal?: AbortSignal) =>
+    requestList<StackSummary>(`/api/servers/${enc(serverId)}/stacks`, { signal }),
+  getStackConfig: (serverId: string, name: string) =>
+    request<StackConfigResult>(`/api/servers/${enc(serverId)}/stacks/${enc(name)}/config`),
   stackAction: (serverId: string, name: string, action: ContainerAction) =>
     request<{ status: string }>(
       `/api/servers/${enc(serverId)}/stacks/${enc(name)}/${action}`,
       { method: 'POST' },
     ),
-  deployStack: (serverId: string, input: { name: string; yaml: string; workingDir?: string }) =>
+  downStack: (serverId: string, name: string) =>
+    request<{ status: string; output: string }>(
+      `/api/servers/${enc(serverId)}/stacks/${enc(name)}/down`,
+      { method: 'POST' },
+    ),
+  deployStack: (
+    serverId: string,
+    input: { name: string; yaml: string; workingDir?: string; configFile?: string; pull?: boolean },
+  ) =>
     request<{ status: string; output: string }>(`/api/servers/${enc(serverId)}/stacks/deploy`, {
       method: 'POST',
       body: JSON.stringify(input),
@@ -338,11 +490,126 @@ export const api = {
         ...(opts?.question ? { question: opts.question } : {}),
       }),
     }),
+  analyzeRunStream: async (
+    runId: string,
+    opts: {
+      clusterId?: string;
+      question?: string;
+      signal?: AbortSignal;
+      onMeta?: (meta: { analysisId?: string; model?: string; promptSummary?: string }) => void;
+      onToolStep?: (steps: AIToolStep[]) => void;
+      onDelta: (delta: string) => void;
+    },
+  ): Promise<AIAnalysis> => {
+    let saved: AIAnalysis | null = null;
+    let steps: AIToolStep[] = [];
+    await streamSSE(
+      `/api/workbench/runs/${enc(runId)}/analyze/stream`,
+      {
+        ...(opts.clusterId ? { clusterId: opts.clusterId } : {}),
+        ...(opts.question ? { question: opts.question } : {}),
+      },
+      {
+        signal: opts.signal,
+        onEvent: (ev) => {
+          if (ev.type === 'meta') {
+            opts.onMeta?.({
+              analysisId: ev.analysisId,
+              model: ev.model,
+              promptSummary: ev.promptSummary,
+            });
+          } else if (ev.type === 'tool_call' && ev.tool) {
+            steps = upsertToolStep(steps, {
+              callId: ev.callId,
+              tool: ev.tool,
+              label: ev.label || ev.tool,
+              ok: true,
+              running: true,
+            });
+            opts.onToolStep?.(steps);
+          } else if (ev.type === 'tool_result' && ev.tool) {
+            steps = upsertToolStep(steps, {
+              callId: ev.callId,
+              tool: ev.tool,
+              label: ev.label || ev.tool,
+              summary: ev.summary,
+              ok: ev.ok !== false,
+              durationMs: ev.durationMs,
+              running: false,
+            });
+            opts.onToolStep?.(steps);
+          } else if (ev.type === 'delta' && typeof ev.text === 'string') {
+            opts.onDelta(ev.text);
+          } else if (ev.type === 'done' && ev.analysis) {
+            saved = ev.analysis;
+          }
+        },
+      },
+    );
+    if (!saved) {
+      throw new ApiError('流式诊断未返回保存结果', 502);
+    }
+    return saved;
+  },
   replyRunAnalysis: (runId: string, analysisId: string, message: string) =>
     request<AIAnalysis>(`/api/workbench/runs/${enc(runId)}/analyses/${enc(analysisId)}/messages`, {
       method: 'POST',
       body: JSON.stringify({ message }),
     }),
+  replyRunAnalysisStream: async (
+    runId: string,
+    analysisId: string,
+    message: string,
+    opts: {
+      signal?: AbortSignal;
+      onMeta?: (meta: { analysisId?: string; model?: string }) => void;
+      onToolStep?: (steps: AIToolStep[]) => void;
+      onDelta: (delta: string) => void;
+    },
+  ): Promise<AIAnalysis> => {
+    let saved: AIAnalysis | null = null;
+    let steps: AIToolStep[] = [];
+    await streamSSE(
+      `/api/workbench/runs/${enc(runId)}/analyses/${enc(analysisId)}/messages/stream`,
+      { message },
+      {
+        signal: opts.signal,
+        onEvent: (ev) => {
+          if (ev.type === 'meta') {
+            opts.onMeta?.({ model: ev.model });
+          } else if (ev.type === 'tool_call' && ev.tool) {
+            steps = upsertToolStep(steps, {
+              callId: ev.callId,
+              tool: ev.tool,
+              label: ev.label || ev.tool,
+              ok: true,
+              running: true,
+            });
+            opts.onToolStep?.(steps);
+          } else if (ev.type === 'tool_result' && ev.tool) {
+            steps = upsertToolStep(steps, {
+              callId: ev.callId,
+              tool: ev.tool,
+              label: ev.label || ev.tool,
+              summary: ev.summary,
+              ok: ev.ok !== false,
+              durationMs: ev.durationMs,
+              running: false,
+            });
+            opts.onToolStep?.(steps);
+          } else if (ev.type === 'delta' && typeof ev.text === 'string') {
+            opts.onDelta(ev.text);
+          } else if (ev.type === 'done' && ev.analysis) {
+            saved = ev.analysis;
+          }
+        },
+      },
+    );
+    if (!saved) {
+      throw new ApiError('流式对话未返回保存结果', 502);
+    }
+    return saved;
+  },
   listRunAnalyses: (runId: string) =>
     requestList<AIAnalysis>(`/api/workbench/runs/${enc(runId)}/analyses`),
   deleteRunAnalysis: (runId: string, analysisId: string) =>
@@ -360,10 +627,15 @@ export const api = {
     request<MCPInfo>('/api/mcp/config', { method: 'POST', body: JSON.stringify(input) }),
 
   // 宿主机 SFTP 文件管理（仅远程 SSH 主机）
-  listFiles: (serverId: string, path: string) =>
-    request<FileListResult>(`/api/servers/${enc(serverId)}/files${path ? `?path=${enc(path)}` : ''}`),
-  readFile: (serverId: string, path: string) =>
-    request<FileReadResult>(`/api/servers/${enc(serverId)}/files/read?path=${enc(path)}`),
+  listFiles: (serverId: string, path: string, signal?: AbortSignal) =>
+    request<FileListResult>(
+      `/api/servers/${enc(serverId)}/files${path ? `?path=${enc(path)}` : ''}`,
+      { signal },
+    ),
+  readFile: (serverId: string, path: string, signal?: AbortSignal) =>
+    request<FileReadResult>(`/api/servers/${enc(serverId)}/files/read?path=${enc(path)}`, {
+      signal,
+    }),
   writeFile: (serverId: string, input: { path: string; content: string; backup: boolean }) =>
     request<FileWriteResult>(`/api/servers/${enc(serverId)}/files/write`, {
       method: 'PUT',
@@ -371,6 +643,97 @@ export const api = {
     }),
   fileDownloadUrl: (serverId: string, path: string) =>
     `/api/servers/${enc(serverId)}/files/download?path=${enc(path)}`,
+  fileArchiveDownloadUrl: (serverId: string, dir: string, items: string[]) => {
+    const qs = new URLSearchParams();
+    qs.set('dir', dir);
+    for (const item of items) qs.append('item', item);
+    return `/api/servers/${enc(serverId)}/files/archive?${qs.toString()}`;
+  },
+  compressRemoteFiles: (
+    serverId: string,
+    input: { dir: string; names: string[]; archiveName: string; overwrite?: boolean },
+  ) =>
+    request<FileEntry>(`/api/servers/${enc(serverId)}/files/compress`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  extractRemoteArchive: (
+    serverId: string,
+    input: { path: string; targetDir?: string; overwrite?: boolean },
+  ) =>
+    request<{ status: string; extracted: number }>(`/api/servers/${enc(serverId)}/files/extract`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  listLocalFS: (path = '', signal?: AbortSignal) =>
+    request<LocalFSListResult>(`/api/local/fs${path ? `?path=${enc(path)}` : ''}`, { signal }),
+  checkLocalUpload: (serverId: string, remoteDir: string, localPaths: string[], signal?: AbortSignal) =>
+    request<LocalUploadCheckResult>(`/api/servers/${enc(serverId)}/files/upload-local/check`, {
+      method: 'POST',
+      body: JSON.stringify({ remoteDir, localPaths }),
+      signal,
+    }),
+  uploadLocalPathsStream: async (
+    serverId: string,
+    input: { remoteDir: string; localPaths: string[]; conflictPolicy: 'overwrite' | 'skip' },
+    opts: {
+      signal?: AbortSignal;
+      onProgress: (p: {
+        totalFiles: number;
+        doneFiles: number;
+        totalDirs: number;
+        doneDirs: number;
+        uploadedFiles: number;
+        skippedFiles: number;
+        totalBytes: number;
+        loadedBytes: number;
+        percent: number;
+        currentPath: string;
+      }) => void;
+    },
+  ): Promise<{
+    uploaded: number;
+    skipped: number;
+    emptyDirsCreated: number;
+    failed: Array<{ relPath: string; error: string }>;
+  }> => {
+    let result = {
+      uploaded: 0,
+      skipped: 0,
+      emptyDirsCreated: 0,
+      failed: [] as Array<{ relPath: string; error: string }>,
+    };
+    await streamSSE(`/api/servers/${enc(serverId)}/files/upload-local/stream`, input, {
+      signal: opts.signal,
+      onEvent: (ev) => {
+        const raw = ev as unknown as Record<string, unknown>;
+        if (ev.type === 'progress') {
+          opts.onProgress({
+            totalFiles: Number(raw.totalFiles ?? 0),
+            doneFiles: Number(raw.doneFiles ?? 0),
+            totalDirs: Number(raw.totalDirs ?? 0),
+            doneDirs: Number(raw.doneDirs ?? 0),
+            uploadedFiles: Number(raw.uploadedFiles ?? 0),
+            skippedFiles: Number(raw.skippedFiles ?? 0),
+            totalBytes: Number(raw.totalBytes ?? 0),
+            loadedBytes: Number(raw.loadedBytes ?? 0),
+            percent: Number(raw.percent ?? 0),
+            currentPath: typeof raw.currentPath === 'string' ? raw.currentPath : '',
+          });
+        } else if (ev.type === 'done') {
+          result = {
+            uploaded: Number(raw.uploaded ?? 0),
+            skipped: Number(raw.skipped ?? 0),
+            emptyDirsCreated: Number(raw.emptyDirsCreated ?? 0),
+            failed: Array.isArray(raw.failed)
+              ? (raw.failed as Array<{ relPath: string; error: string }>)
+              : [],
+          };
+        }
+      },
+    });
+    return result;
+  },
   uploadFile: (
     serverId: string,
     dir: string,
@@ -471,4 +834,244 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ paths, recursive }),
     }),
+
+  // MySQL / Redis 数据库工作台（SSH 隧道直连）
+  listDBConnections: (serverId: string, signal?: AbortSignal) =>
+    requestList<DBConnView>(`/api/servers/${enc(serverId)}/db/connections`, { signal }),
+  createDBConnection: (serverId: string, input: DBConnInput) =>
+    request<DBConnView>(`/api/servers/${enc(serverId)}/db/connections`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  updateDBConnection: (serverId: string, connId: string, input: DBConnInput) =>
+    request<DBConnView>(`/api/servers/${enc(serverId)}/db/connections/${enc(connId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+  setDBConnectionReadOnly: (serverId: string, connId: string, readOnly: boolean) =>
+    request<DBConnView>(`/api/servers/${enc(serverId)}/db/connections/${enc(connId)}/readonly`, {
+      method: 'PATCH',
+      body: JSON.stringify({ readOnly }),
+    }),
+  deleteDBConnection: (serverId: string, connId: string) =>
+    request<void>(`/api/servers/${enc(serverId)}/db/connections/${enc(connId)}`, {
+      method: 'DELETE',
+    }),
+  testDBConnection: (serverId: string, input: DBConnInput) =>
+    request<DBTestResult>(`/api/servers/${enc(serverId)}/db/connections/test`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  discoverDBContainers: (serverId: string, signal?: AbortSignal) =>
+    requestList<DiscoveredDBContainer>(`/api/servers/${enc(serverId)}/db/discover`, { signal }),
+  connectDiscoveredDBContainer: (
+    serverId: string,
+    cid: string,
+    opts?: { name?: string; readOnly?: boolean; dbType?: DBEngineType },
+  ) =>
+    request<DBConnView>(`/api/servers/${enc(serverId)}/db/discover/${enc(cid)}/connect`, {
+      method: 'POST',
+      body: JSON.stringify(opts ?? {}),
+    }),
+  listDatabases: (serverId: string, connId: string, signal?: AbortSignal) =>
+    requestList<DBDatabaseSummary>(
+      `/api/servers/${enc(serverId)}/db/connections/${enc(connId)}/databases`,
+      { signal },
+    ),
+  listDBTables: (serverId: string, connId: string, db: string, signal?: AbortSignal) =>
+    requestList<DBTableSummary>(
+      `/api/servers/${enc(serverId)}/db/connections/${enc(connId)}/databases/${enc(db)}/tables`,
+      { signal },
+    ),
+  inspectDBTable: (
+    serverId: string,
+    connId: string,
+    db: string,
+    table: string,
+    signal?: AbortSignal,
+  ) =>
+    request<DBTableDetail>(
+      `/api/servers/${enc(serverId)}/db/connections/${enc(connId)}/databases/${enc(db)}/tables/${enc(table)}/schema`,
+      { signal },
+    ),
+  queryDBTableRows: (
+    serverId: string,
+    connId: string,
+    db: string,
+    table: string,
+    query: DBTableRowsQuery,
+    signal?: AbortSignal,
+  ) =>
+    request<DBTableRowsResult>(
+      `/api/servers/${enc(serverId)}/db/connections/${enc(connId)}/databases/${enc(db)}/tables/${enc(table)}/rows`,
+      {
+        method: 'POST',
+        body: JSON.stringify(query),
+        signal,
+      },
+    ),
+  mutateDBTableRows: (
+    serverId: string,
+    connId: string,
+    db: string,
+    table: string,
+    input: DBMutateRowsInput,
+  ) =>
+    request<DBMutateRowsResult>(
+      `/api/servers/${enc(serverId)}/db/connections/${enc(connId)}/databases/${enc(db)}/tables/${enc(table)}/mutate`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    ),
+  executeDBSql: (
+    serverId: string,
+    connId: string,
+    input: DBSqlExecuteInput,
+    signal?: AbortSignal,
+  ) =>
+    request<DBSqlExecuteResult>(
+      `/api/servers/${enc(serverId)}/db/connections/${enc(connId)}/query`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+        signal,
+      },
+    ),
+  dbExportUrl: (
+    serverId: string,
+    connId: string,
+    params: { database: string; format: DBExportFormat; table?: string; where?: string; sql?: string },
+  ): string => {
+    const qs = new URLSearchParams();
+    qs.set('database', params.database);
+    qs.set('format', params.format);
+    if (params.table) qs.set('table', params.table);
+    if (params.where) qs.set('where', params.where);
+    if (params.sql) qs.set('sql', params.sql);
+    return `/api/servers/${enc(serverId)}/db/connections/${enc(connId)}/export?${qs.toString()}`;
+  },
+  assistDBSqlStream: async (
+    serverId: string,
+    connId: string,
+    input: { database?: string; sql?: string; errorText?: string; question?: string },
+    opts: {
+      signal?: AbortSignal;
+      onMeta?: (m: { model?: string }) => void;
+      onDelta: (delta: string) => void;
+    },
+  ): Promise<{ reply: string; model: string }> => {
+    let reply = '';
+    let model = '';
+    await streamSSE(
+      `/api/servers/${enc(serverId)}/db/connections/${enc(connId)}/ai/stream`,
+      input,
+      {
+        signal: opts.signal,
+        onEvent: (ev) => {
+          if (ev.type === 'meta') {
+            if (ev.model) model = ev.model;
+            opts.onMeta?.({ model: ev.model });
+          } else if (ev.type === 'delta') {
+            const rawDelta = (ev as unknown as { delta?: unknown }).delta;
+            const chunk =
+              typeof ev.text === 'string'
+                ? ev.text
+                : typeof rawDelta === 'string'
+                  ? rawDelta
+                  : '';
+            if (chunk) {
+              reply += chunk;
+              opts.onDelta(chunk);
+            }
+          } else if (ev.type === 'done') {
+            if (typeof ev.reply === 'string' && ev.reply) reply = ev.reply;
+            if (ev.model) model = ev.model;
+          }
+        },
+      },
+    );
+    return { reply, model };
+  },
+
+  // Redis 工作台（SSH 隧道 / 本机直连）
+  getRedisSummary: (serverId: string, connId: string, signal?: AbortSignal) =>
+    request<RedisServerSummary>(
+      `/api/servers/${enc(serverId)}/db/connections/${enc(connId)}/redis/summary`,
+      { signal },
+    ),
+  scanRedisKeys: (
+    serverId: string,
+    connId: string,
+    input: RedisScanInput,
+    signal?: AbortSignal,
+  ) =>
+    request<RedisScanResult>(
+      `/api/servers/${enc(serverId)}/db/connections/${enc(connId)}/redis/keys/scan`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+        signal,
+      },
+    ),
+  getRedisKeyDetail: (
+    serverId: string,
+    connId: string,
+    input: RedisKeyDetailInput,
+    signal?: AbortSignal,
+  ) =>
+    request<RedisKeyDetail>(
+      `/api/servers/${enc(serverId)}/db/connections/${enc(connId)}/redis/keys/get`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+        signal,
+      },
+    ),
+  setRedisKey: (serverId: string, connId: string, input: RedisKeySetInput) =>
+    request<{ status?: string }>(
+      `/api/servers/${enc(serverId)}/db/connections/${enc(connId)}/redis/keys/set`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    ),
+  updateRedisKeyTTL: (serverId: string, connId: string, input: RedisTTLInput) =>
+    request<{ status?: string }>(
+      `/api/servers/${enc(serverId)}/db/connections/${enc(connId)}/redis/keys/ttl`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    ),
+  renameRedisKey: (serverId: string, connId: string, input: RedisRenameInput) =>
+    request<{ status?: string }>(
+      `/api/servers/${enc(serverId)}/db/connections/${enc(connId)}/redis/keys/rename`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    ),
+  deleteRedisKeys: (serverId: string, connId: string, input: RedisDeleteInput) =>
+    request<RedisDeleteResult>(
+      `/api/servers/${enc(serverId)}/db/connections/${enc(connId)}/redis/keys/delete`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    ),
+  execRedisCommand: (
+    serverId: string,
+    connId: string,
+    input: RedisExecInput,
+    signal?: AbortSignal,
+  ) =>
+    request<RedisExecResult>(
+      `/api/servers/${enc(serverId)}/db/connections/${enc(connId)}/redis/exec`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+        signal,
+      },
+    ),
 };

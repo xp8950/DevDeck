@@ -11,7 +11,7 @@ interface Props {
 
 const DISMISS_SWIPE_PX = 84;
 
-/** 顶部居中 Portal 浮层提示：在主视图与任意居中弹窗内均保持对称对齐，不遮挡弹窗右下角操作栏。 */
+/** 右上角浮层提示：bg-surface + 左侧 3px 语义色竖条 + 语义图标，支持悬停暂停与滑动关闭。 */
 export default function SwipeToast({
   ok,
   text,
@@ -97,7 +97,7 @@ export default function SwipeToast({
   const absX = Math.abs(dragX);
 
   return createPortal(
-    <div className="pointer-events-none fixed inset-x-0 top-3.5 z-[90] flex justify-center px-4">
+    <div className="pointer-events-none fixed right-4 top-4 z-[90] flex justify-end">
       <div
         role={ok ? 'status' : 'alert'}
         aria-live={ok ? 'polite' : 'assertive'}
@@ -123,27 +123,27 @@ export default function SwipeToast({
         style={{
           transform: `translate3d(${dragX}px, 0, 0)`,
           opacity: absX > 0 ? Math.max(0.25, 1 - absX / 150) : undefined,
-          transition: dragging ? 'none' : 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease',
+          transition: dragging ? 'none' : 'transform 200ms var(--ease-out), opacity 180ms ease',
         }}
-        className={`${hasEntered || dragging || absX > 0 ? '' : 'dv-toast-in'} pointer-events-auto relative flex max-w-[min(420px,calc(100vw-32px))] cursor-grab select-none items-center gap-2 overflow-hidden rounded-[8px] border px-3.5 py-2 text-xs font-medium leading-snug shadow-[0_10px_28px_-10px_rgba(15,23,42,0.34)] active:cursor-grabbing ${
-          ok
-            ? 'border-blue-300/80 bg-[#2563EB] text-white'
-            : 'border-rose-300/80 bg-rose-600 text-white'
-        }`}
+        className={`${hasEntered || dragging || absX > 0 ? '' : 'dv-toast-in'} pointer-events-auto relative flex max-w-[min(420px,calc(100vw-32px))] cursor-grab select-none items-center gap-2.5 overflow-hidden rounded-lg border border-line bg-surface py-2.5 pl-4 pr-3 text-sm font-medium text-fg shadow-lg active:cursor-grabbing`}
       >
+        <span
+          aria-hidden="true"
+          className={`absolute bottom-0 left-0 top-0 w-[3px] ${ok ? 'bg-success' : 'bg-danger'}`}
+        />
         {ok ? (
-          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-white" />
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-success-fg" />
         ) : (
-          <AlertCircle className="h-3.5 w-3.5 shrink-0 text-white" />
+          <AlertCircle className="h-4 w-4 shrink-0 text-danger-fg" />
         )}
-        <span className="min-w-0 flex-1 break-words">{text}</span>
+        <span className="min-w-0 flex-1 break-words text-xs leading-5 text-fg">{text}</span>
         <button
           type="button"
           aria-label="关闭提示"
           onClick={dismiss}
-          className="ml-0.5 -mr-1 rounded p-0.5 text-white/80 transition hover:bg-white/15 hover:text-white"
+          className="ml-0.5 -mr-1 rounded-sm p-1 text-fg-3 transition hover:bg-surface-2 hover:text-fg"
         >
-          <X className="h-3 w-3" />
+          <X className="h-3.5 w-3.5" />
         </button>
         <span
           aria-hidden="true"
@@ -151,7 +151,9 @@ export default function SwipeToast({
             animation: `dv-fuse ${totalMs}ms linear forwards`,
             animationPlayState: paused ? 'paused' : 'running',
           }}
-          className="pointer-events-none absolute bottom-0 left-0 right-0 h-[2px] origin-left bg-white/60 motion-reduce:hidden"
+          className={`pointer-events-none absolute bottom-0 left-0 right-0 h-[2px] origin-left opacity-40 motion-reduce:hidden ${
+            ok ? 'bg-success' : 'bg-danger'
+          }`}
         />
       </div>
     </div>,

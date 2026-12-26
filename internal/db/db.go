@@ -91,6 +91,11 @@ func Open(dataDir string) (*DB, error) {
 	return &DB{write: writeDB, read: readDB, path: dbPath}, nil
 }
 
+const (
+	minReadOnlySchemaVersion = 5
+	maxReadOnlySchemaVersion = 7
+)
+
 // OpenReadOnly 以严格只读模式打开已有的 devdeck.db，不执行迁移。
 // 供 --mcp-stdio 使用，避免外部 MCP 客户端与运行中的桌面实例产生写竞争。
 func OpenReadOnly(dataDir string) (*DB, error) {
@@ -112,9 +117,20 @@ func OpenReadOnly(dataDir string) (*DB, error) {
 		return nil, fmt.Errorf("ping sqlite read-only pool: %w", err)
 	}
 	var ver int
-	if err := readDB.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&ver); err != nil || ver < 5 {
+	if err := readDB.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&ver); err != nil {
 		_ = readDB.Close()
-		return nil, fmt.Errorf("数据库结构较旧（当前 v%d，需要 v5），请先启动一次 DevDeck 完成自动升级", ver)
+		if strings.Contains(strings.ToLower(err.Error()), "no such table: schema_migrations") {
+			return nil, fmt.Errorf("数据库结构较旧（当前 v0，需要 v%d–v%d），请先启动一次 DevDeck 完成自动升级", minReadOnlySchemaVersion, maxReadOnlySchemaVersion)
+		}
+		return nil, fmt.Errorf("查询数据库版本失败: %w", err)
+	}
+	if ver < minReadOnlySchemaVersion {
+		_ = readDB.Close()
+		return nil, fmt.Errorf("数据库结构较旧（当前 v%d，需要 v%d–v%d），请先启动一次 DevDeck 完成自动升级", ver, minReadOnlySchemaVersion, maxReadOnlySchemaVersion)
+	}
+	if ver > maxReadOnlySchemaVersion {
+		_ = readDB.Close()
+		return nil, fmt.Errorf("数据库结构版本较新（当前 v%d，当前程序支持 v%d–v%d），请升级当前命令行所调用的 DevDeck", ver, minReadOnlySchemaVersion, maxReadOnlySchemaVersion)
 	}
 	return &DB{read: readDB, path: dbPath}, nil
 }

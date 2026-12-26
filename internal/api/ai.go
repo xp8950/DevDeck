@@ -30,9 +30,11 @@ func (s *Server) registerAIMCPRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/ai/test", s.handleTestAIConfig)
 
 	mux.HandleFunc("POST /api/workbench/runs/{runId}/analyze", s.handleAnalyzeRun)
+	mux.HandleFunc("POST /api/workbench/runs/{runId}/analyze/stream", s.handleAnalyzeRunStream)
 	mux.HandleFunc("GET /api/workbench/runs/{runId}/analyses", s.handleListRunAnalyses)
 	mux.HandleFunc("DELETE /api/workbench/runs/{runId}/analyses", s.handleClearRunAnalyses)
 	mux.HandleFunc("POST /api/workbench/runs/{runId}/analyses/{analysisId}/messages", s.handleReplyAnalysis)
+	mux.HandleFunc("POST /api/workbench/runs/{runId}/analyses/{analysisId}/messages/stream", s.handleReplyAnalysisStream)
 	mux.HandleFunc("DELETE /api/workbench/runs/{runId}/analyses/{analysisId}", s.handleDeleteAnalysis)
 
 	mux.HandleFunc("GET /api/mcp/info", s.handleGetMCPInfo)
@@ -297,7 +299,7 @@ func buildFollowUpMessages(contextPrompt string, history []ai.ChatMessage, newQu
 	}
 	firstAssistant := ""
 	if len(rest) > 0 && rest[0].Role == "assistant" {
-		firstAssistant = rest[0].Content
+		firstAssistant = logclean.Redact(rest[0].Content)
 		rest = rest[1:]
 	}
 	if len(rest) > maxHistoryMsgs {
@@ -326,11 +328,7 @@ func buildFollowUpMessages(contextPrompt string, history []ai.ChatMessage, newQu
 		if role != expectedRole {
 			continue
 		}
-		content := m.Content
-		if role == "user" {
-			content = logclean.Redact(content)
-		}
-		out = append(out, ai.ChatMessage{Role: role, Content: content})
+		out = append(out, ai.ChatMessage{Role: role, Content: logclean.Redact(m.Content)})
 		if expectedRole == "user" {
 			expectedRole = "assistant"
 		} else {
