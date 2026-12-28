@@ -13,11 +13,7 @@ interface Props {
   className?: string;
 }
 
-/**
- * React Bits Scrub Field（拖拽数值微调芯片）：
- * - 左右拖拽即可平滑调值，触界带柔和橡皮筋位移反馈
- * - 拖拽时浮现 Δ 增量胶囊；单击数字也可直接键入精确值
- */
+/** 支持左右拖拽微调或单击键入的数值输入框。 */
 export default function ScrubField({
   id,
   label,

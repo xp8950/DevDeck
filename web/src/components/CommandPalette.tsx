@@ -353,7 +353,7 @@ export default function CommandPalette({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[70] flex items-start justify-center bg-[var(--overlay)] px-4 pt-[12vh] backdrop-blur-sm"
+      className="fixed inset-0 z-[70] flex items-start justify-center bg-[var(--overlay)] px-4 pt-[12vh] backdrop-blur-[4px]"
       onDragEnter={(e) => e.stopPropagation()}
       onDragOver={(e) => e.stopPropagation()}
       onDrop={(e) => e.stopPropagation()}
@@ -434,7 +434,7 @@ export default function CommandPalette({
                         item.action();
                         onClose();
                       }}
-                      className={`relative flex h-8 w-full items-center justify-between gap-3 rounded-sm px-2.5 text-left text-sm transition-colors duration-100 ${
+                      className={`relative flex h-8 w-full items-center justify-between gap-3 rounded-md px-2.5 text-left text-sm transition-colors duration-100 ${
                         active ? 'text-fg' : 'text-fg-2'
                       }`}
                     >
@@ -444,12 +444,12 @@ export default function CommandPalette({
                             layoutId="dv-cmd-active-pill"
                             transition={{ type: 'spring', stiffness: 520, damping: 40 }}
                             aria-hidden="true"
-                            className="pointer-events-none absolute inset-0 rounded-sm bg-surface-2 ring-1 ring-inset ring-line/70"
+                            className="pointer-events-none absolute inset-0 rounded-md bg-surface-2 ring-1 ring-inset ring-line/70"
                           />
                         ) : (
                           <span
                             aria-hidden="true"
-                            className="pointer-events-none absolute inset-0 rounded-sm bg-surface-2"
+                            className="pointer-events-none absolute inset-0 rounded-md bg-surface-2"
                           />
                         ))}
                       <span className="relative z-10 flex min-w-0 flex-1 items-center gap-2.5">
@@ -471,6 +471,10 @@ export default function CommandPalette({
                           <span className="relative z-10">
                             <Badge tone="success">当前</Badge>
                           </span>
+                        ) : item.meta === '已停止' ? (
+                          <span className="relative z-10">
+                            <Badge tone="neutral">已停止</Badge>
+                          </span>
                         ) : (
                           <span className="font-mono-code relative z-10 max-w-[160px] shrink-0 truncate text-caption text-fg-3">
                             {item.meta}
@@ -485,9 +489,36 @@ export default function CommandPalette({
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-line bg-surface-2 px-4 py-2 text-caption text-fg-3">
-          <span>↑↓ 选择 · Enter 打开</span>
-          <span className="font-mono-code">Ctrl K</span>
+        <div
+          className={`flex items-center justify-between border-t border-line px-4 py-2 text-caption text-fg-3 ${
+            isVivid ? 'bg-surface-2/70' : 'bg-surface-2'
+          }`}
+        >
+          <span className="inline-flex items-center gap-3">
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded-sm border border-line bg-surface px-1 py-0.5 font-mono-code text-caption leading-none text-fg-2">
+                ↑
+              </kbd>
+              <kbd className="rounded-sm border border-line bg-surface px-1 py-0.5 font-mono-code text-caption leading-none text-fg-2">
+                ↓
+              </kbd>
+              <span>选择</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded-sm border border-line bg-surface px-1.5 py-0.5 font-mono-code text-caption leading-none text-fg-2">
+                Enter
+              </kbd>
+              <span>打开</span>
+            </span>
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <kbd className="rounded-sm border border-line bg-surface px-1.5 py-0.5 font-mono-code text-caption leading-none text-fg-2">
+              Ctrl
+            </kbd>
+            <kbd className="rounded-sm border border-line bg-surface px-1.5 py-0.5 font-mono-code text-caption leading-none text-fg-2">
+              K
+            </kbd>
+          </span>
         </div>
       </div>
     </div>,

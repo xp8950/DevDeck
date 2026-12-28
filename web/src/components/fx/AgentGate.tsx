@@ -8,10 +8,7 @@ interface Props {
   scopeLabel?: string;
 }
 
-/**
- * React Bits Agent Gate 风格风险与作用范围审阅条：
- * - 在执行破坏性容器操作、SQL 变更或敏感凭据重置前，给出清晰的风险等级与审阅标识
- */
+/** 危险操作前的风险等级与作用范围审阅条。 */
 export default function AgentGateBadge({
   danger = false,
   holdToConfirm = false,

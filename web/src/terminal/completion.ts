@@ -304,7 +304,7 @@ function unquoteShellToken(raw: string): string {
   return unescapeShellFragment(trimmed);
 }
 
-function findLastUnescapedSpace(s: string): number {
+function findLastUnescapedChar(s: string, target: ' ' | '/'): number {
   let quote: '' | "'" | '"' = '';
   let last = -1;
   for (let i = 0; i < s.length; i++) {
@@ -323,33 +323,7 @@ function findLastUnescapedSpace(s: string): number {
     }
     if (ch === "'" || ch === '"') {
       quote = ch;
-    } else if (ch === ' ') {
-      last = i;
-    }
-  }
-  return last;
-}
-
-function findLastUnescapedSlash(s: string): number {
-  let quote: '' | "'" | '"' = '';
-  let last = -1;
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
-    if (quote === "'") {
-      if (ch === "'") quote = '';
-      continue;
-    }
-    if (ch === '\\' && i + 1 < s.length) {
-      i++;
-      continue;
-    }
-    if (quote === '"') {
-      if (ch === '"') quote = '';
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-    } else if (ch === '/') {
+    } else if (ch === target) {
       last = i;
     }
   }
@@ -402,7 +376,7 @@ export function getCompletionContext(line: string): CompletionContext {
     segment = segment.slice(5).replace(/^\s+/, '');
   }
 
-  const lastSpace = findLastUnescapedSpace(segment);
+  const lastSpace = findLastUnescapedChar(segment, ' ');
   const token = lastSpace === -1 ? segment : segment.slice(lastSpace + 1);
   const beforeToken = lastSpace === -1 ? '' : segment.slice(0, lastSpace).trim();
   const parts = beforeToken ? beforeToken.split(/\s+/) : [];
@@ -424,7 +398,7 @@ export function resolvePathQuery(token: string, currentCwd: string, homeDir: str
   if (token.startsWith('-') && !token.includes('/')) return null;
   const home = homeDir || '/';
   const cwd = currentCwd && currentCwd.startsWith('/') ? currentCwd : home;
-  const slashIdx = findLastUnescapedSlash(token);
+  const slashIdx = findLastUnescapedChar(token, '/');
 
   if (slashIdx === -1) {
     return { dirPath: cwd, prefix: unescapeShellFragment(token), displayPrefix: '' };

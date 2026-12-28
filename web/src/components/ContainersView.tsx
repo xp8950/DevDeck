@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Copy,
@@ -16,6 +16,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api } from '../api';
+import { useSlidingTabIndicator } from '../hooks/useSlidingTabIndicator';
 import { isDatabaseContainerImageOrPorts } from '../redisHelpers';
 import type {
   ConfirmFn,
@@ -37,17 +38,20 @@ import {
   shortImage,
   stateBadge,
 } from '../utils';
+import Badge from './Badge';
 import BackdropLayer from './BackdropLayer';
 import EmptyHostHero from './EmptyHostHero';
 import ErrorBoundary from './ErrorBoundary';
-import { AnimatedListItem } from './fx/AnimatedList';
+import { AnimatedList, AnimatedListItem } from './fx/AnimatedList';
 import GradualBlur from './fx/GradualBlur';
 import LogsPanel from './LogsPanel';
 import OverviewPanel from './OverviewPanel';
 import SearchInput from './SearchInput';
 import FuseButton from './fx/FuseButton';
 import LatticeLoader from './fx/LatticeLoader';
+import SignalOrb from './fx/SignalOrb';
 import SpringCheck from './fx/SpringCheck';
+import { useFxLevel } from './fx/useFxLevel';
 
 const TerminalPanel = lazy(() => import('./TerminalPanel'));
 
@@ -85,9 +89,8 @@ interface Props {
 
 function TerminalFallback() {
   return (
-    <div className="flex h-full items-center justify-center gap-2 text-xs text-fg-3">
-      <Loader2 className="h-4 w-4 animate-spin text-accent-fg" />
-      <span>正在加载终端…</span>
+    <div className="flex h-full items-center justify-center text-xs text-fg-3">
+      <LatticeLoader label="正在加载终端…" />
     </div>
   );
 }
@@ -121,8 +124,10 @@ export default function ContainersView({
   onNotify,
   onConfirm,
 }: Props) {
+  const { enabled: fxEnabled } = useFxLevel();
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const [detail, setDetail] = useState<ContainerDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
   const [inspectError, setInspectError] = useState('');
   const [inspectTick, setInspectTick] = useState(0);
   const [terminalMountedFor, setTerminalMountedFor] = useState<string | null>(null);
@@ -138,29 +143,11 @@ export default function ContainersView({
   const listScrollRef = useRef<HTMLDivElement>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-  const [tabBar, setTabBar] = useState<{ left: number; width: number; ready: boolean }>({
-    left: 0,
-    width: 0,
-    ready: false,
-  });
-
-  useLayoutEffect(() => {
-    const sync = () => {
-      const btn = tabRefs.current[tab];
-      if (!btn) {
-        setTabBar((b) => (b.ready ? { ...b, ready: false } : b));
-        return;
-      }
-      setTabBar({ left: btn.offsetLeft, width: btn.offsetWidth, ready: true });
-    };
-    sync();
-    window.addEventListener('resize', sync);
-    return () => window.removeEventListener('resize', sync);
-  }, [tab, selectedId]);
+  const detailTab = useSlidingTabIndicator<Tab>(tab, [selectedId]);
   const activeServerRef = useRef(serverId);
   const selectedIdRef = useRef(selectedId);
   const inspectReqRef = useRef(0);
+  const prevInspectKeyRef = useRef('');
 
   useEffect(() => {
     activeServerRef.current = serverId;
@@ -173,9 +160,11 @@ export default function ContainersView({
   useEffect(() => {
     setCheckedIds(new Set());
     setDetail(null);
+    setDetailLoading(false);
     setInspectError('');
     setTerminalMountedFor(null);
     setActionLoading(null);
+    prevInspectKeyRef.current = '';
   }, [serverId]);
 
   useEffect(() => {
@@ -191,11 +180,22 @@ export default function ContainersView({
   }, [containers]);
 
   useEffect(() => {
-    setDetail(null);
-    setInspectError('');
+    const inspectKey = selectedId ? `${serverId}:${selectedId}` : '';
+    const targetChanged = prevInspectKeyRef.current !== inspectKey;
+    prevInspectKeyRef.current = inspectKey;
+
     if (!selectedId) {
+      setDetail(null);
+      setDetailLoading(false);
+      setInspectError('');
       return;
     }
+    // 仅在切换主机或容器时清空旧详情，全局刷新保留旧详情与曲线并通过顶部进度条提示
+    if (targetChanged) {
+      setDetail(null);
+      setInspectError('');
+    }
+    setDetailLoading(true);
     const targetServer = serverId;
     const targetId = selectedId;
     const reqId = ++inspectReqRef.current;
@@ -209,6 +209,7 @@ export default function ContainersView({
         ) {
           setDetail(d);
           setInspectError('');
+          setDetailLoading(false);
         }
       })
       .catch((e) => {
@@ -217,8 +218,11 @@ export default function ContainersView({
           targetServer === activeServerRef.current &&
           targetId === selectedIdRef.current
         ) {
-          setDetail(null);
+          if (targetChanged) {
+            setDetail(null);
+          }
           setInspectError(errorMessage(e, '加载容器详情失败'));
+          setDetailLoading(false);
         }
       });
   }, [serverId, selectedId, refreshTick, inspectTick]);
@@ -261,6 +265,12 @@ export default function ContainersView({
     return { all: containers.length, running, abnormal };
   }, [containers]);
 
+  const filterTab = useSlidingTabIndicator<FilterMode>(filter, [
+    counts.all,
+    counts.running,
+    counts.abnormal,
+  ]);
+
   const visibleContainers = useMemo(() => {
     const q = query.trim().toLowerCase();
     return containers.filter((c) => {
@@ -275,6 +285,11 @@ export default function ContainersView({
     });
   }, [containers, filter, query]);
 
+  const selectedIdx = useMemo(
+    () => visibleContainers.findIndex((c) => c.id === selectedId),
+    [visibleContainers, selectedId],
+  );
+
   const selectedSummary = useMemo(
     () => containers.find((c) => c.id === selectedId) ?? null,
     [containers, selectedId],
@@ -282,6 +297,15 @@ export default function ContainersView({
   const activeBadge = selectedSummary
     ? stateBadge(selectedSummary.state, selectedSummary.status)
     : null;
+  const activeBadgeTone = !activeBadge
+    ? 'neutral'
+    : activeBadge.dot.includes('danger')
+      ? 'danger'
+      : activeBadge.dot.includes('warning')
+        ? 'warning'
+        : activeBadge.dot.includes('success')
+          ? 'success'
+          : 'neutral';
 
   const toggleCheck = (id: string) => {
     setCheckedIds((cur) => {
@@ -380,17 +404,22 @@ export default function ContainersView({
   if (connError) {
     return (
       <main className="relative flex h-full w-full flex-col overflow-y-auto px-6 py-6">
-        <BackdropLayer dotsOpacity={0.95} scanOpacity={0.9} />
+        <BackdropLayer showRays />
         <div className="my-auto flex w-full justify-center">
         <EmptyHostHero
-          maxWidthClass="max-w-[760px]"
+          maxWidthClass="max-w-[780px]"
           badge={
             <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-accent-fg">
-              <span className="h-1.5 w-1.5 rounded-full bg-accent dv-pulse" />
+              <SignalOrb tone="accent" size="xs" />
               <span>{isLocal ? '未连接本机引擎' : '未连接远程主机'}</span>
             </div>
           }
           title="尚未连接到 Docker 主机"
+          rotatingSubtitles={[
+            '容器全生命周期管理',
+            '实时日志与终端直连',
+            '安全加密免装 Agent',
+          ]}
           subtitle="连接本机 Docker 或远程 SSH 主机后，即可管理容器、实时日志与宿主机文件。"
           statusCode={isLocal ? 'PIPE' : 'SSH'}
           description={friendlyConnError(connError, isLocal)}
@@ -435,7 +464,7 @@ export default function ContainersView({
 
   return (
     <div className="flex h-full overflow-hidden">
-      <aside className="flex w-[248px] shrink-0 flex-col border-r border-line bg-surface-2 xl:w-[276px]">
+      <aside className="flex w-[236px] shrink-0 flex-col border-r border-line bg-surface-2 xl:w-[280px]">
         <div className="flex h-[88px] shrink-0 flex-col justify-between border-b border-line bg-surface px-3 pt-3">
           <div className="flex items-center gap-1.5">
             <SearchInput
@@ -458,14 +487,35 @@ export default function ContainersView({
                 onClick={onOpenCreateContainer}
                 title="新建容器"
                 aria-label="新建容器"
-                className="dv-btn-primary w-8 shrink-0 px-0"
+                className="dv-btn-primary h-8 w-8 shrink-0 px-0"
               >
                 <Plus className="h-4 w-4" />
               </button>
             )}
           </div>
 
-          <div role="tablist" aria-label="容器状态筛选" className="flex items-center gap-4 text-xs font-semibold">
+          <div
+            ref={filterTab.containerRef}
+            role="tablist"
+            aria-label="容器状态筛选"
+            className="relative flex items-center gap-4 text-xs font-semibold"
+          >
+            {filterTab.indicator.ready && (
+              <span
+                aria-hidden="true"
+                style={{
+                  width: `${filterTab.indicator.width}px`,
+                  transform: `translate3d(${filterTab.indicator.left}px, 0, 0)`,
+                }}
+                className={`pointer-events-none absolute bottom-0 left-0 h-[2px] ${
+                  filter === 'abnormal' && counts.abnormal > 0 ? 'bg-danger' : 'bg-accent'
+                } ${
+                  filterTab.animate
+                    ? 'transition-[transform,width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none'
+                    : ''
+                }`}
+              />
+            )}
             {([
               ['all', '全部', counts.all],
               ['running', '健康', counts.running],
@@ -475,11 +525,12 @@ export default function ContainersView({
               return (
                 <button
                   key={key}
+                  ref={filterTab.setTabRef(key)}
                   type="button"
                   role="tab"
                   aria-selected={active}
                   onClick={() => setFilter(key)}
-                  className={`relative shrink-0 whitespace-nowrap pb-2 transition ${
+                  className={`relative inline-flex shrink-0 items-center whitespace-nowrap pb-2 transition ${
                     active
                       ? key === 'abnormal' && n > 0
                         ? 'text-danger-fg'
@@ -489,7 +540,7 @@ export default function ContainersView({
                 >
                   <span>{label}</span>
                   <span
-                    className={`tabular-nums ml-1 inline-flex h-[18px] items-center rounded px-1.5 text-xs ${
+                    className={`tabular-nums ml-1 inline-flex h-[18px] items-center rounded px-1.5 text-xs leading-none ${
                       active
                         ? key === 'abnormal' && n > 0
                           ? 'bg-danger-soft text-danger-fg'
@@ -499,13 +550,6 @@ export default function ContainersView({
                   >
                     {n}
                   </span>
-                  {active && (
-                    <span
-                      className={`absolute bottom-0 left-0 right-0 h-[2px] ${
-                        key === 'abnormal' && n > 0 ? 'bg-danger' : 'bg-accent'
-                      }`}
-                    />
-                  )}
                 </button>
               );
             })}
@@ -522,7 +566,7 @@ export default function ContainersView({
                 type="button"
                 disabled={actionLoading !== null}
                 onClick={() => void runBatchAction('start')}
-                className="inline-flex h-6 items-center whitespace-nowrap rounded-sm border border-line bg-surface px-1.5 text-xs font-medium text-fg-2 transition hover:border-success-border hover:bg-success-soft hover:text-success-fg disabled:cursor-not-allowed disabled:opacity-50"
+                className="dv-btn-secondary h-6 px-1.5 text-xs text-fg-2 hover:border-success-border hover:bg-success-soft hover:text-success-fg"
               >
                 启动
               </button>
@@ -530,7 +574,7 @@ export default function ContainersView({
                 type="button"
                 disabled={actionLoading !== null}
                 onClick={() => void runBatchAction('restart')}
-                className="inline-flex h-6 items-center whitespace-nowrap rounded-sm border border-line bg-surface px-1.5 text-xs font-medium text-fg-2 transition hover:border-accent-border hover:bg-accent-soft hover:text-accent-fg disabled:cursor-not-allowed disabled:opacity-50"
+                className="dv-btn-secondary h-6 px-1.5 text-xs text-fg-2 hover:border-accent-border hover:bg-accent-soft hover:text-accent-fg"
               >
                 重启
               </button>
@@ -538,7 +582,7 @@ export default function ContainersView({
                 type="button"
                 disabled={actionLoading !== null}
                 onClick={() => void runBatchAction('stop')}
-                className="inline-flex h-6 items-center whitespace-nowrap rounded-sm border border-line bg-surface px-1.5 text-xs font-medium text-fg-2 transition hover:border-warning-border hover:bg-warning-soft hover:text-warning-fg disabled:cursor-not-allowed disabled:opacity-50"
+                className="dv-btn-secondary h-6 px-1.5 text-xs text-fg-2 hover:border-warning-border hover:bg-warning-soft hover:text-warning-fg"
               >
                 停止
               </button>
@@ -546,7 +590,7 @@ export default function ContainersView({
                 type="button"
                 disabled={actionLoading !== null}
                 onClick={() => void runBatchAction('remove')}
-                className="inline-flex h-6 items-center whitespace-nowrap rounded-sm border border-danger-border bg-danger-soft px-1.5 text-xs font-medium text-danger-fg transition hover:border-danger-border hover:bg-danger-soft disabled:cursor-not-allowed disabled:opacity-50"
+                className="dv-btn-danger dv-soft-danger-hover h-6 border-danger-border bg-danger-soft px-1.5 text-xs"
               >
                 删除
               </button>
@@ -555,7 +599,7 @@ export default function ContainersView({
         )}
 
         <div className="relative flex min-h-0 flex-1 flex-col">
-        <div ref={listScrollRef} className="min-h-0 flex-1 divide-y divide-line overflow-y-auto">
+        <div ref={listScrollRef} className="min-h-0 flex-1 overflow-y-auto">
           {loadingContainers && containers.length === 0 ? (
             <div className="flex h-40 flex-col items-center justify-center gap-2.5 text-xs text-fg-3">
               <LatticeLoader />
@@ -566,16 +610,20 @@ export default function ContainersView({
               {containers.length === 0 ? '当前主机暂无容器' : '无匹配容器'}
             </div>
           ) : (
-            visibleContainers.map((c, idx) => {
+            <AnimatedList
+              activeIndex={selectedIdx}
+              indicatorClassName="bg-accent-soft shadow-[inset_2px_0_0_var(--accent)]"
+            >
+            {visibleContainers.map((c, idx) => {
               const st = stateBadge(c.state, c.status);
               const selected = c.id === selectedId;
               const checked = checkedIds.has(c.id);
               const portChip = firstPortLabel(c.ports);
               return (
-                <AnimatedListItem key={c.id} index={idx}>
+                <AnimatedListItem key={c.id} index={idx} className="border-b border-line">
                 <div
                   className={`group relative flex items-start transition-colors ${
-                    selected ? 'dv-row-selected' : 'hover:bg-surface-2'
+                    selected ? (fxEnabled ? '' : 'dv-row-selected') : 'hover:bg-surface-2/80'
                   }`}
                 >
                   {!selected && c.abnormal && (
@@ -604,9 +652,9 @@ export default function ContainersView({
                         {c.name}
                       </span>
                       {c.abnormal && (
-                        <span className="ml-auto shrink-0 rounded-sm bg-danger-soft px-1.5 py-0.5 text-caption font-medium leading-none text-danger-fg ring-1 ring-inset ring-danger-border">
+                        <Badge tone="danger" className="ml-auto">
                           {st.label}
-                        </span>
+                        </Badge>
                       )}
                     </div>
 
@@ -628,7 +676,8 @@ export default function ContainersView({
                 </div>
                 </AnimatedListItem>
               );
-            })
+            })}
+            </AnimatedList>
           )}
         </div>
         <GradualBlur scrollRef={listScrollRef} position="both" size={24} fadeColor="var(--surface-2)" />
@@ -644,9 +693,20 @@ export default function ContainersView({
             </div>
           ) : (
             <div className="relative flex h-full flex-col items-center justify-center overflow-hidden p-8">
-              <BackdropLayer dotsOpacity={0.95} scanOpacity={0.9} />
+              <BackdropLayer showRays />
               <EmptyHostHero
+                badge={
+                  <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-accent-fg">
+                    <SignalOrb tone="accent" size="xs" />
+                    <span>{containers.length === 0 ? '容器列表为空' : '容器工作区就绪'}</span>
+                  </div>
+                }
                 title={containers.length === 0 ? '当前主机暂无容器' : '选择一个容器开始排查'}
+                rotatingSubtitles={[
+                  '流式日志与堆栈过滤',
+                  '一键进入容器终端',
+                  '指标、端口与挂载总览',
+                ]}
                 description={
                   containers.length === 0
                     ? '点击下方「新建容器」一键拉起镜像，或切到左侧「编排」通过 Compose YAML 部署服务栈。'
@@ -659,25 +719,20 @@ export default function ContainersView({
           )
         ) : (
           <>
-            <div className="dv-module-header flex h-[88px] shrink-0 flex-col justify-between border-b border-line bg-surface px-4 pt-2.5">
-              <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0 flex-1 overflow-hidden">
+            <div className="dv-module-header flex min-h-[88px] shrink-0 flex-col justify-between gap-2 px-4 pt-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+                <div className="min-w-[200px] flex-1 overflow-hidden">
                   <div className="flex items-center gap-2">
-                    <h1 className="truncate text-base font-semibold tracking-tight text-fg">
+                    <h1 title={selectedSummary.name} className="truncate text-base font-semibold tracking-tight text-fg">
                       {selectedSummary.name}
                     </h1>
                     {activeBadge && (
-                      <span
-                        className={`inline-flex h-[22px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-sm border px-2 text-caption font-semibold leading-none ${activeBadge.badge}`}
-                      >
-                        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${activeBadge.dot}`} />
-                        <span className="leading-none">{activeBadge.label}</span>
-                      </span>
+                      <Badge tone={activeBadgeTone} dot>
+                        {activeBadge.label}
+                      </Badge>
                     )}
                     {detail?.oomKilled && (
-                      <span className="inline-flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-sm border border-danger-border bg-danger-soft px-2 text-caption font-semibold leading-none text-danger-fg">
-                        OOM 强杀
-                      </span>
+                      <Badge tone="danger">OOM 强杀</Badge>
                     )}
                   </div>
                   <div className="mt-0.5 flex min-w-0 items-center gap-2 text-xs text-fg-3">
@@ -747,15 +802,24 @@ export default function ContainersView({
               </div>
 
               <div className="flex items-end justify-between gap-3">
-                <div role="tablist" aria-label="容器详情标签页" className="relative flex min-w-0 items-center gap-4">
-                  {tabBar.ready && (
+                <div
+                  ref={detailTab.containerRef}
+                  role="tablist"
+                  aria-label="容器详情标签页"
+                  className="relative flex min-w-0 items-center gap-4"
+                >
+                  {detailTab.indicator.ready && (
                     <span
                       aria-hidden="true"
                       style={{
-                        width: `${tabBar.width}px`,
-                        transform: `translate3d(${tabBar.left}px, 0, 0)`,
+                        width: `${detailTab.indicator.width}px`,
+                        transform: `translate3d(${detailTab.indicator.left}px, 0, 0)`,
                       }}
-                      className="pointer-events-none absolute bottom-0 left-0 h-[2px] bg-accent transition-[transform,width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+                      className={`pointer-events-none absolute bottom-0 left-0 h-[2px] bg-accent ${
+                        detailTab.animate
+                          ? 'transition-[transform,width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none'
+                          : ''
+                      }`}
                     />
                   )}
                   {([
@@ -767,9 +831,7 @@ export default function ContainersView({
                     return (
                       <button
                         key={key}
-                        ref={(el) => {
-                          tabRefs.current[key] = el;
-                        }}
+                        ref={detailTab.setTabRef(key)}
                         id={`ctr-tab-${key}`}
                         type="button"
                         role="tab"
@@ -851,13 +913,13 @@ export default function ContainersView({
                       serverId={serverId}
                       isLocal={isLocal}
                       detail={detail}
+                      refreshing={detailLoading && detail !== null}
                       error={inspectError}
                       tunnels={tunnels}
                       onCreateTunnel={onCreateTunnel}
                       onStopTunnel={onStopTunnel}
                       onRetry={() => setInspectTick((t) => t + 1)}
                       onOpenPath={onOpenFilePath}
-                      onOpenDatabase={onOpenDatabase}
                       onNotify={onNotify}
                     />
                   </div>

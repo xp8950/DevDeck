@@ -49,12 +49,12 @@ func writeSSEEvent(w http.ResponseWriter, fl http.Flusher, payload any) error {
 
 // sseStreamWriter 统一封装互斥保护的 SSE 事件发送、写入失败标记与客户端断连即刻取消逻辑。
 type sseStreamWriter struct {
-	w           http.ResponseWriter
-	fl          http.Flusher
-	cancel      context.CancelFunc
-	mu          sync.Mutex
-	writeFailed bool
-	closed      bool
+	w      http.ResponseWriter
+	fl     http.Flusher
+	cancel context.CancelFunc
+	mu     sync.Mutex
+	failed bool
+	closed bool
 }
 
 func newSSEStreamWriter(parentCtx context.Context, w http.ResponseWriter, fl http.Flusher) (*sseStreamWriter, context.Context) {
@@ -66,14 +66,14 @@ func newSSEStreamWriter(parentCtx context.Context, w http.ResponseWriter, fl htt
 	}, ctx
 }
 
-func (sw *sseStreamWriter) Send(payload any) error {
+func (sw *sseStreamWriter) send(payload any) error {
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
-	if sw.closed || sw.writeFailed {
+	if sw.closed || sw.failed {
 		return context.Canceled
 	}
 	if err := writeSSEEvent(sw.w, sw.fl, payload); err != nil {
-		sw.writeFailed = true
+		sw.failed = true
 		if sw.cancel != nil {
 			sw.cancel()
 		}
@@ -82,13 +82,13 @@ func (sw *sseStreamWriter) Send(payload any) error {
 	return nil
 }
 
-func (sw *sseStreamWriter) WriteFailed() bool {
+func (sw *sseStreamWriter) writeFailed() bool {
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
-	return sw.writeFailed
+	return sw.failed
 }
 
-func (sw *sseStreamWriter) Close() {
+func (sw *sseStreamWriter) close() {
 	sw.mu.Lock()
 	sw.closed = true
 	cancel := sw.cancel
@@ -96,6 +96,32 @@ func (sw *sseStreamWriter) Close() {
 	if cancel != nil {
 		cancel()
 	}
+}
+
+func (sw *sseStreamWriter) toolCallbacks() (func(ai.ToolStep), func(ai.ToolStep), func(string) error) {
+	onCall := func(step ai.ToolStep) {
+		_ = sw.send(map[string]any{
+			"type":   "tool_call",
+			"callId": step.CallID,
+			"tool":   step.Tool,
+			"label":  step.Label,
+		})
+	}
+	onResult := func(step ai.ToolStep) {
+		_ = sw.send(map[string]any{
+			"type":       "tool_result",
+			"callId":     step.CallID,
+			"tool":       step.Tool,
+			"label":      step.Label,
+			"ok":         step.OK,
+			"summary":    step.Summary,
+			"durationMs": step.DurationMs,
+		})
+	}
+	onDelta := func(delta string) error {
+		return sw.send(map[string]any{"type": "delta", "text": delta})
+	}
+	return onCall, onResult, onDelta
 }
 
 func appendStoppedNotice(text string) string {
@@ -186,9 +212,16 @@ func (s *Server) handleAnalyzeRunStream(w http.ResponseWriter, r *http.Request) 
 
 	startedAt := time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")
 	sse, streamCtx := newSSEStreamWriter(r.Context(), w, fl)
-	defer sse.Close()
+	defer sse.close()
+	onToolCall, onToolResult, onDelta := sse.toolCallbacks()
 
-	diagSrc, diagCaps := ai.NewLiveDiagnosticSource(s.mgr, s.workbench, wf.ServerID, wf.ID, detail.Run.ID)
+	repoRef := strings.TrimSpace(wf.TargetRef)
+	if detail.Snapshot != nil && strings.TrimSpace(detail.Snapshot.HeadSHA) != "" {
+		repoRef = strings.TrimSpace(detail.Snapshot.HeadSHA)
+	}
+	diagSrc, diagCaps := ai.NewLiveDiagnosticSourceWithRepo(
+		s.mgr, s.workbench, wf.ServerID, wf.ID, detail.Run.ID, wf.RepoPath, repoRef,
+	)
 	resp, streamErr := ai.RunDiagnosticStream(streamCtx, cfg, ai.CompletionRequest{
 		System: sysPrompt,
 		User:   userPrompt,
@@ -196,32 +229,13 @@ func (s *Server) handleAnalyzeRunStream(w http.ResponseWriter, r *http.Request) 
 		Source:           diagSrc,
 		Capabilities:     diagCaps,
 		DefaultContainer: wf.ContainerName,
-		OnToolCall: func(step ai.ToolStep) {
-			_ = sse.Send(map[string]any{
-				"type":   "tool_call",
-				"callId": step.CallID,
-				"tool":   step.Tool,
-				"label":  step.Label,
-			})
-		},
-		OnToolResult: func(step ai.ToolStep) {
-			_ = sse.Send(map[string]any{
-				"type":       "tool_result",
-				"callId":     step.CallID,
-				"tool":       step.Tool,
-				"label":      step.Label,
-				"ok":         step.OK,
-				"summary":    step.Summary,
-				"durationMs": step.DurationMs,
-			})
-		},
-		OnDelta: func(delta string) error {
-			return sse.Send(map[string]any{"type": "delta", "text": delta})
-		},
+		OnToolCall:       onToolCall,
+		OnToolResult:     onToolResult,
+		OnDelta:          onDelta,
 	})
 	repliedAt := time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")
 
-	abortedByClient := sse.WriteFailed() || r.Context().Err() != nil || errors.Is(streamErr, context.Canceled)
+	abortedByClient := sse.writeFailed() || r.Context().Err() != nil || errors.Is(streamErr, context.Canceled)
 	if abortedByClient {
 		partial := appendStoppedNotice(resp.Text)
 		if partial == "" {
@@ -255,7 +269,7 @@ func (s *Server) handleAnalyzeRunStream(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if streamErr != nil {
-		_ = sse.Send(map[string]any{"type": "error", "error": friendlyError(streamErr)})
+		_ = sse.send(map[string]any{"type": "error", "error": friendlyError(streamErr)})
 		return
 	}
 
@@ -279,10 +293,10 @@ func (s *Server) handleAnalyzeRunStream(w http.ResponseWriter, r *http.Request) 
 	})
 	if err != nil {
 		log.Printf("保存 AI 诊断报告失败 (run=%s): %v", detail.Run.ID, err)
-		_ = sse.Send(map[string]any{"type": "error", "error": "保存 AI 诊断报告失败"})
+		_ = sse.send(map[string]any{"type": "error", "error": "保存 AI 诊断报告失败"})
 		return
 	}
-	_ = sse.Send(map[string]any{"type": "done", "analysis": saved})
+	_ = sse.send(map[string]any{"type": "done", "analysis": saved})
 }
 
 func (s *Server) handleReplyAnalysisStream(w http.ResponseWriter, r *http.Request) {
@@ -368,9 +382,16 @@ func (s *Server) handleReplyAnalysisStream(w http.ResponseWriter, r *http.Reques
 	userAt := time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")
 	llmMsgs := buildFollowUpMessages(contextPrompt, existing.Messages, msg)
 	sse, streamCtx := newSSEStreamWriter(r.Context(), w, fl)
-	defer sse.Close()
+	defer sse.close()
+	onToolCall, onToolResult, onDelta := sse.toolCallbacks()
 
-	diagSrc, diagCaps := ai.NewLiveDiagnosticSource(s.mgr, s.workbench, wf.ServerID, wf.ID, detail.Run.ID)
+	repoRef := strings.TrimSpace(wf.TargetRef)
+	if detail.Snapshot != nil && strings.TrimSpace(detail.Snapshot.HeadSHA) != "" {
+		repoRef = strings.TrimSpace(detail.Snapshot.HeadSHA)
+	}
+	diagSrc, diagCaps := ai.NewLiveDiagnosticSourceWithRepo(
+		s.mgr, s.workbench, wf.ServerID, wf.ID, detail.Run.ID, wf.RepoPath, repoRef,
+	)
 	resp, streamErr := ai.RunDiagnosticStream(streamCtx, cfg, ai.CompletionRequest{
 		System:   sysPrompt,
 		Messages: llmMsgs,
@@ -378,32 +399,13 @@ func (s *Server) handleReplyAnalysisStream(w http.ResponseWriter, r *http.Reques
 		Source:           diagSrc,
 		Capabilities:     diagCaps,
 		DefaultContainer: wf.ContainerName,
-		OnToolCall: func(step ai.ToolStep) {
-			_ = sse.Send(map[string]any{
-				"type":   "tool_call",
-				"callId": step.CallID,
-				"tool":   step.Tool,
-				"label":  step.Label,
-			})
-		},
-		OnToolResult: func(step ai.ToolStep) {
-			_ = sse.Send(map[string]any{
-				"type":       "tool_result",
-				"callId":     step.CallID,
-				"tool":       step.Tool,
-				"label":      step.Label,
-				"ok":         step.OK,
-				"summary":    step.Summary,
-				"durationMs": step.DurationMs,
-			})
-		},
-		OnDelta: func(delta string) error {
-			return sse.Send(map[string]any{"type": "delta", "text": delta})
-		},
+		OnToolCall:       onToolCall,
+		OnToolResult:     onToolResult,
+		OnDelta:          onDelta,
 	})
 	repliedAt := time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")
 
-	abortedByClient := sse.WriteFailed() || r.Context().Err() != nil || errors.Is(streamErr, context.Canceled)
+	abortedByClient := sse.writeFailed() || r.Context().Err() != nil || errors.Is(streamErr, context.Canceled)
 	if abortedByClient {
 		partial := appendStoppedNotice(resp.Text)
 		if partial == "" {
@@ -425,7 +427,7 @@ func (s *Server) handleReplyAnalysisStream(w http.ResponseWriter, r *http.Reques
 	}
 
 	if streamErr != nil {
-		_ = sse.Send(map[string]any{"type": "error", "error": friendlyError(streamErr)})
+		_ = sse.send(map[string]any{"type": "error", "error": friendlyError(streamErr)})
 		return
 	}
 
@@ -437,10 +439,10 @@ func (s *Server) handleReplyAnalysisStream(w http.ResponseWriter, r *http.Reques
 	}, resp.InputTokens, resp.OutputTokens)
 	if err != nil {
 		log.Printf("更新 AI 对话记录失败 (id=%s): %v", existing.ID, err)
-		_ = sse.Send(map[string]any{"type": "error", "error": "保存对话回复失败"})
+		_ = sse.send(map[string]any{"type": "error", "error": "保存对话回复失败"})
 		return
 	}
-	_ = sse.Send(map[string]any{"type": "done", "analysis": updated})
+	_ = sse.send(map[string]any{"type": "done", "analysis": updated})
 }
 
 func (s *Server) handleDiagnoseContainerLogsStream(w http.ResponseWriter, r *http.Request) {
@@ -540,7 +542,8 @@ func (s *Server) handleDiagnoseContainerLogsStream(w http.ResponseWriter, r *htt
 	}
 
 	sse, streamCtx := newSSEStreamWriter(r.Context(), w, fl)
-	defer sse.Close()
+	defer sse.close()
+	onToolCall, onToolResult, onDelta := sse.toolCallbacks()
 
 	targetCtr := strings.TrimSpace(r.PathValue("cid"))
 	if targetCtr == "" {
@@ -551,38 +554,19 @@ func (s *Server) handleDiagnoseContainerLogsStream(w http.ResponseWriter, r *htt
 		Source:           diagSrc,
 		Capabilities:     diagCaps,
 		DefaultContainer: targetCtr,
-		OnToolCall: func(step ai.ToolStep) {
-			_ = sse.Send(map[string]any{
-				"type":   "tool_call",
-				"callId": step.CallID,
-				"tool":   step.Tool,
-				"label":  step.Label,
-			})
-		},
-		OnToolResult: func(step ai.ToolStep) {
-			_ = sse.Send(map[string]any{
-				"type":       "tool_result",
-				"callId":     step.CallID,
-				"tool":       step.Tool,
-				"label":      step.Label,
-				"ok":         step.OK,
-				"summary":    step.Summary,
-				"durationMs": step.DurationMs,
-			})
-		},
-		OnDelta: func(delta string) error {
-			return sse.Send(map[string]any{"type": "delta", "text": delta})
-		},
+		OnToolCall:       onToolCall,
+		OnToolResult:     onToolResult,
+		OnDelta:          onDelta,
 	})
-	if sse.WriteFailed() || r.Context().Err() != nil || errors.Is(streamErr, context.Canceled) {
+	if sse.writeFailed() || r.Context().Err() != nil || errors.Is(streamErr, context.Canceled) {
 		return
 	}
 	if streamErr != nil {
-		_ = sse.Send(map[string]any{"type": "error", "error": friendlyError(streamErr)})
+		_ = sse.send(map[string]any{"type": "error", "error": friendlyError(streamErr)})
 		return
 	}
 
-	_ = sse.Send(map[string]any{
+	_ = sse.send(map[string]any{
 		"type":  "done",
 		"reply": resp.Text,
 		"model": resp.Model,

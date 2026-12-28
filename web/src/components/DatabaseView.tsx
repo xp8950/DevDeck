@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { isAbortError } from '../aiStream';
 import { api } from '../api';
+import { useSlidingTabIndicator } from '../hooks/useSlidingTabIndicator';
 import { formatRedisTTL, normalizeDBEngineType, redisTypeBadgeMeta } from '../redisHelpers';
 import type {
   ConfirmFn,
@@ -35,9 +36,12 @@ import type {
   RedisServerSummary,
 } from '../types';
 import { errorMessage, shortImage } from '../utils';
+import Badge from './Badge';
 import DisconnectedState from './DisconnectedState';
 import EmptyState from './EmptyState';
+import { AnimatedList, AnimatedListItem } from './fx/AnimatedList';
 import SpecularButton from './fx/SpecularButton';
+import { useFxLevel } from './fx/useFxLevel';
 import SearchInput from './SearchInput';
 import Select, { type SelectOption } from './Select';
 import DBConnModal from './db/DBConnModal';
@@ -95,10 +99,20 @@ function formatConnEndpoint(conn: Pick<DBConnView, 'type' | 'user' | 'host' | 'p
   return `${conn.user}@${conn.host}:${conn.port}`;
 }
 
-function engineBadgeClass(engine: DBEngineType): string {
-  return engine === 'redis'
-    ? 'border-danger-border bg-danger-soft text-danger-fg'
-    : 'border-accent-border bg-accent-soft text-accent-fg';
+function redisTypeBadgeTone(type: string): 'accent' | 'info' | 'success' | 'warning' | 'neutral' {
+  switch ((type ?? '').trim().toLowerCase()) {
+    case 'string':
+      return 'accent';
+    case 'hash':
+    case 'zset':
+      return 'info';
+    case 'list':
+      return 'success';
+    case 'set':
+      return 'warning';
+    default:
+      return 'neutral';
+  }
 }
 
 function formatRowEstimate(n: number): string {
@@ -1073,6 +1087,38 @@ export default function DatabaseView({
     }
   }, [activeConn, activeEngine, activeDatabase, loadDatabases, loadTables]);
 
+  const { enabled: fxEnabled } = useFxLevel();
+  const effectiveRedisTab: 'key' | 'console' | 'summary' =
+    redisWorkspaceTab === 'key' && !selectedRedisKey ? 'summary' : redisWorkspaceTab;
+  const activeSqlTabKey =
+    activeWorkspaceTab === 'table' ? `table:${tableSubView}` : activeWorkspaceTab;
+  const sqlTabIdsKey = sqlTabs.map((t) => t.id).join(',');
+
+  const redisTabs = useSlidingTabIndicator<'key' | 'console' | 'summary'>(effectiveRedisTab, [
+    isLocal,
+    connected,
+    activeConnId,
+    activeEngine,
+    selectedRedisKey,
+    sidebarOpen,
+  ]);
+
+  const sqlWorkspaceTabs = useSlidingTabIndicator<string>(activeSqlTabKey, [
+    isLocal,
+    connected,
+    activeConnId,
+    activeEngine,
+    selectedTable,
+    activeDatabase,
+    sqlTabIdsKey,
+    sidebarOpen,
+  ]);
+
+  const activeConnIndex = useMemo(
+    () => connections.findIndex((c) => c.id === activeConnId),
+    [connections, activeConnId],
+  );
+
   if (!isLocal && !connected) {
     return (
       <DisconnectedState
@@ -1105,8 +1151,6 @@ export default function DatabaseView({
     }
   }
 
-  const effectiveRedisTab: 'key' | 'console' | 'summary' =
-    redisWorkspaceTab === 'key' && !selectedRedisKey ? 'summary' : redisWorkspaceTab;
   const redisBannerError = redisSummaryError || redisKeysError;
 
   return (
@@ -1132,7 +1176,7 @@ export default function DatabaseView({
                 disabled={loadingSidebar}
                 title="刷新连接与容器识别"
                 aria-label="刷新连接与容器识别"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-3 transition hover:bg-accent-soft hover:text-accent-fg disabled:opacity-50"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-sm text-fg-3 transition hover:bg-accent-soft hover:text-accent-fg disabled:opacity-50"
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 ${loadingSidebar ? 'animate-spin text-accent-fg' : ''}`}
@@ -1169,100 +1213,111 @@ export default function DatabaseView({
                   <p className="text-pretty leading-relaxed">
                     暂无连接
                     <br />
-                    点击右上角「+」新建
+                    点击左侧栏「+」新建
                   </p>
                 </div>
               ) : (
                 <>
                   {connections.length > 0 && (
-                    <div className="divide-y divide-line">
-                      {connections.map((c) => {
+                    <AnimatedList
+                      activeIndex={activeConnIndex}
+                      indicatorClassName="rounded-md bg-surface shadow-xs ring-1 ring-inset ring-accent-border"
+                      className="space-y-1 p-1.5"
+                    >
+                      {connections.map((c, idx) => {
                         const selected = c.id === activeConnId;
                         const connEngine = normalizeDBEngineType(c.type);
                         const linkedContainer = discoveredStateByConnId.get(c.id);
                         const containerRunning =
                           linkedContainer?.state.toLowerCase() === 'running';
                         return (
-                          <div
-                            key={c.id}
-                            className={`group relative flex items-center transition ${
-                              selected ? 'bg-surface' : 'hover:bg-surface/70'
-                            }`}
-                          >
-                            {selected && (
-                              <span className="absolute bottom-0 left-0 top-0 w-[2.5px] bg-accent" />
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => selectConnection(c.id)}
-                              className="min-w-0 flex-1 py-2 pl-3 pr-1.5 text-left"
+                          <AnimatedListItem key={c.id} index={idx}>
+                            <div
+                              className={`group relative flex items-center rounded-md transition-colors ${
+                                selected
+                                  ? fxEnabled
+                                    ? ''
+                                    : 'bg-surface shadow-xs ring-1 ring-inset ring-accent-border'
+                                  : 'hover:bg-surface/75'
+                              }`}
                             >
-                              <div className="flex items-center gap-1.5">
-                                {linkedContainer ? (
+                              <button
+                                type="button"
+                                onClick={() => selectConnection(c.id)}
+                                className="min-w-0 flex-1 rounded-md px-2.5 py-2 text-left"
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  {linkedContainer ? (
+                                    <span
+                                      title={containerRunning ? '容器运行中' : '容器未运行'}
+                                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                        containerRunning ? 'bg-success' : 'bg-line-strong'
+                                      }`}
+                                    />
+                                  ) : c.readOnly ? (
+                                    <Lock
+                                      className="h-3 w-3 shrink-0 text-success-fg"
+                                      aria-label="只读保护中"
+                                    />
+                                  ) : (
+                                    <LockOpen
+                                      className="h-3 w-3 shrink-0 text-warning-fg"
+                                      aria-label="读写模式"
+                                    />
+                                  )}
                                   <span
-                                    title={containerRunning ? '容器运行中' : '容器未运行'}
-                                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                                      containerRunning ? 'bg-success' : 'bg-line-strong'
+                                    className={`truncate text-xs font-semibold ${
+                                      selected ? 'text-accent-fg' : 'text-fg'
                                     }`}
-                                  />
-                                ) : c.readOnly ? (
-                                  <Lock
-                                    className="h-3 w-3 shrink-0 text-success-fg"
-                                    aria-label="只读保护中"
-                                  />
-                                ) : (
-                                  <LockOpen
-                                    className="h-3 w-3 shrink-0 text-warning-fg"
-                                    aria-label="读写模式"
-                                  />
-                                )}
-                                <span
-                                  className={`truncate text-xs font-semibold ${
-                                    selected ? 'text-accent-fg' : 'text-fg'
-                                  }`}
-                                >
-                                  {c.name}
-                                </span>
-                                <span
-                                  className={`font-mono-code shrink-0 rounded-sm border px-1 text-caption leading-4 ${engineBadgeClass(
-                                    connEngine,
-                                  )}`}
-                                >
-                                  {connEngine === 'redis' ? 'Redis' : 'MySQL'}
-                                </span>
-                              </div>
-                              <div className="font-mono-code mt-0.5 truncate pl-3 text-xs text-fg-3">
-                                {formatConnEndpoint(c)}
-                              </div>
-                            </button>
+                                  >
+                                    {c.name}
+                                  </span>
+                                  <Badge
+                                    tone={connEngine === 'redis' ? 'danger' : 'accent'}
+                                    mono
+                                    className="h-[18px] px-1.5"
+                                  >
+                                    {connEngine === 'redis' ? 'Redis' : 'MySQL'}
+                                  </Badge>
+                                </div>
+                                <div className="font-mono-code mt-0.5 truncate pl-3 text-xs text-fg-3">
+                                  {formatConnEndpoint(c)}
+                                </div>
+                              </button>
 
-                            <div className="flex shrink-0 items-center gap-0.5 pr-2 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-                              <button
-                                type="button"
-                                title="编辑连接"
-                                aria-label={`编辑连接 ${c.name}`}
-                                onClick={() => {
-                                  setEditingConn(c);
-                                  setConnModalOpen(true);
-                                }}
-                                className="inline-flex h-6 w-6 items-center justify-center rounded-sm text-fg-3 hover:bg-accent-soft hover:text-accent-fg"
+                              {/* 悬停浮层操作键：常驻零占位，避免挤压连接名称与地址 */}
+                              <div
+                                className={`pointer-events-none absolute right-1.5 top-1/2 flex -translate-y-1/2 items-center gap-0.5 rounded-sm border border-line/80 px-0.5 py-0.5 opacity-0 shadow-xs transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 ${
+                                  selected ? 'bg-surface' : 'bg-surface-2'
+                                }`}
                               >
-                                <Pencil className="h-3 w-3" />
-                              </button>
-                              <button
-                                type="button"
-                                title="删除连接"
-                                aria-label={`删除连接 ${c.name}`}
-                                onClick={() => void handleDeleteConn(c)}
-                                className="inline-flex h-6 w-6 items-center justify-center rounded-sm text-fg-3 hover:bg-danger-soft hover:text-danger-fg"
-                              >
-                                <Trash2 className="h-3 w-3" />
-                              </button>
+                                <button
+                                  type="button"
+                                  title="编辑连接"
+                                  aria-label={`编辑连接 ${c.name}`}
+                                  onClick={() => {
+                                    setEditingConn(c);
+                                    setConnModalOpen(true);
+                                  }}
+                                  className="inline-flex h-6 w-6 items-center justify-center rounded-sm text-fg-3 hover:bg-accent-soft hover:text-accent-fg"
+                                >
+                                  <Pencil className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  title="删除连接"
+                                  aria-label={`删除连接 ${c.name}`}
+                                  onClick={() => void handleDeleteConn(c)}
+                                  className="inline-flex h-6 w-6 items-center justify-center rounded-sm text-fg-3 hover:bg-danger-soft hover:text-danger-fg"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              </div>
                             </div>
-                          </div>
+                          </AnimatedListItem>
                         );
                       })}
-                    </div>
+                    </AnimatedList>
                   )}
 
                   {unsavedDiscovered.length > 0 && (
@@ -1296,13 +1351,13 @@ export default function DatabaseView({
                                   >
                                     {d.containerName}
                                   </span>
-                                  <span
-                                    className={`font-mono-code shrink-0 rounded-sm border px-1 text-caption leading-4 ${engineBadgeClass(
-                                      discEngine,
-                                    )}`}
+                                  <Badge
+                                    tone={discEngine === 'redis' ? 'danger' : 'accent'}
+                                    mono
+                                    className="h-[18px] px-1.5"
                                   >
                                     {discEngine === 'redis' ? 'Redis' : 'MySQL'}
-                                  </span>
+                                  </Badge>
                                 </div>
                                 <div className="font-mono-code mt-0.5 truncate pl-3 text-xs text-fg-3">
                                   {shortImage(d.image).trim()} · :{d.suggestedPort}
@@ -1439,11 +1494,13 @@ export default function DatabaseView({
                               }`}
                             >
                               <span className="flex min-w-0 items-center gap-1.5">
-                                <span
-                                  className={`font-mono-code shrink-0 rounded-sm border px-1 text-caption font-semibold leading-4 ${badge.badgeClass}`}
+                                <Badge
+                                  tone={redisTypeBadgeTone(k.type)}
+                                  mono
+                                  className="h-[18px] px-1.5"
                                 >
                                   {badge.label}
-                                </span>
+                                </Badge>
                                 <span className="font-mono-code truncate text-xs">{k.key}</span>
                               </span>
                               <span className="shrink-0 text-xs tabular-nums text-fg-3">
@@ -1520,9 +1577,9 @@ export default function DatabaseView({
                       aria-pressed={showSystemDbs}
                       onClick={() => setShowSystemDbs((v) => !v)}
                       title={showSystemDbs ? '隐藏系统库（mysql / information_schema 等）' : '显示系统库'}
-                      className={`inline-flex h-7 shrink-0 items-center rounded-md border px-2 text-xs font-medium transition ${
+                      className={`inline-flex h-7 shrink-0 items-center rounded-sm border px-2 text-xs font-medium transition ${
                         showSystemDbs
-                          ? 'border-accent-border bg-accent-soft text-accent-fg'
+                          ? 'dv-soft-accent-hover border-accent-border bg-accent-soft text-accent-fg'
                           : 'border-transparent text-fg-3 hover:border-line hover:bg-surface hover:text-fg-2'
                       }`}
                     >
@@ -1666,13 +1723,13 @@ export default function DatabaseView({
                               <Database className="h-3 w-3 text-accent-fg" />
                             )}
                             <span>{d.containerName}</span>
-                            <span
-                              className={`font-mono-code rounded-sm border px-1 text-caption leading-4 ${engineBadgeClass(
-                                discEngine,
-                              )}`}
+                            <Badge
+                              tone={discEngine === 'redis' ? 'danger' : 'accent'}
+                              mono
+                              className="h-[18px] px-1.5"
                             >
                               {discEngine === 'redis' ? 'Redis' : 'MySQL'}
-                            </span>
+                            </Badge>
                           </button>
                         );
                       })}
@@ -1705,7 +1762,7 @@ export default function DatabaseView({
                   onClick={() => setSidebarOpen((v) => !v)}
                   title={sidebarOpen ? '收起数据库侧栏' : '展开数据库侧栏'}
                   aria-label={sidebarOpen ? '收起数据库侧栏' : '展开数据库侧栏'}
-                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-fg-3 transition hover:bg-accent-soft hover:text-accent-fg"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-sm text-fg-3 transition hover:bg-accent-soft hover:text-accent-fg"
                 >
                   {sidebarOpen ? (
                     <PanelLeftClose className="h-4 w-4" />
@@ -1727,9 +1784,9 @@ export default function DatabaseView({
                   {formatConnEndpoint(activeConn)}
                 </span>
                 {activeEngine === 'redis' && (
-                  <span className="font-mono-code shrink-0 rounded-sm border border-danger-border bg-danger-soft px-1.5 text-caption font-semibold leading-4 text-danger-fg">
+                  <Badge tone="danger" mono>
                     Redis
-                  </span>
+                  </Badge>
                 )}
               </div>
 
@@ -1745,10 +1802,10 @@ export default function DatabaseView({
                       ? '只读保护已开启（拦截一切写操作），点击切换为读写模式'
                       : '当前为读写模式，点击可立即开启只读保护'
                   }
-                  className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs font-semibold transition ${
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-sm border px-2.5 text-xs font-semibold transition ${
                     activeConn.readOnly
-                      ? 'border-success-border bg-success-soft text-success-fg hover:border-success-border hover:bg-success-soft'
-                      : 'border-warning-border bg-warning-soft text-warning-fg hover:border-warning-border hover:bg-warning-soft'
+                      ? 'dv-soft-success-hover border-success-border bg-success-soft text-success-fg'
+                      : 'dv-soft-warning-hover border-warning-border bg-warning-soft text-warning-fg'
                   } disabled:cursor-not-allowed disabled:opacity-60`}
                 >
                   {togglingReadOnly ? (
@@ -1769,9 +1826,10 @@ export default function DatabaseView({
                   }}
                   title="修改连接配置"
                   aria-label="修改连接配置"
-                  className="dv-btn-secondary h-7 w-7 px-0 text-fg-3 hover:text-accent-fg"
+                  className="dv-btn-secondary h-7 px-2.5 text-xs"
                 >
-                  <Pencil className="h-3.5 w-3.5" />
+                  <Pencil className="h-3.5 w-3.5 text-accent-fg" />
+                  <span>编辑</span>
                 </button>
 
                 {activeEngine === 'redis' ? (
@@ -1849,15 +1907,17 @@ export default function DatabaseView({
                   </div>
                 )}
 
-                {/* Redis 36px 简洁底线式工作区标签栏 */}
+                {/* Redis 36px 底线滑动工作区标签栏 */}
                 <div
+                  ref={redisTabs.containerRef}
                   role="tablist"
                   aria-label="Redis 工作区标签"
-                  className="dv-no-scrollbar flex h-9 shrink-0 items-stretch gap-4 overflow-x-auto border-b border-line bg-surface-2 px-3.5"
+                  className="dv-no-scrollbar relative flex h-9 shrink-0 items-stretch gap-4 overflow-x-auto border-b border-line bg-surface-2 px-3.5"
                 >
                   {selectedRedisKey && (
                     <>
                       <button
+                        ref={redisTabs.setTabRef('key')}
                         type="button"
                         role="tab"
                         aria-selected={effectiveRedisTab === 'key'}
@@ -1873,15 +1933,13 @@ export default function DatabaseView({
                         <span className="font-mono-code max-w-[200px] truncate">
                           {selectedRedisKey}
                         </span>
-                        {effectiveRedisTab === 'key' && (
-                          <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-accent" />
-                        )}
                       </button>
                       <span className="my-2 w-px shrink-0 bg-line" aria-hidden="true" />
                     </>
                   )}
 
                   <button
+                    ref={redisTabs.setTabRef('console')}
                     type="button"
                     role="tab"
                     aria-selected={effectiveRedisTab === 'console'}
@@ -1897,12 +1955,10 @@ export default function DatabaseView({
                   >
                     <SquareTerminal className="h-3.5 w-3.5 shrink-0" />
                     <span>命令控制台</span>
-                    {effectiveRedisTab === 'console' && (
-                      <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-accent" />
-                    )}
                   </button>
 
                   <button
+                    ref={redisTabs.setTabRef('summary')}
                     type="button"
                     role="tab"
                     aria-selected={effectiveRedisTab === 'summary'}
@@ -1915,10 +1971,22 @@ export default function DatabaseView({
                   >
                     <Server className="h-3.5 w-3.5 shrink-0" />
                     <span>服务信息</span>
-                    {effectiveRedisTab === 'summary' && (
-                      <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-accent" />
-                    )}
                   </button>
+
+                  {redisTabs.indicator.ready && (
+                    <span
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute bottom-0 left-0 h-[2px] rounded-full bg-accent ${
+                        redisTabs.animate
+                          ? 'transition-[transform,width] duration-[240ms] ease-[var(--ease-spring)] motion-reduce:transition-none'
+                          : ''
+                      }`}
+                      style={{
+                        width: `${redisTabs.indicator.width}px`,
+                        transform: `translate3d(${redisTabs.indicator.left}px, 0, 0)`,
+                      }}
+                    />
+                  )}
                 </div>
 
                 {/* Redis 主内容区 */}
@@ -2019,16 +2087,18 @@ export default function DatabaseView({
               </div>
             )}
 
-            {/* DevDeck 原生底线式工作区标签栏（对齐容器详情 / 工作流页的简洁下划线风格） */}
+            {/* DevDeck 底线滑动工作区标签栏 */}
             {(selectedTable || sqlTabs.length > 0) && (
               <div
+                ref={sqlWorkspaceTabs.containerRef}
                 role="tablist"
                 aria-label="数据库工作区标签"
-                className="dv-no-scrollbar flex h-9 shrink-0 items-stretch gap-4 overflow-x-auto border-b border-line bg-surface-2 px-3.5"
+                className="dv-no-scrollbar relative flex h-9 shrink-0 items-stretch gap-4 overflow-x-auto border-b border-line bg-surface-2 px-3.5"
               >
                 {selectedTable && activeDatabase && (
                   <>
                     <button
+                      ref={sqlWorkspaceTabs.setTabRef('table:data')}
                       type="button"
                       role="tab"
                       aria-selected={activeWorkspaceTab === 'table' && tableSubView === 'data'}
@@ -2036,7 +2106,7 @@ export default function DatabaseView({
                         setActiveWorkspaceTab('table');
                         setTableSubView('data');
                       }}
-                      className={`relative inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold transition ${
+                      className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold transition ${
                         activeWorkspaceTab === 'table' && tableSubView === 'data'
                           ? 'text-accent-fg'
                           : 'text-fg-3 hover:text-fg'
@@ -2044,11 +2114,9 @@ export default function DatabaseView({
                     >
                       <Table2 className="h-3.5 w-3.5 shrink-0" />
                       <span className="font-mono-code max-w-[160px] truncate">{selectedTable}</span>
-                      {activeWorkspaceTab === 'table' && tableSubView === 'data' && (
-                        <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-accent" />
-                      )}
                     </button>
                     <button
+                      ref={sqlWorkspaceTabs.setTabRef('table:structure')}
                       type="button"
                       role="tab"
                       aria-selected={activeWorkspaceTab === 'table' && tableSubView === 'structure'}
@@ -2056,7 +2124,7 @@ export default function DatabaseView({
                         setActiveWorkspaceTab('table');
                         setTableSubView('structure');
                       }}
-                      className={`relative inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold transition ${
+                      className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold transition ${
                         activeWorkspaceTab === 'table' && tableSubView === 'structure'
                           ? 'text-accent-fg'
                           : 'text-fg-3 hover:text-fg'
@@ -2064,9 +2132,6 @@ export default function DatabaseView({
                     >
                       <Columns3 className="h-3.5 w-3.5 shrink-0" />
                       <span>表结构</span>
-                      {activeWorkspaceTab === 'table' && tableSubView === 'structure' && (
-                        <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-accent" />
-                      )}
                     </button>
                     {sqlTabs.length > 0 && (
                       <span className="my-2 w-px shrink-0 bg-line" aria-hidden="true" />
@@ -2079,13 +2144,14 @@ export default function DatabaseView({
                   return (
                     <div
                       key={tab.id}
-                      className={`group relative inline-flex shrink-0 items-center gap-1 text-xs transition ${
+                      className={`group inline-flex shrink-0 items-center gap-1 text-xs transition ${
                         active
                           ? 'font-semibold text-accent-fg'
                           : 'font-medium text-fg-3 hover:text-fg'
                       }`}
                     >
                       <button
+                        ref={sqlWorkspaceTabs.setTabRef(tab.id)}
                         type="button"
                         role="tab"
                         aria-selected={active}
@@ -2100,16 +2166,28 @@ export default function DatabaseView({
                         title={`关闭 ${tab.title}`}
                         aria-label={`关闭 ${tab.title}`}
                         onClick={() => handleCloseSqlTab(tab.id)}
-                        className="inline-flex h-4 w-4 items-center justify-center rounded text-fg-3 transition hover:bg-line/70 hover:text-fg-2"
+                        className="inline-flex h-4 w-4 items-center justify-center rounded-sm text-fg-3 transition hover:bg-line/70 hover:text-fg-2"
                       >
                         <X className="h-3 w-3" />
                       </button>
-                      {active && (
-                        <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-accent" />
-                      )}
                     </div>
                   );
                 })}
+
+                {sqlWorkspaceTabs.indicator.ready && (
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute bottom-0 left-0 h-[2px] rounded-full bg-accent ${
+                      sqlWorkspaceTabs.animate
+                        ? 'transition-[transform,width] duration-[240ms] ease-[var(--ease-spring)] motion-reduce:transition-none'
+                        : ''
+                    }`}
+                    style={{
+                      width: `${sqlWorkspaceTabs.indicator.width}px`,
+                      transform: `translate3d(${sqlWorkspaceTabs.indicator.left}px, 0, 0)`,
+                    }}
+                  />
+                )}
               </div>
             )}
 

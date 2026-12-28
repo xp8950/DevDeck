@@ -38,12 +38,12 @@ import {
   formatBytes,
   formatUptime,
   friendlyConnError,
-  stackRatioBadgeClass,
   transportLabel,
 } from '../utils';
 import Badge from './Badge';
 import BackdropLayer from './BackdropLayer';
 import EmptyHostHero from './EmptyHostHero';
+import EmptyState from './EmptyState';
 import HostInspectDrawer, {
   type HostInspectTab,
   type ProcessSortMode,
@@ -55,15 +55,16 @@ import BorderGlow from './fx/BorderGlow';
 import DecryptedText from './fx/DecryptedText';
 import GradualBlur from './fx/GradualBlur';
 import LatticeLoader from './fx/LatticeLoader';
-import ParticlesField from './fx/ParticlesField';
 import RadialGauge from './fx/RadialGauge';
 import SignalOrb from './fx/SignalOrb';
 import SpecularButton from './fx/SpecularButton';
+import TopProgressBar from './fx/TopProgressBar';
 import { useFxLevel } from './fx/useFxLevel';
 
 const LightRays = lazy(() => import('./fx/LightRays'));
+const Radar = lazy(() => import('./fx/Radar'));
 
-// 仅在会话首次进入总览页时播一次入场动画，切页返回不重播（§3.8）
+// 仅在会话首次进入总览页时播一次入场动画，切页返回不重播
 let hasPlayedDashboardEntrance = false;
 
 interface Props {
@@ -112,6 +113,15 @@ function usageTone(pct: number, warnAt = 80, dangerAt = 92): 'neutral' | 'warnin
   if (pct >= dangerAt) return 'danger';
   if (pct >= warnAt) return 'warning';
   return 'neutral';
+}
+
+function stackRatioTone(
+  st: Pick<StackSummary, 'total' | 'running' | 'abnormal'>,
+): 'neutral' | 'danger' | 'warning' | 'success' {
+  if (st.total === 0) return 'neutral';
+  if (st.running === 0) return 'danger';
+  if (st.running < st.total || st.abnormal > 0) return 'warning';
+  return 'success';
 }
 
 function formatMountPath(mount: string, maxLen = 22): string {
@@ -254,7 +264,7 @@ export default function DashboardView({
     };
   }, [serverId, isLocal, hasServerInfo, connError, refreshTick]);
 
-  const { data, hasLoaded, error: loadError, reload } = useServerData(
+  const { data, loading: loadingSnapshot, hasLoaded, error: loadError, reload } = useServerData(
     serverId,
     fetchSnapshot,
     {
@@ -321,10 +331,19 @@ export default function DashboardView({
   if (connError || !serverInfo) {
     if (connecting && !connError) {
       return (
-        <main className="dv-hero-backdrop font-ui-sans flex h-full w-full items-center justify-center p-6">
-          <div className="flex items-center gap-2.5 text-xs text-fg-3">
-            <LatticeLoader />
-            <span>正在连接{isLocal ? '本机 Docker 引擎' : '远程 SSH 主机'}…</span>
+        <main className="dv-hero-backdrop font-ui-sans relative flex h-full w-full items-center justify-center overflow-hidden p-6">
+          <div className="relative flex flex-col items-center justify-center gap-3">
+            <div className="relative flex h-[280px] w-[280px] items-center justify-center">
+              <Suspense fallback={null}>
+                <Radar state="scanning" size={280} className="absolute inset-0" />
+              </Suspense>
+              <div className="relative z-10 flex flex-col items-center gap-2 rounded-xl border border-line bg-surface/90 px-6 py-4 shadow-sm backdrop-blur-sm">
+                <LatticeLoader
+                  showTimer
+                  label={`正在连接${isLocal ? '本机 Docker 引擎' : '远程 SSH 主机'}…`}
+                />
+              </div>
+            </div>
           </div>
         </main>
       );
@@ -398,6 +417,8 @@ export default function DashboardView({
     if (img.dangling) danglingImages++;
   }
   const unusedVolumes = volumes.filter((v) => !v.inUse).length;
+  const inUseVolumes = volumes.length - unusedVolumes;
+  const taggedImages = Math.max(0, images.length - danglingImages);
   const abnormalStacks = stacks.filter((s) => s.abnormal > 0).length;
   const firstAbnormalStack = stacks.find((s) => s.abnormal > 0)?.name;
   const healthyStacks = stacks.filter(
@@ -419,6 +440,10 @@ export default function DashboardView({
 
   return (
     <main className="relative h-full w-full overflow-hidden bg-bg">
+      <TopProgressBar
+        visible={loadingSnapshot || retrying}
+        ariaLabel="正在刷新主机总览数据"
+      />
       <div ref={dashScrollRef} className="relative z-10 h-full overflow-y-auto px-5 py-5 lg:px-6">
         <div className={`mx-auto max-w-[var(--dv-page-max)] space-y-4 ${entranceCls}`}>
           {loadError && <InlineAlert message={`资源统计加载失败：${loadError}`} mono={false} />}
@@ -428,7 +453,7 @@ export default function DashboardView({
 
           {/* Row 1: 1024–1279px 上下排列；≥1280px 左右 7:5 并排 */}
           <div className="grid grid-cols-12 items-stretch gap-4">
-            {/* 主机 Hero 卡（BorderGlow + Engineering Grid + LightRays + Particles + Laser Bezel） */}
+            {/* 主机 Hero 卡（vivid 保留 LightRays；calm 仅网格与聚光，克制层次） */}
             <BorderGlow className="col-span-12 flex xl:col-span-7" radius="14px" introSweep>
             <section
               onPointerMove={fxEnabled ? handlePanelMove : undefined}
@@ -437,13 +462,11 @@ export default function DashboardView({
               {fxEnabled && (
                 <>
                   <div aria-hidden="true" className="dv-hero-grid-bg pointer-events-none absolute inset-0" />
-                  <Suspense fallback={null}>
-                    <LightRays
-                      opacityDark={isVivid ? 0.36 : 0.16}
-                      opacityLight={isVivid ? 0.14 : 0.08}
-                    />
-                  </Suspense>
-                  <ParticlesField count={isVivid ? 26 : 12} />
+                  {isVivid && (
+                    <Suspense fallback={null}>
+                      <LightRays opacityDark={0.28} opacityLight={0.12} />
+                    </Suspense>
+                  )}
                   <div aria-hidden="true" className="dv-hero-spotlight pointer-events-none absolute inset-0" />
                   <div aria-hidden="true" className="dv-hero-laser-bezel" />
                   <div
@@ -462,10 +485,12 @@ export default function DashboardView({
                     </Badge>
                     <Badge tone="neutral">{transportLabel(serverInfo.transport)}</Badge>
                     {!isLocal && hostMetrics && !metricsError && (
-                      <span className="inline-flex h-[22px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-sm bg-success-soft px-2 text-caption font-medium leading-none text-success-fg ring-1 ring-inset ring-success-border">
-                        <SignalOrb tone="success" size="xs" />
-                        <span>5s 实时</span>
-                      </span>
+                      <Badge tone="success">
+                        <span className="inline-flex items-center gap-1.5">
+                          <SignalOrb tone="success" size="xs" />
+                          <span>5s 实时</span>
+                        </span>
+                      </Badge>
                     )}
                     {!isLocal && metricsError && hostMetrics && (
                       <Badge tone="warning">采集异常</Badge>
@@ -601,18 +626,13 @@ export default function DashboardView({
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-medium text-fg-2">CPU 使用率</span>
                     {!isLocal && cpuDelta !== null && Math.abs(cpuDelta) >= 0.05 && (
-                      <span
-                        className={`inline-flex h-5 items-center rounded-sm px-1.5 text-[11px] font-medium leading-none tabular-nums ${
-                          cpuTone === 'danger'
-                            ? 'bg-danger-soft text-danger-fg'
-                            : cpuDelta > 0
-                              ? 'bg-warning-soft text-warning-fg'
-                              : 'bg-sunken text-fg-2'
-                        }`}
+                      <Badge
+                        tone={cpuTone === 'danger' ? 'danger' : cpuDelta > 0 ? 'warning' : 'neutral'}
+                        mono
                       >
                         {cpuDelta > 0 ? '+' : ''}
                         {cpuDelta.toFixed(1)}%
-                      </span>
+                      </Badge>
                     )}
                   </div>
                   <div className="mt-1.5 font-ui-sans text-[28px] font-semibold leading-none tracking-[-0.03em] tabular-nums text-fg">
@@ -686,24 +706,24 @@ export default function DashboardView({
                   <div className="flex min-w-0 items-center gap-1.5">
                     <span className="truncate text-xs font-medium text-fg-2">内存占用</span>
                     {!isLocal && memTone !== 'neutral' && (
-                      <Badge tone={memTone} className="h-[18px] px-1.5 text-[11px]">
+                      <Badge tone={memTone}>
                         {memTone === 'danger' ? '紧张' : '偏高'}
                       </Badge>
                     )}
                     {!isLocal && memTone === 'neutral' && memDelta !== null && Math.abs(memDelta) >= 0.05 && (
-                      <span className="inline-flex h-[18px] shrink-0 items-center rounded-sm bg-sunken px-1.5 text-[11px] font-medium leading-none tabular-nums text-fg-2">
+                      <Badge tone="neutral" mono>
                         {memDelta > 0 ? '+' : ''}
                         {memDelta.toFixed(1)}%
-                      </span>
+                      </Badge>
                     )}
                   </div>
                   {!isLocal && hostMetrics && (
                     <button
                       type="button"
                       onClick={() => openInspect('processes', 'mem')}
-                      className="dv-btn-ghost h-7 shrink-0 whitespace-nowrap gap-0.5 px-1.5 text-xs text-fg-2 hover:text-fg"
+                      className="dv-btn-ghost h-7 shrink-0 whitespace-nowrap gap-1 px-2 text-xs text-fg-2 hover:text-fg"
                     >
-                      <span>Top</span>
+                      <span>进程 Top</span>
                       <ArrowUpRight className="h-3.5 w-3.5 text-fg-3" />
                     </button>
                   )}
@@ -883,7 +903,9 @@ export default function DashboardView({
                 <div className="min-w-0 flex-1 space-y-2 text-xs leading-none">
                   <div className="flex items-center justify-between gap-2 whitespace-nowrap">
                     <span className="text-fg-3">健康</span>
-                    <span className="font-semibold tabular-nums text-fg">{healthyCount}</span>
+                    <span className="font-semibold tabular-nums text-fg">
+                      <Counter value={healthyCount} />
+                    </span>
                   </div>
                   <div className="flex items-center justify-between gap-2 whitespace-nowrap">
                     <span className="text-fg-3">异常</span>
@@ -892,12 +914,14 @@ export default function DashboardView({
                         abnormalCount > 0 ? 'text-danger-fg' : 'text-fg-2'
                       }`}
                     >
-                      {abnormalCount}
+                      <Counter value={abnormalCount} />
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-2 whitespace-nowrap">
                     <span className="text-fg-3">已停</span>
-                    <span className="font-semibold tabular-nums text-fg-2">{stoppedContainers}</span>
+                    <span className="font-semibold tabular-nums text-fg-2">
+                      <Counter value={stoppedContainers} />
+                    </span>
                   </div>
                 </div>
               </div>
@@ -911,7 +935,7 @@ export default function DashboardView({
             </button>
           </div>
 
-          {/* Row 3: 4 个单色精密资源磁贴（仅异常/预警亮语义色） */}
+          {/* Row 3: 4 个单色精密资源磁贴（带语义占比条与直观分率提示） */}
           <div className="grid grid-cols-2 items-stretch gap-4 lg:grid-cols-4">
             {[
               {
@@ -920,14 +944,16 @@ export default function DashboardView({
                 value: stacks.length,
                 barTone: abnormalStacks > 0 ? 'bg-danger' : 'bg-accent/75',
                 barPct: stacks.length > 0 ? (healthyStacks / stacks.length) * 100 : 0,
+                barTitle:
+                  stacks.length > 0
+                    ? `健康编排占比：${healthyStacks}/${stacks.length}（${Math.round((healthyStacks / stacks.length) * 100)}%）`
+                    : '暂无 Compose 编排项目',
+                barRatio: stacks.length > 0 ? `${healthyStacks}/${stacks.length} 正常` : '0/0',
                 sub:
                   abnormalStacks > 0 ? (
-                    <>
-                      {healthyStacks > 0 && <span>{healthyStacks} 正常 · </span>}
-                      <span className="font-medium text-danger-fg">{abnormalStacks} 异常</span>
-                    </>
+                    <span className="font-medium text-danger-fg">{abnormalStacks} 异常</span>
                   ) : stacks.length > 0 ? (
-                    `${healthyStacks} 个正常`
+                    '全部健康'
                   ) : (
                     '暂无项目'
                   ),
@@ -939,10 +965,12 @@ export default function DashboardView({
                 label: '镜像',
                 value: images.length,
                 barTone: danglingImages > 0 ? 'bg-warning' : 'bg-accent/75',
-                barPct:
+                barPct: images.length > 0 ? (taggedImages / images.length) * 100 : 0,
+                barTitle:
                   images.length > 0
-                    ? Math.max(12, ((images.length - danglingImages) / images.length) * 100)
-                    : 0,
+                    ? `有效标签镜像占比：${taggedImages}/${images.length}（${danglingImages} 个悬空可清理）`
+                    : '暂无本地镜像',
+                barRatio: images.length > 0 ? `${taggedImages}/${images.length} 有效` : '0/0',
                 sub:
                   danglingImages > 0 ? (
                     <>
@@ -960,13 +988,19 @@ export default function DashboardView({
                 label: '数据卷',
                 value: volumes.length,
                 barTone: unusedVolumes > 0 ? 'bg-warning' : 'bg-accent/75',
-                barPct:
-                  volumes.length > 0 ? ((volumes.length - unusedVolumes) / volumes.length) * 100 : 0,
+                barPct: volumes.length > 0 ? (inUseVolumes / volumes.length) * 100 : 0,
+                barTitle:
+                  volumes.length > 0
+                    ? `已挂载数据卷占比：${inUseVolumes}/${volumes.length}（${unusedVolumes} 个未使用）`
+                    : '暂无数据卷',
+                barRatio: volumes.length > 0 ? `${inUseVolumes}/${volumes.length} 已用` : '0/0',
                 sub:
                   unusedVolumes > 0 ? (
                     <span className="font-medium text-warning-fg">{unusedVolumes} 未用</span>
-                  ) : (
+                  ) : volumes.length > 0 ? (
                     '全部挂载中'
+                  ) : (
+                    '暂无数据卷'
                   ),
                 intent: unusedVolumes > 0 ? { volumeFilter: 'unused' as const } : undefined,
                 icon: Database,
@@ -976,8 +1010,16 @@ export default function DashboardView({
                 label: '网络',
                 value: networks.length,
                 barTone: 'bg-accent/75',
-                barPct: networks.length > 0 ? Math.max(20, (customNetworks / networks.length) * 100) : 0,
-                sub: customNetworks > 0 ? `${customNetworks} 个自定义` : '仅内置网络',
+                barPct: networks.length > 0 ? (customNetworks / networks.length) * 100 : 0,
+                barTitle:
+                  networks.length > 0
+                    ? `自定义网络占比：${customNetworks}/${networks.length}（其余为内置网络）`
+                    : '暂无网络',
+                barRatio: networks.length > 0 ? `${customNetworks}/${networks.length} 自定义` : '0/0',
+                sub:
+                  customNetworks > 0
+                    ? `${networks.length - customNetworks} 个内置`
+                    : '仅内置网络',
                 intent: undefined,
                 icon: Globe,
               },
@@ -987,6 +1029,7 @@ export default function DashboardView({
                 <button
                   key={tile.key}
                   type="button"
+                  title={tile.barTitle}
                   aria-label={`查看${tile.label}`}
                   onClick={() => onNavigate(tile.key, tile.intent)}
                   className="dv-panel dv-panel-hover group relative flex h-full min-h-[126px] flex-col justify-between p-4 text-left"
@@ -1012,13 +1055,26 @@ export default function DashboardView({
                     </span>
                   </div>
                   <div className="relative z-10 mt-2.5 w-full space-y-1.5">
-                    <div className="h-[3px] w-full overflow-hidden rounded-full bg-fg/10">
+                    <div
+                      title={tile.barTitle}
+                      className="h-[3px] w-full overflow-hidden rounded-full bg-fg/10"
+                    >
                       <div
                         className={`h-full rounded-full transition-all duration-500 ${tile.barTone}`}
-                        style={{ width: `${Math.max(4, Math.min(100, tile.barPct))}%` }}
+                        style={{
+                          width: tile.value > 0 ? `${Math.max(4, Math.min(100, tile.barPct))}%` : '0%',
+                        }}
                       />
                     </div>
-                    <div className="truncate text-caption text-fg-3">{tile.sub}</div>
+                    <div className="flex items-center justify-between gap-2 text-caption text-fg-3">
+                      <span className="min-w-0 truncate">{tile.sub}</span>
+                      <span
+                        title={tile.barTitle}
+                        className="font-mono-code shrink-0 whitespace-nowrap tabular-nums text-fg-3/90"
+                      >
+                        {hasLoaded ? tile.barRatio : '—'}
+                      </span>
+                    </div>
                   </div>
                 </button>
               );
@@ -1044,44 +1100,54 @@ export default function DashboardView({
                 </button>
               </div>
               {stacks.length === 0 ? (
-                <div className="flex flex-1 items-center justify-center px-5 py-12 text-xs text-fg-3">
-                  当前主机暂无 Compose 项目
+                <div className="flex flex-1 items-center justify-center p-4">
+                  <EmptyState
+                    variant="embedded"
+                    icon={<Layers className="h-5 w-5" />}
+                    title="暂无 Compose 编排项目"
+                    description="可在编排页面一键部署新的 Docker Compose 服务栈。"
+                    action={
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('stacks')}
+                        className="dv-btn-secondary h-8 px-3 text-xs"
+                      >
+                        前往编排管理
+                      </button>
+                    }
+                    className="w-full py-8"
+                  />
                 </div>
               ) : (
                 <div className="flex-1 divide-y divide-line">
-                  {stacks.slice(0, 8).map((st) => {
-                    const ratioClass = stackRatioBadgeClass(st);
-                    return (
-                      <button
-                        key={st.name}
-                        type="button"
-                        onClick={() => onNavigate('stacks', { focusStack: st.name })}
-                        className="group/row flex min-h-[52px] w-full items-center justify-between gap-4 px-5 py-2.5 text-left transition hover:bg-surface-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="truncate text-sm font-medium leading-snug text-fg">
-                            {st.name}
-                          </div>
-                          <div className="font-mono-code mt-0.5 truncate text-caption leading-tight text-fg-3">
-                            {st.workingDir || '-'}
-                          </div>
+                  {stacks.slice(0, 8).map((st) => (
+                    <button
+                      key={st.name}
+                      type="button"
+                      onClick={() => onNavigate('stacks', { focusStack: st.name })}
+                      className="group/row flex min-h-[52px] w-full items-center justify-between gap-4 px-5 py-2.5 text-left transition hover:bg-surface-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-medium leading-snug text-fg">
+                          {st.name}
                         </div>
-                        <div className="flex shrink-0 items-center gap-2 font-mono-code">
-                          <span
-                            className={`inline-flex h-5 items-center rounded-sm px-1.5 text-caption font-medium tabular-nums ${ratioClass}`}
-                          >
-                            {st.running}/{st.total}
-                          </span>
-                          {st.abnormal > 0 && (
-                            <Badge tone="danger" mono>
-                              {st.abnormal} 异常
-                            </Badge>
-                          )}
-                          <ArrowRight className="h-3.5 w-3.5 text-fg-3 transition group-hover/row:translate-x-0.5 group-hover/row:text-fg" />
+                        <div className="font-mono-code mt-0.5 truncate text-caption leading-tight text-fg-3">
+                          {st.workingDir || '-'}
                         </div>
-                      </button>
-                    );
-                  })}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <Badge tone={stackRatioTone(st)} mono>
+                          {st.running}/{st.total}
+                        </Badge>
+                        {st.abnormal > 0 && (
+                          <Badge tone="danger" mono>
+                            {st.abnormal} 异常
+                          </Badge>
+                        )}
+                        <ArrowRight className="h-3.5 w-3.5 text-fg-3 transition group-hover/row:translate-x-0.5 group-hover/row:text-fg" />
+                      </div>
+                    </button>
+                  ))}
                 </div>
               )}
             </section>
@@ -1103,8 +1169,23 @@ export default function DashboardView({
                 </button>
               </div>
               {topImages.length === 0 ? (
-                <div className="flex flex-1 items-center justify-center px-5 py-12 text-xs text-fg-3">
-                  暂无镜像
+                <div className="flex flex-1 items-center justify-center p-4">
+                  <EmptyState
+                    variant="embedded"
+                    icon={<Disc3 className="h-5 w-5" />}
+                    title="暂无本地镜像"
+                    description="拉取镜像或创建容器后，此处将展示镜像空间占比排行。"
+                    action={
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('images')}
+                        className="dv-btn-secondary h-8 px-3 text-xs"
+                      >
+                        前往镜像管理
+                      </button>
+                    }
+                    className="w-full py-8"
+                  />
                 </div>
               ) : (
                 <div className="flex-1 divide-y divide-line">
@@ -1127,11 +1208,7 @@ export default function DashboardView({
                             >
                               {label}
                             </span>
-                            {im.dangling && (
-                              <Badge tone="warning" className="h-[18px] px-1.5 text-[11px]">
-                                悬空
-                              </Badge>
-                            )}
+                            {im.dangling && <Badge tone="warning">悬空</Badge>}
                           </div>
                           <span className="flex shrink-0 items-center gap-2 whitespace-nowrap font-mono-code text-caption font-medium tabular-nums text-fg-3">
                             {formatBytes(im.size)}

@@ -17,12 +17,7 @@ interface Props extends HTMLAttributes<HTMLDivElement> {
   allowInCalm?: boolean;
 }
 
-/**
- * React Bits Border Glow（方向性锥形流光边框）：
- * - 通过 rAF 节流直接写 CSS 变量 --bg-angle / --bg-prox，零 React 重渲染
- * - CSS mask-composite: exclude 仅在 1px 边框带上绘制锥形渐变流光
- * - off 模式与 prefers-reduced-motion 自动退化为普通容器
- */
+/** 指针跟随的锥形流光边框容器（off/减弱动态下退化为普通容器）。 */
 export default function BorderGlow({
   children,
   className = '',

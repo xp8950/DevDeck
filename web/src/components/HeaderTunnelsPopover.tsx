@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowLeftRight,
-  Copy,
   ExternalLink,
   Loader2,
   Plus,
@@ -12,8 +11,9 @@ import { useClickOutside } from '../hooks/useClickOutside';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import { isLikelyHttpPort } from '../portForward';
 import type { NotifyFn, TunnelCreateInput, TunnelView } from '../types';
-import { copyWithNotify, errorMessage, formatBytes } from '../utils';
+import { errorMessage, formatBytes } from '../utils';
 import Badge from './Badge';
+import CopyIconButton from './CopyIconButton';
 
 interface Props {
   tunnels: TunnelView[];
@@ -148,7 +148,7 @@ export default function HeaderTunnelsPopover({
         }
         className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition ${
           tunnels.length > 0
-            ? 'border-success-border bg-success-soft text-success-fg hover:border-success/50'
+            ? 'dv-soft-success-hover border-success-border bg-success-soft text-success-fg'
             : open
               ? 'border-line-strong bg-surface-2 text-fg'
               : 'border-transparent bg-transparent text-fg-2 hover:bg-surface-2 hover:text-fg'
@@ -167,7 +167,7 @@ export default function HeaderTunnelsPopover({
         <div
           role="dialog"
           aria-label="SSH 本地端口转发"
-          className="dv-rise-in absolute right-0 top-[calc(100%+6px)] z-50 w-[392px] max-w-[calc(100vw-24px)] overflow-hidden rounded-lg border border-line bg-surface shadow-lg"
+          className="dv-rise-in absolute right-0 top-[calc(100%+6px)] z-50 w-[408px] max-w-[calc(100vw-24px)] overflow-hidden rounded-lg border border-line bg-surface shadow-lg"
         >
           <div className="flex items-center justify-between border-b border-line bg-surface-2 px-3.5 py-2.5">
             <div className="flex items-center gap-2">
@@ -216,18 +216,14 @@ export default function HeaderTunnelsPopover({
                         <Badge tone="neutral">{t.serverName}</Badge>
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void copyWithNotify(t.localAddr, `已复制本机地址：${t.localAddr}`, onNotify)
-                          }
-                          title={`复制 ${t.localAddr}`}
-                          aria-label={`复制 ${t.localAddr}`}
-                          className="inline-flex h-6 items-center gap-1 rounded-sm border border-line bg-surface px-1.5 text-caption font-medium text-fg-2 transition hover:border-line-strong hover:text-fg"
-                        >
-                          <Copy className="h-3 w-3" />
-                          复制
-                        </button>
+                        <CopyIconButton
+                          value={t.localAddr}
+                          label={`本机地址 ${t.localAddr}`}
+                          toastText={`已复制本机地址：${t.localAddr}`}
+                          onNotify={onNotify}
+                          size="xs"
+                          variant="secondary"
+                        />
                         {isHttp && (
                           <a
                             href={`http://${t.localAddr}`}
@@ -235,24 +231,26 @@ export default function HeaderTunnelsPopover({
                             rel="noreferrer"
                             title={`浏览器打开 http://${t.localAddr}`}
                             aria-label={`在浏览器打开 http://${t.localAddr}`}
-                            className="inline-flex h-6 w-6 items-center justify-center rounded-sm border border-line bg-surface text-fg-2 transition hover:border-line-strong hover:text-fg"
+                            className="dv-btn-secondary h-6 w-6 px-0 text-fg-2 hover:text-fg"
                           >
                             <ExternalLink className="h-3 w-3" />
                           </a>
                         )}
+                        <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-line" />
                         <button
                           type="button"
                           disabled={stoppingId === t.id || stoppingAll}
                           onClick={() => void handleStopOne(t.id)}
                           title="断开此隧道"
                           aria-label={`断开 ${t.localAddr}`}
-                          className="inline-flex h-6 w-6 items-center justify-center rounded-sm text-fg-3 transition hover:bg-danger-soft hover:text-danger-fg disabled:opacity-50"
+                          className="inline-flex h-6 items-center gap-1 rounded-sm border border-transparent px-1.5 text-caption font-medium text-danger-fg transition hover:border-danger-border hover:bg-danger-soft disabled:opacity-50"
                         >
                           {stoppingId === t.id ? (
-                            <Loader2 className="h-3 w-3 animate-spin text-danger-fg" />
+                            <Loader2 className="h-3 w-3 animate-spin" />
                           ) : (
                             <Trash2 className="h-3 w-3" />
                           )}
+                          <span>断开</span>
                         </button>
                       </div>
                     </div>
@@ -330,7 +328,7 @@ export default function HeaderTunnelsPopover({
                       onChange={(e) => setRemotePort(e.target.value)}
                       placeholder="远端端口"
                       aria-label="远端端口"
-                      className="dv-input font-mono-code col-span-3 h-7 px-2 text-xs"
+                      className="dv-input dv-no-spinner font-mono-code col-span-3 h-7 px-2 text-xs"
                     />
                     <input
                       type="number"
@@ -340,7 +338,7 @@ export default function HeaderTunnelsPopover({
                       onChange={(e) => setLocalPort(e.target.value)}
                       placeholder="本机(同上)"
                       aria-label="本机端口（可选）"
-                      className="dv-input font-mono-code col-span-4 h-7 px-2 text-xs"
+                      className="dv-input dv-no-spinner font-mono-code col-span-4 h-7 px-2 text-xs"
                     />
                   </div>
                   <div className="flex items-center gap-1.5">

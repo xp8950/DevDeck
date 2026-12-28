@@ -919,7 +919,7 @@ export default function HostTerminalDrawer({
           : 'relative shrink-0 border-t border-line'
       } min-h-0 flex-col bg-surface shadow-lg`}
     >
-      {/* 顶部 6px 拖拽调高把手（居中 32×4 rounded-full bg-line-strong） */}
+      {/* 顶部拖拽调高把手 */}
       {!maximized && (
         <div
           role="separator"
@@ -1019,7 +1019,7 @@ export default function HostTerminalDrawer({
                   : '新建当前主机终端标签'
               }
               aria-label="新建终端标签"
-              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-sm text-fg-3 transition hover:bg-sunken hover:text-fg"
+              className="dv-btn-ghost h-7 w-7 shrink-0 px-0 text-fg-3 hover:text-fg"
             >
               <Plus className="h-3.5 w-3.5" />
             </button>
@@ -1034,10 +1034,10 @@ export default function HostTerminalDrawer({
                 aria-pressed={autocompleteEnabled}
                 onClick={() => setAutocompleteEnabled((v) => !v)}
                 title="切换智能补全条（历史 / 路径 / 命令词典；关闭后仅使用远端原生 Tab 补全）"
-                className={`inline-flex h-7 items-center gap-1 rounded-sm border px-2 text-caption font-medium transition ${
+                className={`dv-btn-secondary h-7 px-2 text-caption ${
                   autocompleteEnabled
-                    ? 'border-accent-border bg-accent-soft text-accent-fg'
-                    : 'border-line bg-surface text-fg-2 hover:text-fg'
+                    ? 'dv-soft-accent-hover border-accent-border bg-accent-soft text-accent-fg'
+                    : 'text-fg-2'
                 }`}
               >
                 <Wand2 className="h-3 w-3" />
@@ -1070,7 +1070,7 @@ export default function HostTerminalDrawer({
                 onClick={() => searchHandlersRef.current.get(activeTab.id)?.()}
                 title="搜索终端输出 (Ctrl+F)"
                 aria-label="搜索终端输出"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-sm text-fg-2 transition hover:bg-sunken hover:text-fg"
+                className="dv-btn-ghost h-7 w-7 px-0"
               >
                 <Search className="h-3.5 w-3.5" />
               </button>
@@ -1083,7 +1083,7 @@ export default function HostTerminalDrawer({
                     type="button"
                     onClick={() => cdHandlersRef.current.get(activeTab.id)?.(preferredCwd)}
                     title={`切换到文件页当前浏览目录：${preferredCwd}`}
-                    className="inline-flex h-7 items-center gap-1 rounded-sm border border-accent-border bg-accent-soft px-2 text-caption font-medium text-accent-fg transition hover:border-accent"
+                    className="dv-btn-tint h-7 px-2 text-caption"
                   >
                     <FolderInput className="h-3 w-3" />
                     <span className="hidden lg:inline">cd 当前目录</span>
@@ -1101,7 +1101,7 @@ export default function HostTerminalDrawer({
                       : `当前终端属于「${activeTab.serverName}」，请先在顶部切换至该主机`
                   }
                   aria-label="在文件管理中打开当前目录"
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-sm text-fg-2 transition hover:bg-sunken hover:text-fg disabled:cursor-not-allowed disabled:opacity-45"
+                  className="dv-btn-ghost h-7 w-7 px-0"
                 >
                   <FolderSearch className="h-3.5 w-3.5" />
                 </button>
@@ -1113,7 +1113,7 @@ export default function HostTerminalDrawer({
                 onClick={() => void handleClearHistory()}
                 title={`清空 ${activeTab.serverName} 补全历史（${(historyMap[activeTab.serverId] ?? []).length} 条）`}
                 aria-label="清空补全历史"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-sm text-fg-2 transition hover:bg-danger-soft hover:text-danger-fg disabled:cursor-not-allowed disabled:opacity-45"
+                className="dv-btn-ghost h-7 w-7 px-0 hover:bg-danger-soft hover:text-danger-fg"
               >
                 <History className="h-3.5 w-3.5" />
               </button>
@@ -1127,7 +1127,7 @@ export default function HostTerminalDrawer({
                 }
                 title="重连当前会话"
                 aria-label="重连当前会话"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-sm text-fg-2 transition hover:bg-sunken hover:text-fg"
+                className="dv-btn-ghost h-7 w-7 px-0"
               >
                 <PlugZap className="h-3.5 w-3.5" />
               </button>
@@ -1141,7 +1141,7 @@ export default function HostTerminalDrawer({
                 onClick={() => void handleDisconnectAll()}
                 title="断开全部终端会话"
                 aria-label="断开全部终端"
-                className="inline-flex h-7 items-center gap-1 rounded-sm px-2 text-caption font-medium text-fg-2 transition hover:bg-danger-soft hover:text-danger-fg"
+                className="dv-btn-ghost h-7 px-2 text-caption hover:bg-danger-soft hover:text-danger-fg"
               >
                 <ListX className="h-3.5 w-3.5" />
                 <span className="hidden lg:inline">断开全部</span>
@@ -1155,7 +1155,7 @@ export default function HostTerminalDrawer({
             onClick={() => setMaximized((v) => !v)}
             title={maximized ? '还原终端高度' : '最大化终端'}
             aria-label={maximized ? '还原终端高度' : '最大化终端'}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-sm text-fg-2 transition hover:bg-sunken hover:text-fg"
+            className="dv-btn-ghost h-7 w-7 px-0"
           >
             {maximized ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
           </button>
@@ -1165,7 +1165,7 @@ export default function HostTerminalDrawer({
             onClick={onClose}
             title="收起终端（保持后台连接，Ctrl+` 再次打开）"
             aria-label="收起终端抽屉"
-            className="inline-flex h-7 w-7 items-center justify-center rounded-sm text-fg-2 transition hover:bg-sunken hover:text-fg"
+            className="dv-btn-ghost h-7 w-7 px-0"
           >
             <ChevronDown className="h-4 w-4" />
           </button>
@@ -1195,7 +1195,7 @@ export default function HostTerminalDrawer({
                   key={s.id}
                   type="button"
                   onClick={() => createTab(s.id, s.id === activeServerId ? preferredCwd : '')}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-sm border border-term-line bg-term-surface-2 px-3 text-xs font-medium text-term-fg transition hover:border-accent"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-term-line bg-term-surface-2 px-3 text-xs font-medium text-term-fg transition hover:border-accent"
                 >
                   <Terminal className="h-3.5 w-3.5 text-accent-fg" />
                   连接 {s.name}
@@ -1205,7 +1205,7 @@ export default function HostTerminalDrawer({
               <button
                 type="button"
                 onClick={onOpenServers}
-                className="inline-flex h-8 items-center gap-1.5 rounded-sm border border-term-line bg-term-surface-2 px-3 text-xs font-medium text-term-fg transition hover:border-accent"
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-term-line bg-term-surface-2 px-3 text-xs font-medium text-term-fg transition hover:border-accent"
               >
                 <Plus className="h-3.5 w-3.5 text-accent-fg" />
                 添加远程 SSH 主机

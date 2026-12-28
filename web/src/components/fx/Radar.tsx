@@ -1,8 +1,4 @@
-/**
- * Adapted from React Bits — Radar (Canvas 2D lightweight version)
- * Source: https://reactbits.dev/backgrounds/radar
- * Sweeping radar ring while connecting; static danger rings when disconnected/error.
- */
+/** 雷达环：连接中扫描，断连/错误时显示静态警示环。 */
 import { useEffect, useRef } from 'react';
 import { getFxDpr, useFxFrameLoop } from './useFxFrameLoop';
 import { useFxLevel } from './useFxLevel';
@@ -41,7 +37,7 @@ export default function Radar({
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
-    // Concentric rings
+    // 同心圆环
     for (let i = 1; i <= 4; i++) {
       ctx.beginPath();
       ctx.arc(cx, cy, (maxR / 4) * i, 0, Math.PI * 2);
@@ -50,7 +46,7 @@ export default function Radar({
       ctx.stroke();
     }
 
-    // Subtle crosshairs
+    // 十字准线
     ctx.beginPath();
     ctx.moveTo(cx - maxR, cy);
     ctx.lineTo(cx + maxR, cy);
@@ -59,7 +55,7 @@ export default function Radar({
     ctx.strokeStyle = cStr(0.08);
     ctx.stroke();
 
-    // Sweeping arc only while scanning
+    // 仅扫描态绘制扫掠扇区
     if (state === 'scanning' && enabled) {
       const wedge = Math.PI * 0.42;
       const steps = 14;

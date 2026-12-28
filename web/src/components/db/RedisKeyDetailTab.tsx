@@ -29,11 +29,30 @@ import type {
   RedisZSetItem,
 } from '../../types';
 import { copyWithNotify, errorMessage, formatBytes } from '../../utils';
+import Badge from '../Badge';
+import CopyIconButton from '../CopyIconButton';
 import InlineAlert from '../InlineAlert';
 import SearchInput from '../SearchInput';
 import SegmentedControl from '../SegmentedControl';
 import LatticeLoader from '../fx/LatticeLoader';
+import TopProgressBar from '../fx/TopProgressBar';
 import DBCellDrawer from './DBCellDrawer';
+
+function redisTypeBadgeTone(type: string): 'accent' | 'info' | 'success' | 'warning' | 'neutral' {
+  switch ((type ?? '').trim().toLowerCase()) {
+    case 'string':
+      return 'accent';
+    case 'hash':
+    case 'zset':
+      return 'info';
+    case 'list':
+      return 'success';
+    case 'set':
+      return 'warning';
+    default:
+      return 'neutral';
+  }
+}
 
 export interface RedisKeyDetailTabProps {
   serverId: string;
@@ -1090,26 +1109,23 @@ export default function RedisKeyDetailTab({
       {/* 1. 顶部键元信息与操作工具栏（严格 40px 高度，内部控件统一 28px / h-7） */}
       <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-3.5">
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <span
-            className={`font-mono-code shrink-0 rounded-sm border px-1.5 py-0.5 text-caption font-semibold uppercase ${badge.badgeClass}`}
-          >
+          <Badge tone={redisTypeBadgeTone(detail?.type ?? '')} mono>
             {badge.label}
-          </span>
+          </Badge>
           <span
             title={keyName}
             className="font-mono-code min-w-0 truncate text-xs font-semibold text-fg select-text"
           >
             {keyName}
           </span>
-          <button
-            type="button"
-            aria-label="复制键名"
-            title="复制完整键名"
-            onClick={() => void copyWithNotify(keyName, '已复制键名', onNotify)}
-            className="dv-btn-secondary h-7 w-7 shrink-0 px-0"
-          >
-            <Copy className="h-3.5 w-3.5" />
-          </button>
+          <CopyIconButton
+            value={keyName}
+            label="键名"
+            toastText="已复制键名"
+            onNotify={onNotify}
+            size="sm"
+            variant="secondary"
+          />
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
@@ -1201,19 +1217,6 @@ export default function RedisKeyDetailTab({
             </button>
           )}
 
-          {!conn.readOnly && (
-            <button
-              type="button"
-              disabled={!detail || mutating}
-              aria-label="删除键"
-              title="删除该键"
-              onClick={() => void handleDeleteKey()}
-              className="dv-btn-danger h-7 w-7 px-0"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          )}
-
           <button
             type="button"
             disabled={loading}
@@ -1229,6 +1232,23 @@ export default function RedisKeyDetailTab({
           >
             <RefreshCw className={`h-3.5 w-3.5 text-accent-fg ${loading ? 'animate-spin' : ''}`} />
           </button>
+
+          {!conn.readOnly && (
+            <>
+              <span className="mx-0.5 h-4 w-px shrink-0 bg-line" aria-hidden="true" />
+              <button
+                type="button"
+                disabled={!detail || mutating}
+                aria-label="删除键"
+                title="删除该键"
+                onClick={() => void handleDeleteKey()}
+                className="dv-btn-danger h-7 px-2.5 text-xs"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>删除</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -1273,7 +1293,8 @@ export default function RedisKeyDetailTab({
       )}
 
       {/* 2. 主体内容区 */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        <TopProgressBar visible={loading && detail !== null} ariaLabel="正在刷新键值详情" />
         {error && (
           <div className="shrink-0 border-b border-danger-border bg-surface px-4 py-2.5">
             <InlineAlert tone="error" mono={false} message={error} />
@@ -1290,7 +1311,7 @@ export default function RedisKeyDetailTab({
             未获取到键详情，请点击右上角刷新重试
           </div>
         ) : keyType === 'string' ? (
-          /* ================= STRING ================= */
+          /* 字符串 */
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line bg-surface-2 px-3.5">
               <div className="flex min-w-0 items-center gap-2 text-xs">
@@ -1313,11 +1334,7 @@ export default function RedisKeyDetailTab({
                   {' · '}
                   <span className="font-mono-code">{stringDraft.length.toLocaleString()}</span> 字符
                 </span>
-                {stringDirty && (
-                  <span className="rounded bg-warning-soft px-1.5 py-0.5 text-caption font-semibold text-warning-fg">
-                    未保存
-                  </span>
-                )}
+                {stringDirty && <Badge tone="warning">未保存</Badge>}
               </div>
 
               <div className="flex shrink-0 items-center gap-1.5">
@@ -1405,7 +1422,7 @@ export default function RedisKeyDetailTab({
             />
           </div>
         ) : keyType === 'hash' ? (
-          /* ================= HASH ================= */
+          /* 哈希 */
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line bg-surface-2 px-3.5">
               <div className="flex min-w-0 items-center gap-2">
@@ -1511,7 +1528,7 @@ export default function RedisKeyDetailTab({
 
             <div className="min-h-0 flex-1 overflow-auto bg-surface">
               <table className="w-full border-collapse text-left text-xs">
-                <thead className="sticky top-0 z-10 border-b border-line bg-surface-2 text-xs font-semibold text-fg-3">
+                <thead className="dv-thead-sticky sticky top-0 z-10 bg-surface-2 text-xs font-semibold text-fg-3">
                   <tr>
                     <th className="w-[28%] border-r border-line px-3.5 py-2">Field</th>
                     <th className="border-r border-line px-3.5 py-2">Value</th>
@@ -1587,9 +1604,9 @@ export default function RedisKeyDetailTab({
                               <div className="group/cell flex items-center justify-between gap-2">
                                 <span className="font-mono-code flex min-w-0 items-center gap-1.5 truncate text-fg select-text">
                                   {preview.isJson && (
-                                    <span className="shrink-0 rounded bg-accent-soft px-1 py-0.5 text-caption font-semibold text-accent-fg">
+                                    <Badge tone="accent" mono className="h-[18px] px-1">
                                       JSON
-                                    </span>
+                                    </Badge>
                                   )}
                                   <span title={entry.value} className="truncate">
                                     {preview.text || '（空字符串）'}
@@ -1629,21 +1646,14 @@ export default function RedisKeyDetailTab({
                               </div>
                             ) : (
                               <div className="inline-flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  aria-label={`复制字段 ${entry.field} 值`}
-                                  title="复制值"
-                                  onClick={() =>
-                                    void copyWithNotify(
-                                      entry.value,
-                                      `已复制字段「${entry.field}」的值`,
-                                      onNotify,
-                                    )
-                                  }
-                                  className="inline-flex h-6 w-6 items-center justify-center rounded text-fg-3 transition hover:bg-sunken hover:text-accent-fg"
-                                >
-                                  <Copy className="h-3.5 w-3.5" />
-                                </button>
+                                <CopyIconButton
+                                  value={entry.value}
+                                  label={`字段 ${entry.field} 值`}
+                                  toastText={`已复制字段「${entry.field}」的值`}
+                                  onNotify={onNotify}
+                                  size="xs"
+                                  className="hover:bg-sunken hover:text-accent-fg"
+                                />
                                 {!conn.readOnly && (
                                   <>
                                     <button
@@ -1704,7 +1714,7 @@ export default function RedisKeyDetailTab({
             </div>
           </div>
         ) : keyType === 'list' ? (
-          /* ================= LIST ================= */
+          /* 列表 */
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line bg-surface-2 px-3.5">
               <span className="text-xs font-semibold text-fg">
@@ -1753,9 +1763,9 @@ export default function RedisKeyDetailTab({
 
             {addFormOpen && !conn.readOnly && (
               <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-bg px-3.5 py-2">
-                <span className="font-mono-code shrink-0 rounded bg-accent-soft px-1.5 py-0.5 text-xs font-semibold text-accent-fg">
+                <Badge tone="accent" mono>
                   {listPushSide === 'left' ? 'LPUSH' : 'RPUSH'}
-                </span>
+                </Badge>
                 <input
                   type="text"
                   aria-label="新增列表元素值"
@@ -1793,7 +1803,7 @@ export default function RedisKeyDetailTab({
 
             <div className="min-h-0 flex-1 overflow-auto bg-surface">
               <table className="w-full border-collapse text-left text-xs">
-                <thead className="sticky top-0 z-10 border-b border-line bg-surface-2 text-xs font-semibold text-fg-3">
+                <thead className="dv-thead-sticky sticky top-0 z-10 bg-surface-2 text-xs font-semibold text-fg-3">
                   <tr>
                     <th className="w-16 border-r border-line px-3 py-2 text-center">#</th>
                     <th className="border-r border-line px-3.5 py-2">Value</th>
@@ -1852,9 +1862,9 @@ export default function RedisKeyDetailTab({
                               <div className="group/cell flex items-center justify-between gap-2">
                                 <span className="font-mono-code flex min-w-0 items-center gap-1.5 truncate text-fg select-text">
                                   {preview.isJson && (
-                                    <span className="shrink-0 rounded bg-accent-soft px-1 py-0.5 text-caption font-semibold text-accent-fg">
+                                    <Badge tone="accent" mono className="h-[18px] px-1">
                                       JSON
-                                    </span>
+                                    </Badge>
                                   )}
                                   <span title={item.value} className="truncate">
                                     {preview.text || '（空字符串）'}
@@ -1894,17 +1904,14 @@ export default function RedisKeyDetailTab({
                               </div>
                             ) : (
                               <div className="inline-flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  aria-label={`复制索引 ${item.index} 值`}
-                                  title="复制值"
-                                  onClick={() =>
-                                    void copyWithNotify(item.value, '已复制元素内容', onNotify)
-                                  }
-                                  className="inline-flex h-6 w-6 items-center justify-center rounded text-fg-3 transition hover:bg-sunken hover:text-accent-fg"
-                                >
-                                  <Copy className="h-3.5 w-3.5" />
-                                </button>
+                                <CopyIconButton
+                                  value={item.value}
+                                  label={`索引 ${item.index} 值`}
+                                  toastText="已复制元素内容"
+                                  onNotify={onNotify}
+                                  size="xs"
+                                  className="hover:bg-sunken hover:text-accent-fg"
+                                />
                                 {!conn.readOnly && (
                                   <>
                                     <button
@@ -1965,7 +1972,7 @@ export default function RedisKeyDetailTab({
             </div>
           </div>
         ) : keyType === 'set' ? (
-          /* ================= SET ================= */
+          /* 集合 */
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line bg-surface-2 px-3.5">
               <div className="flex min-w-0 items-center gap-2">
@@ -2059,7 +2066,7 @@ export default function RedisKeyDetailTab({
 
             <div className="min-h-0 flex-1 overflow-auto bg-surface">
               <table className="w-full border-collapse text-left text-xs">
-                <thead className="sticky top-0 z-10 border-b border-line bg-surface-2 text-xs font-semibold text-fg-3">
+                <thead className="dv-thead-sticky sticky top-0 z-10 bg-surface-2 text-xs font-semibold text-fg-3">
                   <tr>
                     <th className="w-14 border-r border-line px-3 py-2 text-center">#</th>
                     <th className="border-r border-line px-3.5 py-2">Member</th>
@@ -2095,9 +2102,9 @@ export default function RedisKeyDetailTab({
                             <div className="group/cell flex items-center justify-between gap-2">
                               <span className="font-mono-code flex min-w-0 items-center gap-1.5 truncate text-fg select-text">
                                 {preview.isJson && (
-                                  <span className="shrink-0 rounded bg-accent-soft px-1 py-0.5 text-caption font-semibold text-accent-fg">
+                                  <Badge tone="accent" mono className="h-[18px] px-1">
                                     JSON
-                                  </span>
+                                  </Badge>
                                 )}
                                 <span title={member} className="truncate">
                                   {preview.text || '（空字符串）'}
@@ -2116,17 +2123,14 @@ export default function RedisKeyDetailTab({
                           </td>
                           <td className="px-3 py-1.5 text-right align-middle">
                             <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                aria-label="复制成员值"
-                                title="复制"
-                                onClick={() =>
-                                  void copyWithNotify(member, '已复制集合成员', onNotify)
-                                }
-                                className="inline-flex h-6 w-6 items-center justify-center rounded text-fg-3 transition hover:bg-sunken hover:text-accent-fg"
-                              >
-                                <Copy className="h-3.5 w-3.5" />
-                              </button>
+                              <CopyIconButton
+                                value={member}
+                                label="成员值"
+                                toastText="已复制集合成员"
+                                onNotify={onNotify}
+                                size="xs"
+                                className="hover:bg-sunken hover:text-accent-fg"
+                              />
                               {!conn.readOnly && (
                                 <button
                                   type="button"
@@ -2165,7 +2169,7 @@ export default function RedisKeyDetailTab({
             </div>
           </div>
         ) : keyType === 'zset' ? (
-          /* ================= ZSET ================= */
+          /* 有序集合 */
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line bg-surface-2 px-3.5">
               <div className="flex min-w-0 items-center gap-2">
@@ -2272,7 +2276,7 @@ export default function RedisKeyDetailTab({
 
             <div className="min-h-0 flex-1 overflow-auto bg-surface">
               <table className="w-full border-collapse text-left text-xs">
-                <thead className="sticky top-0 z-10 border-b border-line bg-surface-2 text-xs font-semibold text-fg-3">
+                <thead className="dv-thead-sticky sticky top-0 z-10 bg-surface-2 text-xs font-semibold text-fg-3">
                   <tr>
                     <th className="w-32 border-r border-line px-3.5 py-2">Score</th>
                     <th className="border-r border-line px-3.5 py-2">Member</th>
@@ -2333,9 +2337,9 @@ export default function RedisKeyDetailTab({
                             <div className="group/cell flex items-center justify-between gap-2">
                               <span className="font-mono-code flex min-w-0 items-center gap-1.5 truncate text-fg select-text">
                                 {preview.isJson && (
-                                  <span className="shrink-0 rounded bg-accent-soft px-1 py-0.5 text-caption font-semibold text-accent-fg">
+                                  <Badge tone="accent" mono className="h-[18px] px-1">
                                     JSON
-                                  </span>
+                                  </Badge>
                                 )}
                                 <span title={item.member} className="truncate">
                                   {preview.text || '（空字符串）'}
@@ -2374,17 +2378,14 @@ export default function RedisKeyDetailTab({
                               </div>
                             ) : (
                               <div className="inline-flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  aria-label="复制成员值"
-                                  title="复制成员"
-                                  onClick={() =>
-                                    void copyWithNotify(item.member, '已复制成员内容', onNotify)
-                                  }
-                                  className="inline-flex h-6 w-6 items-center justify-center rounded text-fg-3 transition hover:bg-sunken hover:text-accent-fg"
-                                >
-                                  <Copy className="h-3.5 w-3.5" />
-                                </button>
+                                <CopyIconButton
+                                  value={item.member}
+                                  label="成员值"
+                                  toastText="已复制成员内容"
+                                  onNotify={onNotify}
+                                  size="xs"
+                                  className="hover:bg-sunken hover:text-accent-fg"
+                                />
                                 {!conn.readOnly && (
                                   <>
                                     <button
@@ -2444,7 +2445,7 @@ export default function RedisKeyDetailTab({
             </div>
           </div>
         ) : (
-          /* ================= STREAM / OTHER ================= */
+          /* Stream / 其他 */
           <div className="flex flex-1 items-center justify-center bg-surface-2 p-6">
             <div className="dv-card max-w-md space-y-2 p-5 text-center">
               <div className="text-xs font-semibold text-fg">

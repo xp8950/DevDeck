@@ -54,11 +54,13 @@ import type {
   NotifyFn,
 } from '../../types';
 import { copyWithNotify, errorMessage } from '../../utils';
+import Badge from '../Badge';
 import InlineAlert from '../InlineAlert';
 import Modal from '../Modal';
 import Select from '../Select';
 import LatticeLoader from '../fx/LatticeLoader';
 import SpringCheck from '../fx/SpringCheck';
+import TopProgressBar from '../fx/TopProgressBar';
 import DBCellDrawer from './DBCellDrawer';
 
 export interface DBTableDataTabProps {
@@ -207,7 +209,7 @@ const TableDataGridBody = memo(function TableDataGridBody({
       {draftRows.map((draft) => (
         <tr
           key={draft.id}
-          className="bg-success-soft transition-colors hover:bg-success-soft"
+          className="dv-soft-success-hover bg-success-soft transition-colors"
         >
           <td className="sticky left-0 z-10 border-r border-line bg-success-soft px-1.5 py-1 text-center">
             <button
@@ -293,15 +295,15 @@ const TableDataGridBody = memo(function TableDataGridBody({
                             : '<双击填写>'}
                       </span>
                     ) : preview?.isNull ? (
-                      <span className="font-mono-code inline-flex h-[18px] items-center rounded-sm border border-line bg-sunken px-1.5 text-caption font-semibold text-fg-3">
+                      <Badge tone="neutral" mono className="h-[18px] px-1.5 text-fg-3">
                         NULL
-                      </span>
+                      </Badge>
                     ) : (
                       <span className="font-mono-code flex min-w-0 items-center gap-1.5 truncate text-xs text-success-fg">
                         {preview?.isJson && (
-                          <span className="shrink-0 rounded-sm border border-accent-border bg-accent-soft px-1 text-caption font-semibold leading-4 text-accent-fg">
+                          <Badge tone="accent" mono className="h-[18px] px-1">
                             JSON
-                          </span>
+                          </Badge>
                         )}
                         <span className="truncate">
                           {preview?.text === '' ? '""' : preview?.text}
@@ -358,20 +360,20 @@ const TableDataGridBody = memo(function TableDataGridBody({
             : checked
               ? 'bg-accent-soft'
               : idx % 2 === 1
-                ? 'bg-surface-2 hover:bg-surface-2'
-                : 'bg-surface hover:bg-surface-2';
+                ? 'bg-surface-2/70 hover:bg-accent-soft/40'
+                : 'bg-surface hover:bg-accent-soft/40';
 
           return (
-            <tr key={item.key} className={`transition-colors ${rowBg}`}>
+            <tr key={item.key} className={`group/row transition-colors ${rowBg}`}>
               <td
-                className={`sticky left-0 z-10 border-r border-line px-2.5 py-1 text-center ${
+                className={`sticky left-0 z-10 border-r border-line px-2.5 py-1 text-center transition-colors ${
                   markedDeleted
                     ? 'bg-danger-soft'
                     : checked
                       ? 'bg-accent-soft'
                       : idx % 2 === 1
-                        ? 'bg-surface-2'
-                        : 'bg-surface'
+                        ? 'bg-surface-2 group-hover/row:bg-[color-mix(in_srgb,var(--accent)_9%,var(--surface))]'
+                        : 'bg-surface group-hover/row:bg-[color-mix(in_srgb,var(--accent)_9%,var(--surface))]'
                 }`}
               >
                 {markedDeleted ? (
@@ -380,7 +382,7 @@ const TableDataGridBody = memo(function TableDataGridBody({
                     title="撤销删除此行"
                     aria-label="撤销删除此行"
                     onClick={() => onUndoDeleteRow(item.key)}
-                    className="inline-flex h-5 w-5 items-center justify-center rounded text-danger-fg transition hover:bg-danger-soft"
+                    className="dv-soft-danger-hover inline-flex h-5 w-5 items-center justify-center rounded-sm text-danger-fg transition"
                   >
                     <Undo2 className="h-3 w-3" />
                   </button>
@@ -486,9 +488,9 @@ const TableDataGridBody = memo(function TableDataGridBody({
                     ) : (
                       <div className="group/cell flex min-h-[22px] items-center justify-between gap-1.5">
                         {preview.isNull ? (
-                          <span className="font-mono-code inline-flex h-[18px] items-center rounded-sm border border-line/90 bg-sunken px-1.5 text-caption font-semibold text-fg-3">
+                          <Badge tone="neutral" mono className="h-[18px] px-1.5 text-fg-3">
                             NULL
-                          </span>
+                          </Badge>
                         ) : (
                           <span
                             onClick={
@@ -506,9 +508,9 @@ const TableDataGridBody = memo(function TableDataGridBody({
                             }`}
                           >
                             {preview.isJson && (
-                              <span className="shrink-0 rounded-sm border border-accent-border bg-accent-soft px-1 text-caption font-semibold leading-4 text-accent-fg">
+                              <Badge tone="accent" mono className="h-[18px] px-1">
                                 JSON
-                              </span>
+                              </Badge>
                             )}
                             <span className="truncate">{preview.text}</span>
                           </span>
@@ -662,18 +664,17 @@ const TableDataGrid = memo(function TableDataGrid({
                 <button
                   type="button"
                   onClick={() => onToggleSort(col.name)}
-                  className={`group flex h-8 w-full items-center justify-between gap-2 px-2.5 pr-3 text-left transition hover:bg-sunken ${
-                    sorted ? 'bg-accent-soft text-accent-fg' : ''
+                  className={`group flex h-8 w-full items-center justify-between gap-2 px-2.5 pr-3 text-left transition ${
+                    sorted ? 'dv-soft-accent-hover bg-accent-soft text-accent-fg' : 'hover:bg-sunken'
                   }`}
                 >
                   <span className="flex min-w-0 items-center gap-1.5">
                     {isPk && (
-                      <span
-                        title="主键列 (Primary Key)"
-                        className="font-mono-code inline-flex h-4 shrink-0 items-center gap-0.5 rounded-sm border border-warning-border bg-warning-soft px-1 text-caption font-semibold leading-none text-warning-fg"
-                      >
-                        <KeyRound className="h-2.5 w-2.5" />
-                        PK
+                      <span title="主键列 (Primary Key)" className="inline-flex shrink-0">
+                        <Badge tone="warning" mono className="h-4 px-1">
+                          <KeyRound className="mr-0.5 h-2.5 w-2.5" />
+                          PK
+                        </Badge>
                       </span>
                     )}
                     <span className="font-mono-code truncate text-xs font-semibold">
@@ -1724,19 +1725,13 @@ export default function DBTableDataTab({
             <span className="inline-flex h-2 w-2 rounded-full bg-warning" />
             <span className="font-semibold">待提交变更：</span>
             {insertCount > 0 && (
-              <span className="rounded-sm border border-success-border bg-success-soft px-1.5 py-0.5 text-xs font-semibold text-success-fg">
-                新增 {insertCount} 行
-              </span>
+              <Badge tone="success">新增 {insertCount} 行</Badge>
             )}
             {updateCount > 0 && (
-              <span className="rounded-sm border border-accent-border bg-accent-soft px-1.5 py-0.5 text-xs font-semibold text-accent-fg">
-                修改 {updateCount} 行
-              </span>
+              <Badge tone="accent">修改 {updateCount} 行</Badge>
             )}
             {deleteCount > 0 && (
-              <span className="rounded-sm border border-danger-border bg-danger-soft px-1.5 py-0.5 text-xs font-semibold text-danger-fg">
-                删除 {deleteCount} 行
-              </span>
+              <Badge tone="danger">删除 {deleteCount} 行</Badge>
             )}
             {conn.readOnly && (
               <span className="text-xs font-medium text-danger-fg">
@@ -1787,49 +1782,52 @@ export default function DBTableDataTab({
       )}
 
       {/* 高密度数据网格主体（React.memo 隔离，输入 WHERE 零重渲染） */}
-      <div className="min-h-0 flex-1 overflow-auto">
-        {loading && !result ? (
-          <div className="flex h-full items-center justify-center gap-2.5 text-xs text-fg-3">
-            <LatticeLoader />
-            <span>正在加载 {table} 数据…</span>
-          </div>
-        ) : !result || columns.length === 0 ? (
-          <div className="flex h-full items-center justify-center text-xs text-fg-3">
-            {error ? '查询未返回结果，请检查 WHERE 条件或重试' : '暂无列元数据'}
-          </div>
-        ) : (
-          <TableDataGrid
-            scopeKey={scopeKey}
-            columns={columns}
-            pkSet={pkSet}
-            orderBy={effectiveQuery.orderBy}
-            orderDir={effectiveQuery.orderDir}
-            allPageSelected={allPageSelected}
-            somePageSelected={somePageSelected}
-            preparedRows={preparedRows}
-            draftRows={draftRows}
-            rowUpdates={rowUpdates}
-            deletedRows={deletedRows}
-            selectedKeys={selectedKeys}
-            editingCell={editingCell}
-            editInputRef={editInputRef}
-            canMutate={canMutate}
-            canEditExistingRows={canEditExistingRows}
-            appliedWhere={effectiveQuery.appliedWhere}
-            onToggleSelectAll={toggleSelectAll}
-            onToggleSort={handleToggleSort}
-            onToggleRowSelect={toggleRowSelect}
-            onUndoDeleteRow={handleUndoDeleteRow}
-            onRemoveDraftRow={handleRemoveDraftRow}
-            onStartEditDraft={handleStartEditDraft}
-            onStartEditExisting={handleStartEditExisting}
-            onChangeEditText={handleChangeEditText}
-            onCommitEdit={handleCommitEdit}
-            onCancelEdit={handleCancelEdit}
-            onTabMoveEdit={handleTabMoveEdit}
-            onOpenDrawer={handleOpenDrawer}
-          />
-        )}
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        <TopProgressBar visible={loading && result !== null} ariaLabel="正在刷新表数据" />
+        <div className="min-h-0 flex-1 overflow-auto">
+          {loading && !result ? (
+            <div className="flex h-full items-center justify-center gap-2.5 text-xs text-fg-3">
+              <LatticeLoader />
+              <span>正在加载 {table} 数据…</span>
+            </div>
+          ) : !result || columns.length === 0 ? (
+            <div className="flex h-full items-center justify-center text-xs text-fg-3">
+              {error ? '查询未返回结果，请检查 WHERE 条件或重试' : '暂无列元数据'}
+            </div>
+          ) : (
+            <TableDataGrid
+              scopeKey={scopeKey}
+              columns={columns}
+              pkSet={pkSet}
+              orderBy={effectiveQuery.orderBy}
+              orderDir={effectiveQuery.orderDir}
+              allPageSelected={allPageSelected}
+              somePageSelected={somePageSelected}
+              preparedRows={preparedRows}
+              draftRows={draftRows}
+              rowUpdates={rowUpdates}
+              deletedRows={deletedRows}
+              selectedKeys={selectedKeys}
+              editingCell={editingCell}
+              editInputRef={editInputRef}
+              canMutate={canMutate}
+              canEditExistingRows={canEditExistingRows}
+              appliedWhere={effectiveQuery.appliedWhere}
+              onToggleSelectAll={toggleSelectAll}
+              onToggleSort={handleToggleSort}
+              onToggleRowSelect={toggleRowSelect}
+              onUndoDeleteRow={handleUndoDeleteRow}
+              onRemoveDraftRow={handleRemoveDraftRow}
+              onStartEditDraft={handleStartEditDraft}
+              onStartEditExisting={handleStartEditExisting}
+              onChangeEditText={handleChangeEditText}
+              onCommitEdit={handleCommitEdit}
+              onCancelEdit={handleCancelEdit}
+              onTabMoveEdit={handleTabMoveEdit}
+              onOpenDrawer={handleOpenDrawer}
+            />
+          )}
+        </div>
       </div>
 
       {/* 底部状态与分页控制栏（40px 高度，与侧边栏 SSH 终端底栏严格齐平） */}

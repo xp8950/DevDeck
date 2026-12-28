@@ -60,7 +60,6 @@ func (pm *PoolManager) ExecuteCommand(ctx context.Context, serverID, connID stri
 	if cls.IsDangerous && !in.ConfirmDangerous {
 		return RedisExecResult{}, &DangerousCommandError{
 			Message: cls.DangerReason,
-			Command: trimmedCmd,
 		}
 	}
 

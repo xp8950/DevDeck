@@ -10,11 +10,7 @@ interface AnimatedListProps {
   children: ReactNode;
 }
 
-/**
- * React Bits Animated List 容器：
- * - 使用 offsetTop/offsetHeight + GPU translate3d 实现零抖动滑动选中态
- * - 子项搭配 AnimatedListItem 自动获得柔和弹簧入场（respects off/reduced-motion）
- */
+/** 带滑动选中态与弹簧入场的列表容器。 */
 export function AnimatedList({
   activeIndex = -1,
   indicatorClassName = 'rounded-md bg-surface shadow-xs ring-1 ring-inset ring-accent-border',

@@ -8,12 +8,7 @@ interface Props {
   disabled?: boolean;
 }
 
-/**
- * React Bits Squish Switch（速度感拉伸挤压弹簧开关）：
- * - 切换瞬间滑块沿运动方向微拉伸、触边轻挤压回弹
- * - 关闭 bg-line-strong，开启 bg-accent-solid，白色滑块 + 立体阴影
- * - off 模式与 prefers-reduced-motion 自动退化为干净静态位移
- */
+/** 带拉伸挤压反馈的弹簧开关（off/减弱动态下静态位移）。 */
 export default function ToggleSwitch({ checked, onChange, ariaLabel, disabled = false }: Props) {
   const { enabled, isVivid } = useFxLevel();
   const [squishing, setSquishing] = useState<'right' | 'left' | null>(null);

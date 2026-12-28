@@ -7,7 +7,7 @@
 **轻量、免 Agent、运行在 Windows 本地的开发者远程服务与容器排查工作台**
 
 <p>
-  <a href="https://github.com/xp8950/DevDeck/blob/main/VERSION"><img src="https://img.shields.io/badge/version-0.2.0-2563EB?style=flat-square" alt="Version" /></a>
+  <a href="https://github.com/xp8950/DevDeck/blob/main/VERSION"><img src="https://img.shields.io/badge/version-0.2.1-2563EB?style=flat-square" alt="Version" /></a>
   <img src="https://img.shields.io/badge/Go-1.26.3-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go" />
   <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=0F172A" alt="React 19" />
   <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows x64" />
@@ -84,7 +84,7 @@
 
 ### 方式一：安装 Windows 客户端（推荐）
 
-从 [Releases](https://github.com/xp8950/DevDeck/releases) 下载或按下方步骤自行构建 `DevDeck-Setup-0.2.0.exe`：
+从 [Releases](https://github.com/xp8950/DevDeck/releases) 下载或按下方步骤自行构建 `DevDeck-Setup-0.2.1.exe`：
 
 - 默认安装到当前用户目录，**无需管理员权限**，可选创建桌面快捷方式。
 - 交互卸载时默认询问是否保留 `%AppData%\DevDeck\` 中的加密凭据、AI 配置与历史工作流数据。
@@ -168,7 +168,7 @@ pnpm --dir .\web run build
 .\scripts\build-installer.ps1
 ```
 
-产物输出在 `dist\DevDeck-Setup-0.2.0.exe`。升级版本号只需修改根目录 [VERSION](VERSION)，脚本会自动同步至 `web/package.json`、Go 编译期元数据、Windows 文件属性与安装包名称。
+产物输出在 `dist\DevDeck-Setup-0.2.1.exe`。升级版本号只需修改根目录 [VERSION](VERSION)，脚本会自动同步至 `web/package.json`、Go 编译期元数据、Windows 文件属性与安装包名称。
 
 ---
 
@@ -206,6 +206,7 @@ installer/           Inno Setup 中文安装脚本
 - [x] **v0.1.1** 新增总览宿主机实时监控（CPU / Load / RAM / Swap / Disk / Uptime）、终端自定义快捷命令库与 `Ctrl+F` 搜索、SFTP 置顶书签、可视化 `chmod` 与嵌套文件夹点击/拖拽上传、SSH 指纹一键重置、只读工作流定时自动巡检与 Git 快照去重、流式日志去噪与多轮 AI 排障对话
 - [x] **v0.1.2** 新增三协议 AI SSE 流式输出与停止生成、容器实时日志直连 AI 诊断侧栏、SSH 本地端口转发与顶栏活跃隧道胶囊、总览 Top 高占进程与监听端口速查抽屉、SFTP 文件夹/多选流式 `.tar.gz` 下载与 `.zip/.tar.gz` 在线安全解压、文件/文件夹统一混合多选上传及高辨识度导航图标
 - [x] **v0.2.0** 升级 CloudWeGo Eino 多协议模型底座与 8 工具只读 ReAct 诊断 Agent（带单行折叠核查证据条）、新增 SSH 跳板机（ProxyJump）双跳穿透与主机配置一键克隆、Compose YAML 在线编辑/拉取更新/下线与按栈聚合日志排查闭环、MySQL / Redis 数据库工作台（SSH / ProxyJump 隧道直连、Docker 容器自动识别、AES-256-GCM 凭据加密、只读安全锁与 SQL / Redis 控制台）、SSH 通道优先级限流与多容器日志墙指数退避重连、全站统一五色品牌设计与 React Bits 视觉交互体系，以及 GitHub Actions CI / Windows 安装包自动发布
+- [x] **v0.2.1** 新增 Windows 11 原生无边框 WebView2 桌面外壳与一体化标题栏、8 位 AI 娘交互桌面宠物、工作流 Git 运行环境与版本四级锚定（分支/镜像时间回溯与环境错位告警）、日志堆栈与业务 Logger 只读源码弹窗预览及本地 IDE 一键跳转、Eino ReAct 新增仓库只读源码检索工具与零参数流式调用修复、全站 UI / 提示框对齐精修及全仓中文注释瘦身
 - [ ] 支持 SSH Agent / 证书认证等更多登录方式
 - [ ] 工作流异常激增阈值本地系统通知
 - [ ] 中英文界面切换（i18n）

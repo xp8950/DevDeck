@@ -110,7 +110,7 @@ export default function Modal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay)] p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay)] p-4 backdrop-blur-[4px]"
       onDragEnter={(e) => e.stopPropagation()}
       onDragOver={(e) => e.stopPropagation()}
       onDragLeave={(e) => e.stopPropagation()}
@@ -132,7 +132,9 @@ export default function Modal({
       >
         <div
           ref={headerRef}
-          className="flex shrink-0 items-center justify-between gap-3 border-b border-line bg-surface px-5 py-4"
+          className={`flex shrink-0 items-center justify-between gap-3 border-b border-line px-5 py-4 ${
+            isVivid ? 'bg-transparent' : 'bg-surface'
+          }`}
         >
           <div className="flex min-w-0 flex-1 items-center gap-3">
             {icon && (

@@ -28,6 +28,9 @@
           root.dataset.fx = reduced ? 'off' : fx;
           var meta = document.querySelector('meta[name="theme-color"]');
           if (meta) meta.setAttribute('content', dark ? '#0B0C0F' : '#F6F7F9');
+          if (window.__devdeckDesktop && window.chrome && window.chrome.webview) {
+            window.chrome.webview.postMessage(dark ? 'win:theme:dark' : 'win:theme:light');
+          }
         } catch (_) {}
       })();
     </script>

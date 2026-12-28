@@ -65,8 +65,7 @@ func IsReadOnly(err error) bool {
 
 // DangerousSQLError 表示高危 SQL 需二次确认（映射为 HTTP 409 dangerous_sql）。
 type DangerousSQLError struct {
-	Message   string
-	Statement string
+	Message string
 }
 
 func (e *DangerousSQLError) Error() string { return e.Message }
@@ -97,9 +96,6 @@ type DBTestResult struct {
 	LatencyMs       int64  `json:"latencyMs"`
 }
 
-// CustomDialFunc 允许单元测试注入自定义传输拨号器（替代本机或 SSH 远程拨号）。
-type CustomDialFunc func(ctx context.Context, serverID, addr string) (net.Conn, error)
-
 type poolKey struct {
 	serverID string
 	connID   string
@@ -118,10 +114,8 @@ type poolGenSnapshot struct {
 
 // PoolManager 按 (serverID, connID) 缓存有界 *sql.DB 连接池，并通过 SSH 隧道透明转发远端数据库流量。
 type PoolManager struct {
-	mgr                  *docker.Manager
-	store                *store.Store
-	customDial           CustomDialFunc
-	afterOpenHookForTest func()
+	mgr   *docker.Manager
+	store *store.Store
 
 	mu         sync.Mutex
 	closed     bool
@@ -150,13 +144,6 @@ func (pm *PoolManager) snapshotGenLocked(key poolKey) poolGenSnapshot {
 	}
 }
 
-// SetCustomDialForTest 在单元测试中覆盖底层 TCP/SSH 拨号逻辑。
-func (pm *PoolManager) SetCustomDialForTest(fn CustomDialFunc) {
-	pm.mu.Lock()
-	pm.customDial = fn
-	pm.mu.Unlock()
-}
-
 func connFingerprint(cfg store.DBConnConfig) string {
 	return fmt.Sprintf("%s|%d|%s|%s|%s|%s",
 		strings.ToLower(strings.TrimSpace(cfg.Host)),
@@ -169,12 +156,6 @@ func connFingerprint(cfg store.DBConnConfig) string {
 }
 
 func (pm *PoolManager) dialEndpoint(ctx context.Context, serverID, addr string) (net.Conn, error) {
-	pm.mu.Lock()
-	custom := pm.customDial
-	pm.mu.Unlock()
-	if custom != nil {
-		return custom(ctx, serverID, addr)
-	}
 	if serverID == "" || serverID == docker.LocalServerID {
 		var d net.Dialer
 		return d.DialContext(ctx, "tcp", addr)
@@ -318,7 +299,6 @@ func (pm *PoolManager) getConnAndPool(ctx context.Context, serverID, connID stri
 			pm.connGens[key]++
 			snap = pm.snapshotGenLocked(key)
 		}
-		hook := pm.afterOpenHookForTest
 		pm.mu.Unlock()
 		if stale != nil {
 			_ = stale.Close()
@@ -327,9 +307,6 @@ func (pm *PoolManager) getConnAndPool(ctx context.Context, serverID, connID stri
 		db, err := pm.openSQLDB(serverID, cfg, "")
 		if err != nil {
 			return store.DBConnConfig{}, nil, err
-		}
-		if hook != nil {
-			hook()
 		}
 
 		pm.mu.Lock()

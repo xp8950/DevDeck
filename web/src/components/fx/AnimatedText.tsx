@@ -1,19 +1,5 @@
-/**
- * Adapted from React Bits — Count Up / Counter
- * Source: https://reactbits.dev/text-animations/count-up
- *         https://reactbits.dev/components/counter
- * Smooth rolling odometer digits with optional comma separators and unit abbreviation.
- * Instantly renders final value when fx level is "off" or reduced-motion is active.
- */
+/** 滚动数字计数器（off/减弱动态模式下直接显示终值）。 */
 import { useFxLevel } from './useFxLevel';
-
-export function RiseText({ text, className = '' }: { text: string; className?: string }) {
-  return (
-    <span key={text} className={`dv-rise-in inline-block ${className}`}>
-      {text}
-    </span>
-  );
-}
 
 const DIGITS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
@@ -59,37 +45,43 @@ export function Counter({
   }
 
   const chars = text.split('');
+  const ariaValue = `${text}${suffix}`;
   return (
-    <span className={`inline-flex items-center tabular-nums leading-none ${className}`}>
-      {chars.map((ch, idx) => {
-        const isDigit = ch >= '0' && ch <= '9';
-        if (!isDigit) {
+    <span
+      aria-label={ariaValue}
+      className={`inline-flex items-center tabular-nums leading-none ${className}`}
+    >
+      <span aria-hidden="true" className="inline-flex items-center leading-none">
+        {chars.map((ch, idx) => {
+          const isDigit = ch >= '0' && ch <= '9';
+          if (!isDigit) {
+            return (
+              <span key={`sep-${chars.length - idx}`} className="inline-block leading-[1.06]">
+                {ch}
+              </span>
+            );
+          }
+          const digit = Number(ch);
           return (
-            <span key={`sep-${chars.length - idx}`} className="inline-block leading-[1.06]">
-              {ch}
+            <span
+              key={`pos-${chars.length - idx}`}
+              className="relative inline-block h-[1.06em] overflow-hidden align-middle"
+            >
+              <span
+                style={{ transform: `translate3d(0, ${-digit * 10}%, 0)` }}
+                className="flex flex-col transition-transform duration-[600ms] ease-[cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none"
+              >
+                {DIGITS.map((d) => (
+                  <span key={d} className="block h-[1.06em] leading-[1.06em]">
+                    {d}
+                  </span>
+                ))}
+              </span>
             </span>
           );
-        }
-        const digit = Number(ch);
-        return (
-          <span
-            key={`pos-${chars.length - idx}`}
-            className="relative inline-block h-[1.06em] overflow-hidden align-middle"
-          >
-            <span
-              style={{ transform: `translate3d(0, ${-digit * 10}%, 0)` }}
-              className="flex flex-col transition-transform duration-[600ms] ease-[cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none"
-            >
-              {DIGITS.map((d) => (
-                <span key={d} className="block h-[1.06em] leading-[1.06em]">
-                  {d}
-                </span>
-              ))}
-            </span>
-          </span>
-        );
-      })}
-      {suffix && <span className="ml-[0.06em] inline-flex items-center leading-none">{suffix}</span>}
+        })}
+        {suffix && <span className="ml-[0.06em] inline-flex items-center leading-none">{suffix}</span>}
+      </span>
     </span>
   );
 }

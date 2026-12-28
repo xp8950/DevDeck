@@ -43,11 +43,11 @@ export default function DisconnectedState({
             <Suspense fallback={null}>
               <Radar state="scanning" size={280} className="absolute inset-0" />
             </Suspense>
-            <div className="relative z-10 flex flex-col items-center gap-3 rounded-xl border border-line bg-surface/90 px-6 py-4 shadow-sm backdrop-blur-sm">
-              <LatticeLoader />
-              <span className="text-xs font-medium text-fg-2">
-                正在连接{isLocal ? '本机 Docker 引擎' : '远程 SSH 主机'}…
-              </span>
+            <div className="relative z-10 flex flex-col items-center gap-2 rounded-xl border border-line bg-surface/90 px-6 py-4 shadow-sm backdrop-blur-sm">
+              <LatticeLoader
+                showTimer
+                label={`正在连接${isLocal ? '本机 Docker 引擎' : '远程 SSH 主机'}…`}
+              />
             </div>
           </div>
         </div>
@@ -61,7 +61,7 @@ export default function DisconnectedState({
     (isHostKeyAlert ? (
       <ShieldAlert className="h-5 w-5" />
     ) : (
-      <StatusMark variant="error" className="h-5 w-5" />
+      <StatusMark status="failed" size={20} />
     ));
   const resolvedTag = tagLabel ?? (isLocal ? 'PIPE 未连接' : 'SSH 未连接');
   const resolvedTitle = title ?? (isLocal ? '本机未连接 Docker 引擎' : '当前远程主机未连接');
@@ -79,7 +79,7 @@ export default function DisconnectedState({
           className={`mx-auto mb-3.5 flex h-10 w-10 items-center justify-center rounded-lg border ${
             isHostKeyAlert
               ? 'border-danger-border bg-danger-soft text-danger-fg'
-              : 'border-danger-border bg-danger-soft text-danger-fg'
+              : 'border-line bg-surface-2 text-fg-2'
           }`}
         >
           {resolvedIcon}

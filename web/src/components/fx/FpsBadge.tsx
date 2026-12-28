@@ -48,7 +48,7 @@ export default function FpsBadge() {
     <span
       ref={ref}
       title="实时前端渲染帧率"
-      className="font-mono-code inline-flex h-7 shrink-0 items-center rounded-sm border border-line bg-surface-2 px-2 text-caption font-medium tracking-tight text-fg-2"
+      className="font-mono-code inline-flex h-8 shrink-0 items-center rounded-md border border-line bg-surface-2 px-2.5 text-xs font-medium leading-none tracking-tight text-fg-2"
     >
       -- FPS
     </span>

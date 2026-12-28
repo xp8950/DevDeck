@@ -270,7 +270,7 @@ func parsePortsSection(lines []string, pidToHex map[int]string, byID, byHostPort
 			pid       int
 		)
 		if mode == "NETSTAT" {
-			// netstat -tulpn: Proto Recv-Q Send-Q Local Foreign [State] PID/Program
+			// netstat -tulpn 列序：协议 接收队列 发送队列 本地地址 远端地址 [状态] PID/进程
 			if len(fields) < 4 {
 				continue
 			}
@@ -305,7 +305,7 @@ func parsePortsSection(lines []string, pidToHex map[int]string, byID, byHostPort
 				}
 			}
 		} else {
-			// ss -tulpnH: Netid State Recv-Q Send-Q Local_Address:Port Peer_Address:Port [Process]
+			// ss -tulpnH 列序：协议 状态 接收队列 发送队列 本地地址:端口 远端地址:端口 [进程]
 			if len(fields) < 5 {
 				continue
 			}

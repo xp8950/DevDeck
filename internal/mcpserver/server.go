@@ -70,6 +70,13 @@ func sanitizeSnapshot(sn workflow.SnapshotRecord) workflow.SnapshotRecord {
 		sn.Commits[i].Author = logclean.Redact(sn.Commits[i].Author)
 		sn.Commits[i].Subject = logclean.Redact(sn.Commits[i].Subject)
 	}
+	sn.Meta.TargetRef = logclean.Redact(sn.Meta.TargetRef)
+	sn.Meta.LocalBranch = logclean.Redact(sn.Meta.LocalBranch)
+	sn.Meta.ContainerImage = logclean.Redact(sn.Meta.ContainerImage)
+	sn.Meta.ContainerEnv = logclean.Redact(sn.Meta.ContainerEnv)
+	for i := range sn.Meta.Warnings {
+		sn.Meta.Warnings[i] = logclean.Redact(sn.Meta.Warnings[i])
+	}
 	return sn
 }
 

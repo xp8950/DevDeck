@@ -292,8 +292,7 @@ func resolveEinoGeminiBase(rawBase, rawModel string) (baseOrigin, apiVer, cleanM
 	return baseOrigin, apiVer, cleanModel, originHost, extraQuery, nil
 }
 
-// NewEinoChatModel 基于字节跳动 CloudWeGo Eino / eino-ext 构建统一的强类型 ToolCallingChatModel，
-// 同时挂载 DevDeck 安全重定向守卫、自定义网关 URL 归一化与流式空闲超时监控。
+// NewEinoChatModel 基于 Eino 构建 ToolCallingChatModel，并挂载安全重定向、URL 归一化与空闲超时监控。
 func NewEinoChatModel(
 	ctx context.Context,
 	cfg store.AIConfig,

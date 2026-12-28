@@ -87,6 +87,11 @@ func ValidateDefinition(def Definition) ([]StepDef, error) {
 	if def.AutoIntervalMin > 0 && hasWriteSteps(def) {
 		return nil, errors.New("包含写操作步骤的工作流禁止开启自动巡检")
 	}
+	if tr := strings.TrimSpace(def.TargetRef); tr != "" {
+		if strings.HasPrefix(tr, "-") || strings.ContainsAny(tr, "\r\n\x00") || len([]rune(tr)) > 200 {
+			return nil, errors.New("目标代码分支/Tag 格式不合法")
+		}
+	}
 	byID := make(map[string]StepDef, len(def.Steps))
 	inDeg := make(map[string]int, len(def.Steps))
 	adj := make(map[string][]string, len(def.Steps))
@@ -219,6 +224,11 @@ func prepareWorkflowInput(in *WorkflowInput) (name, kind, repo, serverID, contai
 	if in.AutoIntervalMin != nil {
 		in.Definition.AutoIntervalMin = *in.AutoIntervalMin
 	}
+	if in.TargetRef != nil {
+		in.Definition.TargetRef = strings.TrimSpace(*in.TargetRef)
+	} else {
+		in.Definition.TargetRef = strings.TrimSpace(in.Definition.TargetRef)
+	}
 	if _, err = ValidateDefinition(in.Definition); err != nil {
 		return "", "", "", "", "", nil, err
 	}
@@ -236,6 +246,7 @@ func prepareWorkflowInput(in *WorkflowInput) (name, kind, repo, serverID, contai
 	}
 	in.Definition = Definition{
 		AutoIntervalMin: in.Definition.AutoIntervalMin,
+		TargetRef:       in.Definition.TargetRef,
 		Steps:           steps,
 		Edges:           edges,
 	}
@@ -262,6 +273,7 @@ func (s *Service) CreateWorkflow(ctx context.Context, in WorkflowInput) (Workflo
 		Name:            name,
 		ProjectKind:     kind,
 		RepoPath:        repo,
+		TargetRef:       in.Definition.TargetRef,
 		ServerID:        serverID,
 		ContainerName:   containerName,
 		AutoIntervalMin: in.Definition.AutoIntervalMin,
@@ -377,6 +389,7 @@ func scanWorkflow(sc rowScanner) (Workflow, error) {
 	if wf.Definition.Edges == nil {
 		wf.Definition.Edges = []EdgeDef{}
 	}
+	wf.TargetRef = strings.TrimSpace(wf.Definition.TargetRef)
 	wf.HasWriteSteps = hasWriteSteps(wf.Definition)
 	if !wf.HasWriteSteps && wf.Definition.AutoIntervalMin > 0 {
 		wf.AutoIntervalMin = wf.Definition.AutoIntervalMin
@@ -465,12 +478,12 @@ func (s *Service) ListSnapshots(ctx context.Context, workflowID string, limit in
 	var err error
 	if wfID := strings.TrimSpace(workflowID); wfID != "" {
 		rows, err = s.db.ReadDB().QueryContext(ctx, `
-			SELECT id, workflow_id, run_id, repo_path, branch, head_sha, prev_sha, dirty_count, diff_stat, commits_json, created_at
+			SELECT id, workflow_id, run_id, repo_path, branch, head_sha, prev_sha, dirty_count, diff_stat, commits_json, meta_json, created_at
 			FROM release_snapshots WHERE workflow_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?
 		`, wfID, limit)
 	} else {
 		rows, err = s.db.ReadDB().QueryContext(ctx, `
-			SELECT id, workflow_id, run_id, repo_path, branch, head_sha, prev_sha, dirty_count, diff_stat, commits_json, created_at
+			SELECT id, workflow_id, run_id, repo_path, branch, head_sha, prev_sha, dirty_count, diff_stat, commits_json, meta_json, created_at
 			FROM release_snapshots ORDER BY created_at DESC, rowid DESC LIMIT ?
 		`, limit)
 	}
@@ -497,12 +510,16 @@ type rowScanner interface {
 func scanSnapshot(sc rowScanner) (SnapshotRecord, error) {
 	var rec SnapshotRecord
 	var commitsRaw string
-	if err := sc.Scan(&rec.ID, &rec.WorkflowID, &rec.RunID, &rec.RepoPath, &rec.Branch, &rec.HeadSHA, &rec.PrevSHA, &rec.DirtyCount, &rec.DiffStat, &commitsRaw, &rec.CreatedAt); err != nil {
+	var metaRaw string
+	if err := sc.Scan(&rec.ID, &rec.WorkflowID, &rec.RunID, &rec.RepoPath, &rec.Branch, &rec.HeadSHA, &rec.PrevSHA, &rec.DirtyCount, &rec.DiffStat, &commitsRaw, &metaRaw, &rec.CreatedAt); err != nil {
 		return SnapshotRecord{}, err
 	}
 	_ = json.Unmarshal([]byte(commitsRaw), &rec.Commits)
 	if rec.Commits == nil {
 		rec.Commits = []gitops.CommitInfo{}
+	}
+	if metaRaw != "" {
+		_ = json.Unmarshal([]byte(metaRaw), &rec.Meta)
 	}
 	return rec, nil
 }
@@ -582,7 +599,7 @@ func (s *Service) GetRunDetail(ctx context.Context, runID string) (RunDetail, er
 	var snap *SnapshotRecord
 	if r.SnapshotID != "" {
 		rec, sErr := scanSnapshot(tx.QueryRowContext(ctx, `
-			SELECT id, workflow_id, run_id, repo_path, branch, head_sha, prev_sha, dirty_count, diff_stat, commits_json, created_at
+			SELECT id, workflow_id, run_id, repo_path, branch, head_sha, prev_sha, dirty_count, diff_stat, commits_json, meta_json, created_at
 			FROM release_snapshots WHERE id = ?
 		`, r.SnapshotID))
 		if sErr == nil {
@@ -600,27 +617,6 @@ func (s *Service) GetRunDetail(ctx context.Context, runID string) (RunDetail, er
 	return RunDetail{Run: r, Steps: steps, Snapshot: snap, Clusters: clusters}, nil
 }
 
-// GetRunClustersWithDiff 返回 runID 相对前次非空运行标记了新增 / 持续 / 已消退 / 激增状态的聚类。
-func (s *Service) GetRunClustersWithDiff(ctx context.Context, workflowID, runID string) ([]ClusterRecord, error) {
-	tx, err := s.db.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var curStarted string
-	var curRowID int64
-	if qErr := tx.QueryRowContext(ctx, `
-		SELECT started_at, rowid FROM workflow_runs WHERE id = ?
-	`, runID).Scan(&curStarted, &curRowID); qErr != nil {
-		if errors.Is(qErr, sql.ErrNoRows) {
-			return nil, ErrNotFound
-		}
-		return nil, qErr
-	}
-	return getRunClustersWithDiffTx(ctx, tx, workflowID, runID, curStarted, curRowID)
-}
-
 func getRunClustersWithDiffTx(ctx context.Context, tx *sql.Tx, workflowID, runID, curStarted string, curRowID int64) ([]ClusterRecord, error) {
 	cur, err := queryClustersByRunTx(ctx, tx, runID)
 	if err != nil {
@@ -629,10 +625,21 @@ func getRunClustersWithDiffTx(ctx context.Context, tx *sql.Tx, workflowID, runID
 
 	var prevRunID string
 	if curRowID > 0 {
+		// 对比基准取最近一次成功完成日志采集/清洗的运行（不跳过 0 报错的健康静默窗口，防止历史已恢复告警在后续运行中反复回显）。
 		err = tx.QueryRowContext(ctx, `
 			SELECT r.id FROM workflow_runs r
-			WHERE r.workflow_id = ? AND r.status != 'failed' AND (r.started_at, r.rowid) < (?, ?)
-			  AND EXISTS (SELECT 1 FROM error_clusters ec WHERE ec.run_id = r.id)
+			WHERE r.workflow_id = ? AND r.status = 'succeeded' AND (r.started_at, r.rowid) < (?, ?)
+			  AND (
+				EXISTS (SELECT 1 FROM step_runs sr WHERE sr.run_id = r.id AND sr.step_type = 'log_clean_cluster' AND sr.status = 'succeeded')
+				OR (
+				  EXISTS (SELECT 1 FROM step_runs sr WHERE sr.run_id = r.id AND sr.step_type = 'docker_log_collect' AND sr.status = 'succeeded')
+				  AND NOT EXISTS (SELECT 1 FROM step_runs sr WHERE sr.run_id = r.id AND sr.step_type = 'log_clean_cluster' AND sr.status != 'succeeded')
+				)
+				OR (
+				  NOT EXISTS (SELECT 1 FROM step_runs sr WHERE sr.run_id = r.id)
+				  AND EXISTS (SELECT 1 FROM error_clusters ec WHERE ec.run_id = r.id)
+				)
+			  )
 			ORDER BY r.started_at DESC, r.rowid DESC LIMIT 1
 		`, workflowID, curStarted, curRowID).Scan(&prevRunID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {

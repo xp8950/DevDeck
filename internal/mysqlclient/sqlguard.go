@@ -78,7 +78,7 @@ func isLineCommentDash(s string, i int) bool {
 }
 
 func isConditionalCommentStart(s string, i int) (int, bool) {
-	// Matches MySQL /*! ... */ or /*!50700 ... */ and MariaDB /*M! ... */ or /*M!100100 ... */
+	// 匹配 MySQL /*! ... */ 及 MariaDB /*M! ... */ 条件执行注释。
 	if i+2 >= len(s) || s[i] != '/' || s[i+1] != '*' {
 		return 0, false
 	}
@@ -94,7 +94,7 @@ func isConditionalCommentStart(s string, i int) (int, bool) {
 	} else {
 		return 0, false
 	}
-	// Optional 5-6 version digits right after '!'
+	// '!' 后可选跟 5~6 位版本号数字。
 	digits := 0
 	for pos+digits < len(s) && s[pos+digits] >= '0' && s[pos+digits] <= '9' && digits < 6 {
 		digits++
@@ -438,7 +438,7 @@ func hasTopLevelWhere(tokens []sqlToken, fromIdx int) bool {
 	baseDepth := tokens[fromIdx].depth
 	for i := fromIdx + 1; i < len(tokens); i++ {
 		if tokens[i].depth == baseDepth && tokens[i].kind == tokWord && tokens[i].upper == "WHERE" {
-			// Require at least one token after WHERE.
+			// WHERE 后至少需包含一个有效 token。
 			return i+1 < len(tokens)
 		}
 	}
@@ -488,7 +488,7 @@ func hasSelectLockingClause(tokens []sqlToken) bool {
 }
 
 func isMutatingExplain(tokens []sqlToken, fromIdx int) bool {
-	// EXPLAIN ANALYZE in MySQL 8.0.18+ actually executes the underlying query.
+	// MySQL 8.0.18+ 中 EXPLAIN ANALYZE 会实际执行底层语句。
 	hasAnalyze := false
 	for i := fromIdx + 1; i < len(tokens); i++ {
 		if tokens[i].kind != tokWord {
@@ -668,8 +668,7 @@ func ValidateWhereClause(where string) (string, error) {
 		return "", &BadInputError{Code: "invalid_where", Message: "WHERE 过滤条件包含非法空字节"}
 	}
 
-	// Reject any semicolon outside quotes/comments (including inside /*! ... */ conditional comments)
-	// as well as unclosed quotes/comments.
+	// 拦截引号与普通注释外（含 /*! ... */ 条件注释内）的分号及未闭合引号/注释。
 	inCondComment := false
 	i := 0
 	n := len(trimmed)
@@ -753,7 +752,7 @@ func ValidateWhereClause(where string) (string, error) {
 		return "", &BadInputError{Code: "invalid_where", Message: "WHERE 过滤条件中存在未闭合的条件块注释"}
 	}
 
-	// Strip optional leading "WHERE " keyword if user included it.
+	// 剥离用户输入的可选前导 "WHERE " 关键字。
 	if len(trimmed) > 5 && strings.EqualFold(trimmed[:5], "WHERE") && unicode.IsSpace(rune(trimmed[5])) {
 		trimmed = strings.TrimSpace(trimmed[5:])
 	}
@@ -765,7 +764,7 @@ func ValidateWhereClause(where string) (string, error) {
 	if hasSelectIntoFile(tokens) {
 		return "", &BadInputError{Code: "invalid_where", Message: "WHERE 过滤条件中禁止包含 INTO OUTFILE/DUMPFILE"}
 	}
-	// Block trailing UNION / INTO / FOR UPDATE / LOCK IN SHARE MODE / PROCEDURE ANALYSE at top level (depth 0).
+	// 拦截顶层（depth 0）的 UNION / INTO / 加锁子句及 PROCEDURE。
 	for idx, tk := range tokens {
 		if tk.depth != 0 || tk.kind != tokWord {
 			continue
@@ -791,7 +790,7 @@ func ValidateWhereClause(where string) (string, error) {
 			return "", &BadInputError{Code: "invalid_where", Message: "WHERE 过滤条件中禁止包含 PROCEDURE 子句"}
 		}
 	}
-	// Ensure unmatched closing paren at depth 0 cannot break out of outer WHERE (...).
+	// 防止多余的右括号跳出外层 WHERE (...) 包裹。
 	bal := 0
 	for _, tk := range tokens {
 		if tk.kind == tokPunct && tk.upper == "(" {

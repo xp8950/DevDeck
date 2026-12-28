@@ -5,6 +5,7 @@ import { useEscapeKey } from '../hooks/useEscapeKey';
 import type { ConfirmState } from '../confirmQueue';
 import AgentGateBadge from './fx/AgentGate';
 import HoldButton from './fx/HoldButton';
+import { useFxLevel } from './fx/useFxLevel';
 
 export type { ConfirmState };
 
@@ -18,6 +19,7 @@ const FOCUSABLE_SELECTOR =
 
 export default function ConfirmDialog({ state, onClose }: Props) {
   const titleId = useId();
+  const { isVivid } = useFxLevel();
   const dialogRef = useRef<HTMLDivElement>(null);
   const footerCancelRef = useRef<HTMLButtonElement>(null);
   const confirmBtnRef = useRef<HTMLButtonElement>(null);
@@ -103,7 +105,7 @@ export default function ConfirmDialog({ state, onClose }: Props) {
   const multiline = state.message.includes('\n');
   return createPortal(
     <div
-      className="fixed inset-0 z-[90] flex items-center justify-center bg-[var(--overlay)] p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[90] flex items-center justify-center bg-[var(--overlay)] p-4 backdrop-blur-[4px]"
       onDragEnter={(e) => e.stopPropagation()}
       onDragOver={(e) => e.stopPropagation()}
       onDragLeave={(e) => e.stopPropagation()}
@@ -119,9 +121,11 @@ export default function ConfirmDialog({ state, onClose }: Props) {
         aria-modal="true"
         aria-labelledby={titleId}
         onKeyDown={handleKeyDown}
-        className={`dv-modal-in w-full ${multiline ? 'max-w-lg' : 'max-w-sm'} overflow-hidden rounded-xl border border-line bg-surface shadow-lg focus:outline-none`}
+        className={`dv-modal-in w-full ${multiline ? 'max-w-lg' : 'max-w-sm'} overflow-hidden rounded-xl border border-line shadow-lg focus:outline-none ${
+          isVivid ? 'dv-glass-surface' : 'bg-surface'
+        }`}
       >
-        <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
+        <div className="flex items-center justify-between gap-3 border-b border-line px-5 py-4">
           <div className="flex items-center gap-3">
             <div
               className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md ${
@@ -138,7 +142,7 @@ export default function ConfirmDialog({ state, onClose }: Props) {
             type="button"
             aria-label="关闭确认框"
             onClick={cancel}
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-fg-3 transition hover:bg-surface-2 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-ring"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-fg-3 transition hover:bg-surface-2 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-ring"
           >
             <X className="h-4 w-4" />
           </button>
@@ -147,7 +151,11 @@ export default function ConfirmDialog({ state, onClose }: Props) {
         <div className="max-h-[55vh] overflow-y-auto px-5 py-4 text-sm leading-6 text-fg-2">
           <div className="whitespace-pre-line break-words">{state.message}</div>
         </div>
-        <div className="flex justify-end gap-2 border-t border-line bg-surface-2 px-5 py-3">
+        <div
+          className={`flex justify-end gap-2 border-t border-line px-5 py-3 ${
+            isVivid ? 'bg-surface-2/70' : 'bg-surface-2'
+          }`}
+        >
           <button ref={footerCancelRef} type="button" onClick={cancel} className="dv-btn-secondary">
             取消
           </button>

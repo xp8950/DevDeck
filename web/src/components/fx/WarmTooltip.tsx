@@ -23,11 +23,7 @@ interface WarmGroupCtx {
 
 const WarmTooltipContext = createContext<WarmGroupCtx | null>(null);
 
-/**
- * React Bits Warm Tooltip Group：
- * - 首个悬停触发等待 delayMs（默认 380ms）防误触
- * - 关闭后 warmWindowMs（默认 320ms）热窗内移至相邻工具栏图标时零延迟瞬开
- */
+/** 工具栏共享热窗 Tooltip 组：首显延时防误触，热窗内相邻瞬开。 */
 export function WarmTooltipGroup({
   delayMs = 380,
   warmWindowMs = 320,

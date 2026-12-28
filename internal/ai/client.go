@@ -1,5 +1,4 @@
-// Package ai 提供多格式 LLM 客户端（OpenAI、Anthropic Messages 与 Google Gemini 原生）、
-// 预设目录、纵深防御式提示词脱敏以及基于 SQLite 的分析历史持久化。
+// Package ai 提供多格式 LLM 客户端、预设目录、提示词脱敏、Eino ReAct 只读诊断智能体及 SQLite 对话历史持久化。
 package ai
 
 import (

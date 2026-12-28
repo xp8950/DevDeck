@@ -1,4 +1,4 @@
-// Package store 将加密后的远程 SSH 主机配置持久化到本地磁盘。
+// Package store 将加密后的 SSH 主机、数据库连接、AI 供应商与 MCP 配置持久化到本地磁盘。
 package store
 
 import (

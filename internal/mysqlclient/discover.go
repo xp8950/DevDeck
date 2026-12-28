@@ -153,7 +153,7 @@ func extractPublishedPort(ports []string, targetPrivatePort int) int {
 		if err != nil || n < 1 || n > 65535 {
 			continue
 		}
-		// Prefer IPv4 loopback / wildcard bindings first.
+		// 优先选择 IPv4 回环或通配地址绑定端口。
 		if hostPart == "127.0.0.1" || hostPart == "0.0.0.0" || hostPart == "" {
 			return n
 		}
@@ -406,7 +406,7 @@ func (pm *PoolManager) ConnectDiscoveredContainer(
 	creds := extractContainerCreds(serverID, detail)
 	saved := pm.store.ListDBConns(serverID)
 	if existingID := matchSavedConnForContainer(saved, detail, creds.host, creds.port); existingID != "" && strings.TrimSpace(opts.Name) == "" {
-		// Refresh endpoint in case container bridge IP changed after restart, and apply readOnly override if passed.
+		// 刷新连接地址（防止容器重启后网桥 IP 变更），并按需覆盖只读开关。
 		existingCfg, err := pm.store.GetDBConn(serverID, existingID)
 		if err == nil {
 			ro := existingCfg.ReadOnly

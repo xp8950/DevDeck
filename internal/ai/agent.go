@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"strings"
@@ -66,12 +67,40 @@ func toEinoMessages(req CompletionRequest, withToolGuide bool) []*schema.Message
 	return out
 }
 
-func makeStreamToolCallChecker(format, modelName string, baseURL ...string) func(ctx context.Context, sr *schema.StreamReader[*schema.Message]) (bool, error) {
-	lowerModel := strings.ToLower(strings.TrimSpace(modelName))
-	lowerURL := ""
-	if len(baseURL) > 0 {
-		lowerURL = strings.ToLower(strings.TrimSpace(baseURL[0]))
+// normalizeToolArguments 归一化模型流式工具调用参数。
+// eino-ext/claude 在流式解析 tool_use 时会将 "{}" 剥离为空串 ""，导致无参或全默认参数工具反序列化失败。
+func normalizeToolArguments(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "null" {
+		return "{}"
 	}
+	if json.Valid([]byte(s)) {
+		// 兼容部分模型把 JSON 对象二次编码成 JSON 字符串（如 "{\"container\":\"app\"}"）。
+		if s[0] == '"' {
+			var unwrapped string
+			if err := json.Unmarshal([]byte(s), &unwrapped); err == nil {
+				u := strings.TrimSpace(unwrapped)
+				if u == "" || u == "null" {
+					return "{}"
+				}
+				if strings.HasPrefix(u, "{") && json.Valid([]byte(u)) {
+					return u
+				}
+			}
+		}
+		return s
+	}
+	// 兼容流式分片拼接出多个空对象（如 "{}{}"）的情况。
+	compact := strings.NewReplacer(" ", "", "\t", "", "\r", "", "\n", "").Replace(s)
+	if compact != "" && strings.ReplaceAll(compact, "{}", "") == "" {
+		return "{}"
+	}
+	return s
+}
+
+func makeStreamToolCallChecker(format, modelName, baseURL string) func(ctx context.Context, sr *schema.StreamReader[*schema.Message]) (bool, error) {
+	lowerModel := strings.ToLower(strings.TrimSpace(modelName))
+	lowerURL := strings.ToLower(strings.TrimSpace(baseURL))
 	bufferPreamble := strings.EqualFold(strings.TrimSpace(format), store.AIFormatAnthropic) ||
 		strings.Contains(lowerModel, "claude") ||
 		strings.Contains(lowerModel, "anthropic") ||
@@ -123,8 +152,7 @@ func isToolUnsupportedError(err error) bool {
 		strings.Contains(lower, "400")
 }
 
-// RunDiagnosticStream 使用字节跳动 CloudWeGo Eino 的 ReAct Agent 驱动只读自动取证与增量流式输出；
-// 若当前未挂载工具源或目标模型不支持 Function/Tool Calling（如部分纯推理端点），自动无缝降级为标准流式补全。
+// RunDiagnosticStream 使用 Eino ReAct Agent 驱动只读自动取证与流式输出；未挂载工具或不支持工具调用时自动降级为 CompleteStream。
 func RunDiagnosticStream(
 	ctx context.Context,
 	cfg store.AIConfig,
@@ -159,8 +187,55 @@ func RunDiagnosticStream(
 
 	reactAgent, err := react.NewAgent(reqCtx, &react.AgentConfig{
 		ToolCallingModel: chatModel,
+		MessageModifier: func(_ context.Context, input []*schema.Message) []*schema.Message {
+			out := make([]*schema.Message, len(input))
+			for i, msg := range input {
+				if msg == nil || len(msg.ToolCalls) == 0 {
+					out[i] = msg
+					continue
+				}
+				cloned := *msg
+				cloned.ToolCalls = make([]schema.ToolCall, len(msg.ToolCalls))
+				for j, tc := range msg.ToolCalls {
+					norm := normalizeToolArguments(tc.Function.Arguments)
+					// 历史 tool_use 的 input 必须是合法 JSON 对象，避免 Anthropic/Gemini 二次序列化报错。
+					if !json.Valid([]byte(norm)) || !strings.HasPrefix(norm, "{") {
+						norm = "{}"
+					}
+					tc.Function.Arguments = norm
+					cloned.ToolCalls[j] = tc
+				}
+				out[i] = &cloned
+			}
+			return out
+		},
 		ToolsConfig: compose.ToolsNodeConfig{
 			Tools: einoTools,
+			ToolArgumentsHandler: func(_ context.Context, _, arguments string) (string, error) {
+				return normalizeToolArguments(arguments), nil
+			},
+			ToolCallMiddlewares: []compose.ToolMiddleware{
+				{
+					Invokable: func(next compose.InvokableToolEndpoint) compose.InvokableToolEndpoint {
+						return func(tCtx context.Context, in *compose.ToolInput) (*compose.ToolOutput, error) {
+							out, callErr := next(tCtx, in)
+							if callErr == nil || tCtx.Err() != nil {
+								return out, callErr
+							}
+							if strings.Contains(callErr.Error(), "failed to unmarshal arguments") {
+								tr.markStarted()
+								return &compose.ToolOutput{
+									Result: encodeRedactedToolJSON(map[string]any{
+										"ok":    false,
+										"error": "工具 " + in.Name + " 参数 JSON 解析失败，请按工具定义传入合法 JSON 对象（无参请传 {}）",
+									}, cfg.APIKey),
+								}, nil
+							}
+							return nil, callErr
+						}
+					},
+				},
+			},
 			UnknownToolsHandler: func(_ context.Context, name, _ string) (string, error) {
 				tr.markStarted()
 				return encodeRedactedToolJSON(map[string]any{

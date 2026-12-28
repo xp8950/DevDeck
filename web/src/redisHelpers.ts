@@ -213,7 +213,7 @@ const BLOCKED_REDIS_CMDS = new Set([
 ]);
 
 const READONLY_REDIS_CMDS = new Set([
-  // Connection & Server
+  // 连接与服务
   'PING',
   'ECHO',
   'TIME',
@@ -221,7 +221,7 @@ const READONLY_REDIS_CMDS = new Set([
   'LASTSAVE',
   'ROLE',
   'INFO',
-  // Keys (non-blocking)
+  // 键信息（非阻塞）
   'EXISTS',
   'TYPE',
   'TTL',
@@ -231,7 +231,7 @@ const READONLY_REDIS_CMDS = new Set([
   'SCAN',
   'RANDOMKEY',
   'DUMP',
-  // String
+  // 字符串
   'GET',
   'MGET',
   'STRLEN',
@@ -242,7 +242,7 @@ const READONLY_REDIS_CMDS = new Set([
   'BITPOS',
   'BITFIELD_RO',
   'LCS',
-  // Hash
+  // 哈希
   'HGET',
   'HMGET',
   'HGETALL',
@@ -253,12 +253,12 @@ const READONLY_REDIS_CMDS = new Set([
   'HSTRLEN',
   'HRANDFIELD',
   'HSCAN',
-  // List
+  // 列表
   'LLEN',
   'LRANGE',
   'LINDEX',
   'LPOS',
-  // Set
+  // 集合
   'SMEMBERS',
   'SCARD',
   'SISMEMBER',
@@ -269,7 +269,7 @@ const READONLY_REDIS_CMDS = new Set([
   'SDIFF',
   'SSCAN',
   'SINTERCARD',
-  // ZSet
+  // 有序集合
   'ZRANGE',
   'ZREVRANGE',
   'ZRANGEBYSCORE',
@@ -285,7 +285,7 @@ const READONLY_REDIS_CMDS = new Set([
   'ZREVRANK',
   'ZSCAN',
   'ZRANDMEMBER',
-  // HyperLogLog / Geo / Stream
+  // HyperLogLog / 地理空间 / 流
   'PFCOUNT',
   'GEOPOS',
   'GEODIST',

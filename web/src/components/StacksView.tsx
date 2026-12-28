@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  ChevronDown,
   ChevronRight,
   FileCode2,
   FolderSearch,
@@ -17,9 +16,14 @@ import {
 import { api } from '../api';
 import { useServerData } from '../hooks/useServerData';
 import type { ConfirmFn, ContainerAction, NotifyFn, StackSummary, Tab } from '../types';
-import { actionLabel, errorMessage, firstPortLabel, shortImage, stackRatioBadgeClass, stateBadge } from '../utils';
+import { actionLabel, errorMessage, firstPortLabel, shortImage, stateBadge } from '../utils';
+import Badge from './Badge';
 import DeployStackModal from './DeployStackModal';
 import DisconnectedState from './DisconnectedState';
+import EmptyState from './EmptyState';
+import { Counter } from './fx/AnimatedText';
+import LatticeLoader from './fx/LatticeLoader';
+import TopProgressBar from './fx/TopProgressBar';
 
 type StackBusyOp = ContainerAction | 'down';
 
@@ -173,13 +177,13 @@ export default function StacksView({
           <div>
             <h2 className="text-base font-semibold leading-tight tracking-tight text-fg">Compose 编排</h2>
             <div className="mt-1 flex items-center gap-3 text-caption leading-none tabular-nums text-fg-3">
-              <span>项目 <strong className="font-semibold text-fg">{stacks.length}</strong></span>
+              <span>项目 <strong className="font-semibold text-fg"><Counter value={stacks.length} /></strong></span>
               <span aria-hidden="true">·</span>
-              <span>容器 <strong className="font-semibold text-fg-2">{totalContainers}</strong></span>
+              <span>容器 <strong className="font-semibold text-fg-2"><Counter value={totalContainers} /></strong></span>
               {abnormalStackCount > 0 && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="text-danger-fg font-semibold">{abnormalStackCount} 异常</span>
+                  <span className="font-semibold text-danger-fg"><Counter value={abnormalStackCount} /> 异常</span>
                 </>
               )}
             </div>
@@ -214,23 +218,34 @@ export default function StacksView({
           />
         </div>
       ) : (
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <TopProgressBar visible={loading && stacks.length > 0} ariaLabel="正在刷新编排项目" />
         <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-5">
           {loading && stacks.length === 0 ? (
-            <div className="flex h-40 items-center justify-center gap-2 text-xs text-fg-3">
-              <Loader2 className="h-4 w-4 animate-spin text-accent-fg" />
-              正在读取 Compose 项目…
+            <div className="flex h-40 items-center justify-center text-xs text-fg-3">
+              <LatticeLoader label="正在读取 Compose 项目…" />
             </div>
           ) : stacks.length === 0 ? (
-            <div className="flex min-h-[280px] items-center justify-center py-6">
-              <div className="dv-card w-full max-w-md px-7 py-7 text-center">
-                <div className="mx-auto mb-3.5 flex h-11 w-11 items-center justify-center rounded-lg border border-line bg-bg text-accent-fg">
-                  <Layers className="h-5 w-5" />
-                </div>
-                <p className="text-base font-semibold tracking-tight text-fg">暂无 Compose 编排项目</p>
-                <p className="mt-1.5 text-xs leading-relaxed text-fg-3">
-                  点击右上角「部署 Compose」可直接通过 YAML 创建并启动服务栈。
-                </p>
-              </div>
+            <div className="flex min-h-[300px] items-center justify-center py-6">
+              <EmptyState
+                icon={<Layers className="h-5 w-5" />}
+                title="暂无 Compose 编排项目"
+                description="通过 Compose YAML 一键定义并启动多容器服务栈，支持在线编辑配置与聚合排查日志。"
+                tags={['YAML 编排', '多容器联动', '聚合日志']}
+                action={
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingStack(null);
+                      setDeployOpen(true);
+                    }}
+                    className="dv-btn-primary h-8 px-3.5 text-xs"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>部署 Compose</span>
+                  </button>
+                }
+              />
             </div>
           ) : (
             stacks.map((st) => {
@@ -243,6 +258,14 @@ export default function StacksView({
               const hasLogEligibleCtrs = ctrs.some(
                 (c) => c.state === 'running' || c.state === 'restarting' || c.abnormal,
               );
+              const ratioTone =
+                st.abnormal > 0
+                  ? 'danger'
+                  : st.total > 0 && st.running === st.total
+                    ? 'success'
+                    : st.running > 0
+                      ? 'warning'
+                      : 'neutral';
               return (
                 <div
                   key={st.name}
@@ -254,7 +277,7 @@ export default function StacksView({
                     focused ? 'ring-1 ring-inset ring-accent-border' : ''
                   }`}
                 >
-                  {/* 标题与路径独占左侧宽空间，按钮右侧整齐排列，彻底消灭 ass.../coll.../co... */}
+                  {/* 标题与路径独占左侧宽空间，按钮右侧整齐排列 */}
                   <div className="flex flex-col gap-2.5 border-b border-line bg-surface-2/40 px-4 py-3 xl:flex-row xl:items-center xl:justify-between">
                     <div className="min-w-0 flex-1">
                       <button
@@ -263,22 +286,20 @@ export default function StacksView({
                         onClick={() => setExpanded((cur) => ({ ...cur, [st.name]: !isOpen }))}
                         className="flex max-w-full items-center gap-2 text-left"
                       >
-                        {isOpen ? (
-                          <ChevronDown className="h-4 w-4 shrink-0 text-fg-3" />
-                        ) : (
-                          <ChevronRight className="h-4 w-4 shrink-0 text-fg-3" />
-                        )}
+                        <ChevronRight
+                          className={`h-4 w-4 shrink-0 text-fg-3 transition-transform duration-150 ${
+                            isOpen ? 'rotate-90' : ''
+                          }`}
+                        />
                         <Layers className="h-4 w-4 shrink-0 text-fg-3" />
                         <span className="truncate text-sm font-semibold text-fg">{st.name}</span>
-                        <span
-                          className={`tabular-nums shrink-0 rounded-sm px-1.5 py-0.5 text-caption font-medium leading-none ${stackRatioBadgeClass(st)}`}
-                        >
+                        <Badge tone={ratioTone} mono>
                           {st.running}/{st.total} 运行
-                        </span>
+                        </Badge>
                         {st.abnormal > 0 && (
-                          <span className="tabular-nums shrink-0 rounded-sm bg-danger-soft px-1.5 py-0.5 text-caption font-medium leading-none text-danger-fg ring-1 ring-inset ring-danger-border">
+                          <Badge tone="danger" mono>
                             {st.abnormal} 异常
-                          </span>
+                          </Badge>
                         )}
                       </button>
 
@@ -391,7 +412,7 @@ export default function StacksView({
                     </div>
                   </div>
 
-                  {/* React Bits Branched Menu 风格主干连线服务树 */}
+                  {/* 主干连线服务树：固定网格列对齐名称、镜像、端口、运行时长与操作 */}
                   {isOpen && (
                     <div className="relative pl-6">
                       <span
@@ -405,35 +426,47 @@ export default function StacksView({
                         return (
                           <div
                             key={c.id}
-                            className="relative flex items-center justify-between gap-3 py-2.5 pl-4 pr-4 text-xs transition-colors hover:bg-surface-2/60"
+                            className="relative grid grid-cols-[minmax(130px,1.25fr)_minmax(120px,1.15fr)_auto] items-center gap-3 py-2.5 pl-4 pr-4 text-xs transition-colors hover:bg-surface-2/60 sm:grid-cols-[minmax(140px,1.2fr)_minmax(130px,1.2fr)_88px_auto] md:grid-cols-[minmax(150px,1.2fr)_minmax(140px,1.2fr)_88px_136px_auto]"
                           >
                             <span
                               aria-hidden="true"
                               className="pointer-events-none absolute left-[-2px] top-1/2 h-px w-3.5 bg-fg/20"
                             />
-                            <div className="flex min-w-0 items-center gap-2.5">
+                            <div className="flex min-w-0 items-center gap-2">
                               <span className={`h-2 w-2 shrink-0 rounded-full ${badge.dot}`} />
                               <button
                                 type="button"
                                 onClick={() => onOpenContainer(c.id, 'logs')}
-                                title="查看实时日志"
-                                className="shrink-0 font-semibold text-fg hover:text-accent-fg hover:underline"
+                                title={`查看 ${c.name} 实时日志`}
+                                className="truncate text-left font-semibold text-fg hover:text-accent-fg hover:underline"
                               >
                                 {c.name}
                               </button>
-                              <span className="font-mono-code min-w-0 truncate rounded bg-sunken px-1.5 py-0.5 text-xs text-fg-2">
+                            </div>
+                            <div className="min-w-0">
+                              <span
+                                title={c.image}
+                                className="font-mono-code inline-block max-w-full truncate rounded-sm bg-sunken px-1.5 py-0.5 align-middle text-xs text-fg-2"
+                              >
                                 {shortImage(c.image)}
                               </span>
-                              {portChip && (
-                                <span className="font-mono-code hidden shrink-0 rounded bg-accent-soft px-1.5 py-0.5 text-xs text-accent-fg ring-1 ring-inset ring-accent-border sm:inline">
+                            </div>
+                            <div className="hidden min-w-0 sm:flex sm:items-center">
+                              {portChip ? (
+                                <Badge tone="accent" mono className="max-w-full truncate">
                                   {portChip}
-                                </span>
+                                </Badge>
+                              ) : (
+                                <span className="font-mono-code text-caption text-fg-3">—</span>
                               )}
                             </div>
-                            <div className="flex shrink-0 items-center gap-3">
-                              <span className="hidden whitespace-nowrap text-xs text-fg-3 md:inline">
-                                {c.status}
-                              </span>
+                            <span
+                              title={c.status}
+                              className="hidden truncate text-right text-xs text-fg-3 md:block"
+                            >
+                              {c.status}
+                            </span>
+                            <div className="flex justify-end">
                               <button
                                 type="button"
                                 disabled={c.state !== 'running'}
@@ -455,6 +488,7 @@ export default function StacksView({
               );
             })
           )}
+        </div>
         </div>
       )}
 

@@ -7,6 +7,16 @@ import (
 	"runtime"
 )
 
+// FocusExistingWindow 非 Windows 平台暂不接管原生窗口置顶。
+func FocusExistingWindow() bool {
+	return false
+}
+
+// RunAppWindow 非 Windows 平台默认回退至外部浏览器启动。
+func RunAppWindow(_ WindowConfig) (bool, error) {
+	return false, nil
+}
+
 // OpenAppWindow 使用平台默认的浏览器启动器打开 url。
 func OpenAppWindow(url string, _ bool) error {
 	var cmd *exec.Cmd

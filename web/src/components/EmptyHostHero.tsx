@@ -66,7 +66,7 @@ export default function EmptyHostHero({
   return (
     <BorderGlow
       introSweep
-      radius="var(--r-lg)"
+      radius="14px"
       intensity={0.95}
       className={`dv-view-in relative z-10 w-full ${maxWidthClass}`}
     >

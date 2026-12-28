@@ -15,7 +15,7 @@ export default function RefreshIconButton({ loading, disabled = false, label, on
       aria-label={label}
       title={label}
       onClick={onClick}
-      className="dv-btn-secondary w-8 px-0"
+      className="dv-btn-secondary h-8 w-8 px-0"
     >
       <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
     </button>

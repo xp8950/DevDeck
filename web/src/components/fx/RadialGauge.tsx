@@ -1,7 +1,4 @@
-/**
- * Adapted from React Bits — Radial Gauge (Micro)
- * Hairline SVG radial ring gauge with monochrome neutral default and subtle bloom on active state.
- */
+/** 细线 SVG 环形仪表盘（默认单色，激活态微发光）。 */
 import type { ReactNode } from 'react';
 import { useId } from 'react';
 import { useFxLevel } from './useFxLevel';

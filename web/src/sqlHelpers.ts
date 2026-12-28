@@ -122,9 +122,7 @@ interface SqlToken {
   depth: number;
 }
 
-/**
- * 感知单双引号、反引号、行注释（-- / #）、块注释及 MySQL 条件执行注释（/*! ... * /）的词法切分器。
- */
+/** 感知引号、反引号与注释（含 MySQL 条件注释）的词法切分器。 */
 function tokenizeMySQL(sql: string): SqlToken[][] {
   const statements: SqlToken[][] = [];
   let current: SqlToken[] = [];
@@ -421,9 +419,7 @@ function classifySingleStatement(tokens: readonly SqlToken[]): {
   return { isWrite: true, isDangerous: false };
 }
 
-/**
- * 前端引号/注释感知 SQL 预检：区分纯只读查询、普通写入语句与高危语句（无 WHERE 的 UPDATE/DELETE、DROP/TRUNCATE/ALTER/GRANT/REVOKE/SET GLOBAL）。
- */
+/** 前端 SQL 预检，区分只读查询、普通写入与高危语句。 */
 export function detectClientDangerousSql(sql: string): {
   isWrite: boolean;
   isDangerous: boolean;
@@ -583,10 +579,7 @@ function isJsonObjectOrArray(raw: string): boolean {
   }
 }
 
-/**
- * 格式化单元格单行预览：明确区分 NULL、JSON 对象/数组、布尔/数值及超长截断文本。
- * 对 >8KB 的大文本跳过 JSON.parse 与全量字符串替换，确保 60FPS 零卡顿渲染。
- */
+/** 格式化单元格单行预览，超 8KB 跳过完整 JSON 解析。 */
 export function formatCellPreview(
   val: DBCellValue,
   maxLen = 80,
@@ -661,10 +654,7 @@ export function formatCellEditDraft(value: unknown, columnType?: string): string
   return String(value);
 }
 
-/**
- * 将用户编辑后的草稿字符串按 MySQL 列类型安全强转为 DBCellValue：
- * 支持 tinyint(1)、整数（含超大 BIGINT 字符串保真）、浮点数、DECIMAL/NUMERIC 定点数保真、BIT、YEAR、BOOL/BOOLEAN 及 JSON/普通文本。
- */
+/** 按 MySQL 列类型将草稿字符串安全转换为 DBCellValue。 */
 export function coerceCellDraftValue(
   raw: string,
   originalValue: unknown,
@@ -779,9 +769,7 @@ function escapeMySQLValue(val: DBCellValue): string {
   return `'${escaped}'`;
 }
 
-/**
- * 将单行数据构造为安全的 MySQL INSERT 语句（反引号转义表名/列名，安全转义单引号、反斜杠、控制字符、NULL、数值与布尔值）。
- */
+/** 将单行数据构造成转义后的 MySQL INSERT 语句。 */
 export function buildRowInsertSql(
   table: string,
   columns: readonly string[],

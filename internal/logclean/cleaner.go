@@ -47,11 +47,6 @@ type CleanStats struct {
 	LastEventTS  string `json:"lastEventTs,omitempty"`
 }
 
-// DroppedTotal 返回本阶段被过滤的总行数。
-func (s CleanStats) DroppedTotal() int {
-	return s.DroppedDebug + s.DroppedBlank + s.DroppedNoise
-}
-
 // StreamFilter 在流式拉取容器原始日志时即时跳过空行、PEM 块及 DEBUG 行（含跟随 DEBUG 的堆栈续行），
 // 同时完整保留 INFO/WARN/ERR 及其多行异常堆栈，避免高频 DEBUG SQL 挤占有效内存窗口。
 type StreamFilter struct {

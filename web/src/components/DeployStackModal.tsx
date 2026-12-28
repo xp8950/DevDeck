@@ -5,6 +5,8 @@ import type { NotifyFn, StackSummary } from '../types';
 import { errorMessage } from '../utils';
 import InlineAlert from './InlineAlert';
 import Modal from './Modal';
+import ToggleSwitch from './ToggleSwitch';
+import LatticeLoader from './fx/LatticeLoader';
 
 interface Props {
   open: boolean;
@@ -215,21 +217,19 @@ export default function DeployStackModal({
               <label htmlFor="stack-yaml" className="block text-xs font-semibold text-fg-2">
                 {configFile || 'docker-compose.yml'} *
               </label>
-              <label className="inline-flex cursor-pointer select-none items-center gap-1.5 text-xs font-medium text-fg-2 hover:text-fg">
-                <input
-                  type="checkbox"
+              <label className={`inline-flex select-none items-center gap-2 text-xs font-medium text-fg-2 ${busy ? 'cursor-not-allowed opacity-50' : 'cursor-pointer hover:text-fg'}`}>
+                <span>部署前拉取最新镜像（docker compose pull）</span>
+                <ToggleSwitch
                   checked={pullImages}
                   disabled={busy}
-                  onChange={(e) => setPullImages(e.target.checked)}
-                  className="h-3.5 w-3.5 cursor-pointer accent-accent"
+                  onChange={setPullImages}
+                  ariaLabel="部署前拉取最新镜像"
                 />
-                <span>部署前拉取最新镜像（docker compose pull）</span>
               </label>
             </div>
             {loadingConfig ? (
-              <div className="flex h-[220px] items-center justify-center gap-2 rounded-md border border-line bg-bg text-xs text-fg-3">
-                <Loader2 className="h-4 w-4 animate-spin text-accent-fg" />
-                <span>正在读取宿主机编排配置…</span>
+              <div className="flex h-[220px] items-center justify-center rounded-md border border-line bg-bg text-xs text-fg-3">
+                <LatticeLoader label="正在读取宿主机编排配置…" />
               </div>
             ) : (
               <textarea

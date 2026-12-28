@@ -468,7 +468,7 @@ func (s *Server) handleLocalUploadStream(w http.ResponseWriter, r *http.Request)
 	var body struct {
 		RemoteDir      string   `json:"remoteDir"`
 		LocalPaths     []string `json:"localPaths"`
-		ConflictPolicy string   `json:"conflictPolicy"` // "overwrite" | "skip"
+		ConflictPolicy string   `json:"conflictPolicy"` // 冲突策略："overwrite"（覆盖）或 "skip"（跳过）
 	}
 	if !decodeJSON(w, r, 256<<10, &body) {
 		return

@@ -10,8 +10,10 @@ import {
 } from 'lucide-react';
 import type { RedisDBSlot, RedisServerSummary } from '../../types';
 import { formatBytes, formatUptime } from '../../utils';
+import Badge from '../Badge';
 import InlineAlert from '../InlineAlert';
 import LatticeLoader from '../fx/LatticeLoader';
+import TopProgressBar from '../fx/TopProgressBar';
 
 export interface RedisSummaryTabProps {
   summary: RedisServerSummary | null;
@@ -100,18 +102,18 @@ export default function RedisSummaryTab({
           <span className="truncate font-semibold text-fg">Redis 服务概览</span>
           {summary && (
             <>
-              <span className="font-mono-code rounded-sm border border-accent-border bg-accent-soft px-1.5 py-0.5 text-xs font-semibold text-accent-fg">
+              <Badge tone="accent" mono>
                 v{summary.version || '—'}
-              </span>
+              </Badge>
               {summary.mode && (
-                <span className="font-mono-code rounded-sm border border-line bg-surface-2 px-1.5 py-0.5 text-xs text-fg-2">
+                <Badge tone="neutral" mono>
                   {summary.mode}
-                </span>
+                </Badge>
               )}
               {summary.role && (
-                <span className="font-mono-code rounded-sm border border-line bg-surface-2 px-1.5 py-0.5 text-xs text-fg-2">
+                <Badge tone="neutral" mono>
                   {summary.role}
-                </span>
+                </Badge>
               )}
             </>
           )}
@@ -131,7 +133,9 @@ export default function RedisSummaryTab({
       </div>
 
       {/* 主体内容滚动区 */}
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        <TopProgressBar visible={loading && summary !== null} ariaLabel="正在刷新 Redis 服务信息" />
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
         {error && <InlineAlert tone="error" mono={false} message={error} />}
 
         {loading && !summary ? (
@@ -250,7 +254,7 @@ export default function RedisSummaryTab({
                       onClick={() => onSelectDb(slot.db)}
                       className={`group flex flex-col gap-2 rounded-md border px-3 py-2.5 text-left transition ${
                         isActive
-                          ? 'border-accent bg-accent-soft'
+                          ? 'dv-soft-accent-hover border-accent bg-accent-soft'
                           : 'border-line bg-surface hover:border-accent-border hover:bg-surface-2'
                       }`}
                     >
@@ -268,9 +272,9 @@ export default function RedisSummaryTab({
                             db{slot.db}
                           </span>
                           {isActive && (
-                            <span className="rounded bg-accent-solid px-1.5 py-0.5 text-caption font-semibold text-white">
+                            <Badge tone="accent" className="h-[18px] px-1.5">
                               当前
-                            </span>
+                            </Badge>
                           )}
                         </div>
                         <span
@@ -285,8 +289,8 @@ export default function RedisSummaryTab({
                       <div className="h-1.5 w-full overflow-hidden rounded-full bg-sunken">
                         <div
                           style={{ width: `${ratioPct}%` }}
-                          className={`h-full rounded-full transition-[width] duration-200 ${
-                            isActive ? 'bg-accent' : 'bg-accent group-hover:bg-accent'
+                          className={`h-full rounded-full transition-[width,background-color] duration-200 ${
+                            isActive ? 'bg-accent' : 'bg-accent/55 group-hover:bg-accent'
                           }`}
                         />
                       </div>
@@ -313,6 +317,7 @@ export default function RedisSummaryTab({
             </button>
           </div>
         )}
+        </div>
       </div>
 
       {/* 底部状态栏（40px 高度，与侧边栏 SSH 终端底栏严格齐平） */}

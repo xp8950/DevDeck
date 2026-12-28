@@ -10,11 +10,7 @@ interface Props<T extends number> {
   unit?: string;
 }
 
-/**
- * React Bits Wake Slider（细竖条速度尾浪滑块）：
- * - 无传统圆点滑块，由细竖条阵列构成
- * - 拖拽或点击切换档位时，根据指针速度在当前档周围抬起柔性尾浪
- */
+/** 细竖条速度尾浪滑块。 */
 export default function WakeSlider<T extends number>({
   options,
   value,

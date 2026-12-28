@@ -1,9 +1,4 @@
-/**
- * Adapted from React Bits — Particles / Particle Rays (Canvas 2D lightweight)
- * Source: https://reactbits.dev/backgrounds/particles
- *         https://reactbits.dev/backgrounds/particle-rays
- * Floating luminous motes drifting over the Hero Aurora card.
- */
+/** Hero 卡片上方的漂浮微粒 Canvas 层。 */
 import { useEffect, useRef } from 'react';
 import { getFxDpr, useFxFrameLoop } from './useFxFrameLoop';
 import { useFxLevel } from './useFxLevel';

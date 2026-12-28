@@ -1,11 +1,11 @@
-"""Render the luminous layered-D glass DevDeck brand icon to ICO and PNG files using Pillow."""
+"""使用 Pillow 渲染分层 D 形玻璃风格 DevDeck 图标（ICO/PNG）。"""
 
 import math
 from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw
 
 ROOT = Path(__file__).resolve().parent.parent
-SIZE = 1024  # 8x the 128x128 SVG viewBox for buttery anti-aliasing
+SIZE = 1024  # 8 倍超采样抗锯齿
 SCALE = SIZE / 128.0
 ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)
 
@@ -41,7 +41,7 @@ def linear_gradient_rgba(size: int, p0, p1, stops, y_min: int = 0, y_max: int | 
 
 
 def d_shape_mask(left: float, top: float, bowl_cx: float, radius: float, corner: float) -> Image.Image:
-    """Draw a smooth flat-left, circular-right D silhouette mask."""
+    """绘制左平右圆的 D 形遮罩。"""
     mask = Image.new("L", (SIZE, SIZE), 0)
     d = ImageDraw.Draw(mask)
     x0, y0 = s(left), s(top)
@@ -50,11 +50,11 @@ def d_shape_mask(left: float, top: float, bowl_cx: float, radius: float, corner:
     y1 = s(top + radius * 2)
     cx = s(bowl_cx)
     r = s(radius)
-    # Left spine with rounded left corners
+    # 左侧圆角竖边
     d.rounded_rectangle([x0, y0, cx + r * 0.05, y1], radius=s(corner), fill=255)
-    # Fill inner spine right edge flat
+    # 补平竖边右侧
     d.rectangle([x0 + s(corner), y0, cx, y1], fill=255)
-    # Smooth right semicircle
+    # 右侧半圆
     d.ellipse([cx - r, cy - r, x1, y1], fill=255)
     return mask
 
@@ -62,7 +62,7 @@ def d_shape_mask(left: float, top: float, bowl_cx: float, radius: float, corner:
 def render_icon() -> Image.Image:
     base = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
 
-    # Vivid azure -> cerulean -> sky squircle background
+    # 蓝青渐变圆角矩形背景
     bg_grad = linear_gradient_rgba(
         SIZE,
         (10, 8),
@@ -77,7 +77,7 @@ def render_icon() -> Image.Image:
     ImageDraw.Draw(bg_mask).rounded_rectangle([s(6), s(6), s(122), s(122)], radius=s(28), fill=255)
     base.paste(bg_grad, (0, 0), bg_mask)
 
-    # Soft radial specular sheen in top-left quadrant
+    # 左上角径向高光
     sheen = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
     spx = sheen.load()
     scx, scy = s(36), s(23)
@@ -92,7 +92,7 @@ def render_icon() -> Image.Image:
     sheen_masked.paste(sheen, (0, 0), bg_mask)
     base = Image.alpha_composite(base, sheen_masked)
 
-    # Translucent glass border rim
+    # 半透明玻璃描边
     rim_layer = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
     ImageDraw.Draw(rim_layer).rounded_rectangle(
         [s(7), s(7), s(121), s(121)],
@@ -102,14 +102,14 @@ def render_icon() -> Image.Image:
     )
     base = Image.alpha_composite(base, rim_layer)
 
-    # Back frosted-glass deck silhouette
+    # 后层磨砂 D 形剪影
     back_mask = d_shape_mask(left=34, top=22, bowl_cx=68, radius=34, corner=4)
     back_layer = Image.new("RGBA", (SIZE, SIZE), (255, 255, 255, 92))
     back_comp = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
     back_comp.paste(back_layer, (0, 0), back_mask)
     base = Image.alpha_composite(base, back_comp)
 
-    # Front sculpted pure-white D with hollow cutout revealing the frosted-glass deck silhouette
+    # 前层纯白镂空 D 形
     outer_mask = d_shape_mask(left=25, top=32, bowl_cx=61, radius=34, corner=6)
     inner_mask = d_shape_mask(left=46, top=50, bowl_cx=62, radius=16, corner=0)
     front_mask = ImageChops.subtract(outer_mask, inner_mask)

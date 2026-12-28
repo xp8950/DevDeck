@@ -246,7 +246,7 @@ export default function RedisKeyCreateModal({
                   setTtlInput(e.target.value);
                   if (error) setError('');
                 }}
-                className="dv-input font-mono-code h-8 w-full px-3"
+                className="dv-input dv-no-spinner font-mono-code h-9 w-full px-3"
               />
             </div>
           </div>
@@ -266,7 +266,7 @@ export default function RedisKeyCreateModal({
                 placeholder="输入字符串或 JSON 内容…"
                 value={stringValue}
                 onChange={(e) => setStringValue(e.target.value)}
-                className="dv-input font-mono-code w-full resize-y px-3 py-2 text-xs leading-relaxed"
+                className="dv-input font-mono-code h-auto min-h-[88px] w-full resize-y px-3 py-2 text-xs leading-relaxed"
               />
             </div>
           )}
@@ -307,7 +307,7 @@ export default function RedisKeyCreateModal({
                   placeholder="输入该字段的值…"
                   value={hashValue}
                   onChange={(e) => setHashValue(e.target.value)}
-                  className="dv-input font-mono-code w-full resize-y px-3 py-2 text-xs leading-relaxed"
+                  className="dv-input font-mono-code h-auto min-h-[88px] w-full resize-y px-3 py-2 text-xs leading-relaxed"
                 />
               </div>
             </div>
@@ -332,7 +332,7 @@ export default function RedisKeyCreateModal({
                   setListValue(e.target.value);
                   if (error) setError('');
                 }}
-                className="dv-input font-mono-code w-full resize-y px-3 py-2 text-xs leading-relaxed"
+                className="dv-input font-mono-code h-auto min-h-[88px] w-full resize-y px-3 py-2 text-xs leading-relaxed"
               />
             </div>
           )}
@@ -356,7 +356,7 @@ export default function RedisKeyCreateModal({
                   setSetMember(e.target.value);
                   if (error) setError('');
                 }}
-                className="dv-input font-mono-code w-full resize-y px-3 py-2 text-xs leading-relaxed"
+                className="dv-input font-mono-code h-auto min-h-[88px] w-full resize-y px-3 py-2 text-xs leading-relaxed"
               />
             </div>
           )}
@@ -401,7 +401,7 @@ export default function RedisKeyCreateModal({
                     setZsetMember(e.target.value);
                     if (error) setError('');
                   }}
-                  className="dv-input font-mono-code w-full resize-y px-3 py-2 text-xs leading-relaxed"
+                  className="dv-input font-mono-code h-auto min-h-[88px] w-full resize-y px-3 py-2 text-xs leading-relaxed"
                 />
               </div>
             </div>

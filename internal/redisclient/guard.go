@@ -9,7 +9,6 @@ import (
 // CommandClassification 描述一条 Redis 命令的安全分类结果。
 type CommandClassification struct {
 	Command       string
-	Subcommand    string
 	IsReadOnly    bool
 	IsDangerous   bool
 	DangerReason  string
@@ -342,8 +341,7 @@ func ClassifyCommand(args []string) CommandClassification {
 		sub = strings.ToUpper(strings.TrimSpace(args[1]))
 	}
 	cls := CommandClassification{
-		Command:    cmd,
-		Subcommand: sub,
+		Command: cmd,
 	}
 
 	if _, tainted := sessionTaintCommands[cmd]; tainted {
@@ -373,7 +371,11 @@ func ClassifyCommand(args []string) CommandClassification {
 		}
 	}
 
-	// Dangerous checks (always non-readonly).
+	isROSub := func() bool {
+		_, ok := readOnlySubcommands[cmd][sub]
+		return ok
+	}
+	// 高危命令校验（均视为非只读）。
 	switch cmd {
 	case "FLUSHDB":
 		cls.IsDangerous = true
@@ -424,7 +426,7 @@ func ClassifyCommand(args []string) CommandClassification {
 		cls.DangerReason = fmt.Sprintf("%s 脚本/函数命令可能执行任意逻辑或长时间阻塞主线程", cmd)
 		return cls
 	case "SCRIPT":
-		if _, ok := readOnlySubcommands["SCRIPT"][sub]; ok {
+		if isROSub() {
 			cls.IsReadOnly = true
 			return cls
 		}
@@ -432,7 +434,7 @@ func ClassifyCommand(args []string) CommandClassification {
 		cls.DangerReason = "SCRIPT 脚本管理命令会修改服务端脚本缓存或执行高开销操作"
 		return cls
 	case "FUNCTION":
-		if _, ok := readOnlySubcommands["FUNCTION"][sub]; ok {
+		if isROSub() {
 			cls.IsReadOnly = true
 			return cls
 		}
@@ -440,7 +442,7 @@ func ClassifyCommand(args []string) CommandClassification {
 		cls.DangerReason = "FUNCTION 函数管理命令会修改或清空服务端函数库"
 		return cls
 	case "MODULE":
-		if _, ok := readOnlySubcommands["MODULE"][sub]; ok {
+		if isROSub() {
 			cls.IsReadOnly = true
 			return cls
 		}
@@ -448,7 +450,7 @@ func ClassifyCommand(args []string) CommandClassification {
 		cls.DangerReason = "MODULE 命令会动态修改服务端扩展模块状态"
 		return cls
 	case "ACL":
-		if _, ok := readOnlySubcommands["ACL"][sub]; ok {
+		if isROSub() {
 			cls.IsReadOnly = true
 			return cls
 		}
@@ -456,7 +458,7 @@ func ClassifyCommand(args []string) CommandClassification {
 		cls.DangerReason = "ACL 管理命令会修改认证用户或权限策略"
 		return cls
 	case "CONFIG":
-		if sub == "GET" {
+		if isROSub() {
 			cls.IsReadOnly = true
 			return cls
 		}
@@ -464,7 +466,7 @@ func ClassifyCommand(args []string) CommandClassification {
 		cls.DangerReason = "CONFIG 变更命令会修改运行时服务端配置"
 		return cls
 	case "CLUSTER":
-		if _, ok := readOnlySubcommands["CLUSTER"][sub]; ok {
+		if isROSub() {
 			cls.IsReadOnly = true
 			return cls
 		}
@@ -472,7 +474,7 @@ func ClassifyCommand(args []string) CommandClassification {
 		cls.DangerReason = "CLUSTER 管理命令会修改集群槽位或节点拓扑"
 		return cls
 	case "CLIENT":
-		if _, ok := readOnlySubcommands["CLIENT"][sub]; ok {
+		if isROSub() {
 			cls.IsReadOnly = true
 			return cls
 		}

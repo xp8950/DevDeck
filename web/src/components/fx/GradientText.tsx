@@ -1,8 +1,4 @@
-/**
- * Adapted from React Bits — Gradient Text
- * Source: https://reactbits.dev/text-animations/gradient-text
- * Token-driven static gradient (for hero hostname) or slow flowing gradient (for AI CTA).
- */
+/** 令牌驱动渐变文字（静态标题或慢速流光按钮）。 */
 import type { ReactNode } from 'react';
 
 export default function GradientText({

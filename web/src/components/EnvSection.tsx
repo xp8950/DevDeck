@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Eye, EyeOff } from 'lucide-react';
+import { Eye, EyeOff, KeyRound } from 'lucide-react';
 import type { NotifyFn } from '../types';
 import { copyToClipboard, isSensitiveEnv } from '../utils';
 import SearchInput from './SearchInput';
@@ -53,7 +53,8 @@ export default function EnvSection({ containerId, env, onNotify }: Props) {
   return (
     <section className="px-5 py-4">
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-xs font-semibold text-fg">
+        <h3 className="flex items-center gap-1.5 text-xs font-semibold text-fg">
+          <KeyRound className="h-3.5 w-3.5 text-fg-3" />
           环境变量 ({envPairs.length}/{(env ?? []).length})
         </h3>
         <div className="flex items-center gap-2">
@@ -68,7 +69,7 @@ export default function EnvSection({ containerId, env, onNotify }: Props) {
             type="button"
             aria-pressed={showSecrets}
             onClick={() => setShowSecrets((v) => !v)}
-            className="dv-btn-secondary px-2.5"
+            className="dv-btn-secondary h-7 px-2.5 text-xs"
           >
             {showSecrets ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
             {showSecrets ? '掩码敏感值' : '显示敏感值'}
@@ -98,7 +99,7 @@ export default function EnvSection({ containerId, env, onNotify }: Props) {
                   disabled={masked}
                   title={masked ? '请先点击「显示敏感值」再复制' : '复制键值对'}
                   onClick={() => void handleCopy(ev.id, `${ev.key}=${ev.value}`)}
-                  className="hidden text-xs font-medium text-accent-fg hover:text-accent-fg disabled:text-fg-3 sm:inline-flex"
+                  className="hidden rounded-sm px-1.5 py-0.5 text-xs font-medium text-accent-fg transition hover:bg-accent-soft disabled:text-fg-3 disabled:hover:bg-transparent sm:inline-flex"
                 >
                   {copiedKey === ev.id ? '已复制' : masked ? '已掩码' : '复制'}
                 </button>

@@ -1,8 +1,4 @@
-/**
- * Adapted from React Bits — Dot Field (Micro / Empty State Halo)
- * Source: https://reactbits.dev/backgrounds/dot-grid
- * Static subtle dot cluster around empty-state icons that gently drifts toward cursor on hover.
- */
+/** 空态图标周围的微点阵光环，悬停随指针微移。 */
 import { useRef, useState, type ReactNode } from 'react';
 import { useFxLevel } from './useFxLevel';
 

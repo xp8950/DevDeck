@@ -4,10 +4,13 @@ import { api } from '../api';
 import { useServerData } from '../hooks/useServerData';
 import type { ConfirmFn, ImageSummary, NotifyFn } from '../types';
 import { errorMessage, formatBytes, formatUnixDate } from '../utils';
+import Badge from './Badge';
 import DisconnectedState from './DisconnectedState';
 import EmptyState from './EmptyState';
 import SearchInput from './SearchInput';
 import { TableSkeleton } from './Skeleton';
+import { Counter } from './fx/AnimatedText';
+import TopProgressBar from './fx/TopProgressBar';
 
 interface Props {
   serverId: string;
@@ -192,23 +195,21 @@ export default function ImagesView({
     <main className="flex h-full flex-col bg-bg">
       <div className="dv-module-header shrink-0 px-5 py-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-4">
-            <div>
-              <h2 className="text-base font-semibold leading-tight tracking-tight text-fg">镜像管理</h2>
-              <div className="mt-1 flex items-center gap-3 text-caption leading-none tabular-nums text-fg-3">
-                <span>总计 <strong className="font-semibold text-fg">{images.length}</strong></span>
-                <span aria-hidden="true">·</span>
-                <span>使用中 <strong className="font-semibold text-fg-2">{inUseCount}</strong></span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  悬空{' '}
-                  <strong className={`font-semibold ${danglingCount > 0 ? 'text-warning-fg' : 'text-fg-2'}`}>
-                    {danglingCount}
-                  </strong>
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>体积 <strong className="font-semibold text-fg-2">{formatBytes(filteredSize)}</strong></span>
-              </div>
+          <div>
+            <h2 className="text-base font-semibold leading-tight tracking-tight text-fg">镜像管理</h2>
+            <div className="mt-1 flex items-center gap-3 text-caption leading-none tabular-nums text-fg-3">
+              <span>总计 <strong className="font-semibold text-fg"><Counter value={images.length} /></strong></span>
+              <span aria-hidden="true">·</span>
+              <span>使用中 <strong className="font-semibold text-fg-2"><Counter value={inUseCount} /></strong></span>
+              <span aria-hidden="true">·</span>
+              <span>
+                悬空{' '}
+                <strong className={`font-semibold ${danglingCount > 0 ? 'text-warning-fg' : 'text-fg-2'}`}>
+                  <Counter value={danglingCount} />
+                </strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>体积 <strong className="font-semibold text-fg-2">{formatBytes(filteredSize)}</strong></span>
             </div>
           </div>
 
@@ -219,6 +220,10 @@ export default function ImagesView({
               placeholder="过滤镜像…"
               inputClassName="w-40 bg-surface-2 focus:bg-surface"
             />
+            <button type="button" onClick={() => void handlePrune()} disabled={!connected || pruning} className="dv-btn-secondary h-8 px-3 text-xs">
+              {pruning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Eraser className="h-3.5 w-3.5 text-fg-3" />}
+              <span>清理悬空</span>
+            </button>
             <form onSubmit={handlePull} className="flex items-center gap-2">
               <input
                 type="text"
@@ -233,10 +238,6 @@ export default function ImagesView({
                 <span>拉取</span>
               </button>
             </form>
-            <button type="button" onClick={() => void handlePrune()} disabled={!connected || pruning} className="dv-btn-secondary h-8 px-3 text-xs">
-              {pruning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Eraser className="h-3.5 w-3.5 text-fg-3" />}
-              <span>清理悬空</span>
-            </button>
           </div>
         </div>
       </div>
@@ -254,21 +255,22 @@ export default function ImagesView({
           />
         </div>
       ) : (
-      <div className="min-h-0 flex-1 overflow-auto p-5">
-        <div className="dv-panel">
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden p-5">
+        <TopProgressBar visible={loading && images.length > 0} ariaLabel="正在刷新镜像列表" />
+        <div className="dv-panel flex max-h-full min-h-0 flex-col">
           {loading && images.length === 0 ? (
             <TableSkeleton rows={7} cols={5} />
           ) : (
-          <div className="overflow-x-auto">
+          <div className="min-h-0 flex-initial overflow-auto">
           <table className="w-full table-fixed text-left">
-            <thead className="sticky top-0 z-10 border-b border-line bg-surface-2/90 text-xs text-fg-3 backdrop-blur-sm">
+            <thead className="dv-thead-sticky sticky top-0 z-10 bg-surface-2/95 text-xs text-fg-3 backdrop-blur-sm">
               <tr className="h-9">
                 <th className="px-4 font-medium">镜像标签</th>
                 <th className="hidden w-[108px] whitespace-nowrap px-3 font-medium xl:table-cell">ID</th>
-                <th className="w-[90px] whitespace-nowrap px-3 font-medium">状态</th>
+                <th className="w-[96px] whitespace-nowrap px-3 font-medium">状态</th>
                 <th className="w-[120px] whitespace-nowrap px-3 text-right font-medium">大小</th>
                 <th className="hidden w-[104px] whitespace-nowrap px-3 font-medium lg:table-cell">创建</th>
-                <th className="w-[78px] whitespace-nowrap px-4 text-right font-medium">操作</th>
+                <th className="w-[82px] whitespace-nowrap px-4 text-right font-medium">操作</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line text-sm">
@@ -299,27 +301,18 @@ export default function ImagesView({
                     </td>
                     <td className="whitespace-nowrap px-3 py-2">
                       {im.inUse ? (
-                        <span className="inline-flex h-[22px] items-center gap-1.5 whitespace-nowrap rounded-sm bg-success-soft px-2 text-caption font-medium leading-none text-success-fg ring-1 ring-inset ring-success-border">
-                          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-success" />
-                          <span className="leading-none">使用中</span>
-                        </span>
+                        <Badge tone="success" dot>使用中</Badge>
                       ) : im.dangling ? (
-                        <span className="inline-flex h-[22px] items-center gap-1.5 whitespace-nowrap rounded-sm bg-warning-soft px-2 text-caption font-medium leading-none text-warning-fg ring-1 ring-inset ring-warning-border">
-                          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning" />
-                          <span className="leading-none">悬空</span>
-                        </span>
+                        <Badge tone="warning" dot>悬空</Badge>
                       ) : (
-                        <span className="inline-flex h-[22px] items-center gap-1.5 whitespace-nowrap rounded-sm bg-sunken px-2 text-caption font-medium leading-none text-fg-2 ring-1 ring-inset ring-line">
-                          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-fg-3" />
-                          <span className="leading-none">未使用</span>
-                        </span>
+                        <Badge tone="neutral" dot>未使用</Badge>
                       )}
                     </td>
                     <td className="whitespace-nowrap px-3 py-2 text-right">
                       <div className="font-mono-code tabular-nums text-xs text-fg-2">
                         {formatBytes(im.size)}
                       </div>
-                      <div className="mt-1 ml-auto h-[3px] w-16 overflow-hidden rounded-full bg-fg/10">
+                      <div className="ml-auto mt-1.5 h-[3px] w-16 overflow-hidden rounded-full bg-fg/10">
                         <div
                           className={`h-full rounded-full ${im.dangling ? 'bg-warning' : 'bg-accent/75'}`}
                           style={{ width: `${pct}%` }}
@@ -335,7 +328,7 @@ export default function ImagesView({
                         disabled={im.inUse || deletingId !== null}
                         title={im.inUse ? '使用中的镜像不可直接删除' : '删除镜像'}
                         onClick={() => void handleDelete(im)}
-                        className="dv-btn-row-danger opacity-80 transition-opacity hover:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 disabled:border-line disabled:bg-transparent disabled:text-fg-3 disabled:opacity-55"
+                        className="dv-btn-row-danger opacity-80 transition-opacity hover:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 disabled:border-transparent disabled:bg-transparent disabled:text-fg-3 disabled:opacity-40"
                       >
                         {deletingId === im.id ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -364,7 +357,7 @@ export default function ImagesView({
           </table>
           </div>
           )}
-          <div className="flex items-center justify-between border-t border-line bg-surface-2/60 px-4 py-2 text-xs text-fg-3">
+          <div className="flex shrink-0 items-center justify-between border-t border-line bg-surface-2/60 px-4 py-2 text-xs text-fg-3">
             <span>共 {filtered.length} 个镜像</span>
             <span className="font-mono-code tabular-nums">当前列表体积 {formatBytes(filteredSize)}</span>
           </div>

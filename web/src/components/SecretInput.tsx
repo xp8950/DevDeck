@@ -1,8 +1,4 @@
-/**
- * Adapted from React Bits — Key Reveal (Micro)
- * Source: https://reactbits.dev/micro/key-reveal
- * Password / API Key input that briefly decodes characters from • to plaintext when revealed.
- */
+/** 密钥输入框：切换显示明文时带短暂解码动画。 */
 import { useEffect, useRef, useState } from 'react';
 import { Eye, EyeOff, X } from 'lucide-react';
 import { useFxLevel } from './fx/useFxLevel';

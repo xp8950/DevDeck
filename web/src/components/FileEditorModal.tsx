@@ -4,8 +4,10 @@ import { isAbortError } from '../aiStream';
 import { api } from '../api';
 import type { ConfirmFn, FileReadResult, NotifyFn } from '../types';
 import { errorMessage, formatBytes, formatDateTime } from '../utils';
+import Badge from './Badge';
 import InlineAlert from './InlineAlert';
 import Modal from './Modal';
+import SpringCheck from './fx/SpringCheck';
 
 const MAX_EDIT_BYTES = 2 * 1024 * 1024;
 const utf8Encoder = new TextEncoder();
@@ -219,14 +221,14 @@ export default function FileEditorModal({
               <span className="text-fg-3">·</span>
               <span>更新于 {formatDateTime(meta.modTime)}</span>
               {dirty && (
-                <span className="ml-1 inline-flex h-5 items-center rounded-sm bg-warning-soft px-1.5 text-xs font-semibold text-warning-fg">
+                <Badge tone="warning" className="ml-1">
                   未保存
-                </span>
+                </Badge>
               )}
               {meta.truncated && (
-                <span className="ml-auto inline-flex items-center gap-1 rounded-sm border border-warning-border bg-warning-soft px-2 py-0.5 font-semibold text-warning-fg">
+                <Badge tone="warning" className="ml-auto">
                   超过 2 MiB，仅只读展示前 2 MiB 内容（已禁存防截断）
-                </span>
+                </Badge>
               )}
             </div>
 
@@ -254,16 +256,23 @@ export default function FileEditorModal({
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-line bg-surface-2 px-5 py-3">
         <div className="flex items-center gap-3">
           {meta?.writable && (
-            <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-fg-2 select-none">
-              <input
-                type="checkbox"
+            <div className="inline-flex items-center gap-1.5 text-xs text-fg-2 select-none">
+              <SpringCheck
+                ariaLabel="保存前生成 .bak 备份"
                 checked={backup}
-                onChange={(e) => setBackup(e.target.checked)}
-                className="h-3.5 w-3.5 rounded accent-accent"
+                disabled={saving}
+                onChange={() => setBackup((v) => !v)}
               />
-              <ShieldCheck className="h-3.5 w-3.5 text-accent-fg" />
-              保存前生成 .bak 备份
-            </label>
+              <span
+                onClick={() => {
+                  if (!saving) setBackup((v) => !v);
+                }}
+                className={`inline-flex items-center gap-1.5 ${saving ? 'cursor-not-allowed opacity-50' : 'cursor-pointer hover:text-fg'}`}
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-accent-fg" />
+                <span>保存前生成 .bak 备份</span>
+              </span>
+            </div>
           )}
           {meta && !meta.isBinary && filePath && !loadError && (
             <a href={downloadHref} download={fileName} className="dv-btn-secondary">

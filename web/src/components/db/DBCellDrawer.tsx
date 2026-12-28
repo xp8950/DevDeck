@@ -3,6 +3,7 @@ import { Braces, Check, Copy, Eraser, FileText, Loader2, PencilLine } from 'luci
 import { coerceCellDraftValue, formatCellEditDraft, tryPrettyJson } from '../../sqlHelpers';
 import type { ConfirmFn, DBCellValue, NotifyFn } from '../../types';
 import { copyWithNotify, formatBytes } from '../../utils';
+import Badge from '../Badge';
 import InlineAlert from '../InlineAlert';
 import Modal from '../Modal';
 
@@ -191,31 +192,30 @@ export default function DBCellDrawer({
     >
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-surface">
         {/* 顶部属性与快捷工具栏 */}
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-surface-2 px-5 py-2">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-surface px-5 py-2">
           <div className="flex flex-wrap items-center gap-2 text-xs text-fg-2">
             <span className="font-mono-code font-semibold text-fg">{columnName}</span>
             {columnType && (
-              <span className="font-mono-code rounded-sm border border-accent-border bg-accent-soft px-1.5 py-0.5 font-semibold text-accent-fg">
+              <Badge tone="accent" mono>
                 {columnType}
-              </span>
+              </Badge>
             )}
             {!allowNull && !immediateMode && (
-              <span
-                title="该字段约束为 NOT NULL，不可设为 SQL 空值"
-                className="font-mono-code rounded-sm border border-warning-border bg-warning-soft px-1.5 py-0.5 text-caption font-semibold text-warning-fg"
-              >
-                NOT NULL
+              <span title="该字段约束为 NOT NULL，不可设为 SQL 空值" className="inline-flex">
+                <Badge tone="warning" mono>
+                  NOT NULL
+                </Badge>
               </span>
             )}
             {prettyJson !== null && (
-              <span className="font-mono-code rounded-sm border border-success-border bg-success-soft px-1.5 py-0.5 font-semibold text-success-fg">
+              <Badge tone="success" mono>
                 JSON
-              </span>
+              </Badge>
             )}
             {isDirty && (
-              <span className="rounded-sm bg-warning-soft px-1.5 py-0.5 text-caption font-semibold text-warning-fg">
+              <Badge tone="warning">
                 {immediateMode ? '未保存' : '未应用'}
-              </span>
+              </Badge>
             )}
             <span className="text-fg-3">·</span>
             {isNullDraft ? (
@@ -281,9 +281,9 @@ export default function DBCellDrawer({
         {isNullDraft ? (
           <div className="dv-grid-bg flex min-h-[260px] flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
             <div className="dv-card max-w-sm px-6 py-5">
-              <span className="font-mono-code inline-block rounded-sm border border-line bg-sunken px-2.5 py-1 text-xs font-semibold italic text-fg-3">
+              <Badge tone="neutral" mono>
                 NULL
-              </span>
+              </Badge>
               <p className="mt-2.5 text-xs text-fg-3">
                 当前单元格值为 SQL 空值（NULL），区别于空字符串 <code className="font-mono-code">''</code>。
               </p>
@@ -326,7 +326,7 @@ export default function DBCellDrawer({
               }
             }}
             placeholder={canEdit ? '输入单元格文本内容…' : '（空字符串）'}
-            className="dv-term-panel font-mono-code min-h-[280px] h-[46vh] w-full flex-1 resize-none border-0 px-5 py-3.5 text-xs leading-[1.6] caret-accent placeholder:text-term-muted outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/35"
+            className="font-mono-code min-h-[280px] h-[46vh] w-full flex-1 resize-none border-0 bg-surface-2 px-5 py-3.5 text-xs leading-[1.6] text-fg caret-accent placeholder:text-fg-3 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-ring"
           />
         )}
       </div>

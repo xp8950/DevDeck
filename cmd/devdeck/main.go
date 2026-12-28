@@ -95,6 +95,9 @@ func tryOpenExistingInstance(dataDir string, noOpen, browserTab bool) (bool, err
 		return false, nil
 	}
 	if !noOpen {
+		if !browserTab && desktop.FocusExistingWindow() {
+			return true, nil
+		}
 		if err := desktop.OpenAppWindow(existingURL, browserTab); err != nil {
 			return true, fmt.Errorf("打开已有实例窗口失败 (%s): %w", existingURL, err)
 		}
@@ -235,15 +238,6 @@ func runWithLog(host *string, port *int, dataDir *string, noOpen, browserTab *bo
 
 	log.Printf("%s v%s 已启动: %s (配置目录: %s)", buildinfo.AppName, buildinfo.Version, url, *dataDir)
 
-	if !*noOpen {
-		go func() {
-			time.Sleep(250 * time.Millisecond)
-			if openErr := desktop.OpenAppWindow(url, *browserTab); openErr != nil {
-				log.Printf("自动打开窗口失败，请手动访问 %s: %v", url, openErr)
-			}
-		}()
-	}
-
 	errCh := make(chan error, 1)
 	go func() {
 		if serveErr := httpServer.Serve(ln); serveErr != nil && serveErr != http.ErrServerClosed {
@@ -254,6 +248,55 @@ func runWithLog(host *string, port *int, dataDir *string, noOpen, browserTab *bo
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sigCh)
+
+	if !*noOpen && !*browserTab {
+		closeWinCh := make(chan struct{})
+		winDoneCh := make(chan struct{})
+		var serveErrOut error
+		go func() {
+			select {
+			case <-sigCh:
+				log.Printf("正在关闭 %s...", buildinfo.AppName)
+				close(closeWinCh)
+			case <-shutdownCh:
+				log.Printf("收到界面退出指令，正在关闭 %s...", buildinfo.AppName)
+				close(closeWinCh)
+			case serveErr := <-errCh:
+				serveErrOut = serveErr
+				close(closeWinCh)
+			case <-winDoneCh:
+			}
+		}()
+
+		handled, winErr := desktop.RunAppWindow(desktop.WindowConfig{
+			URL:     url,
+			Title:   buildinfo.AppName,
+			DataDir: *dataDir,
+			CloseCh: closeWinCh,
+		})
+		close(winDoneCh)
+		if handled {
+			log.Printf("主窗口已关闭，正在停止 %s...", buildinfo.AppName)
+			shutdownHTTPServer(httpServer, appCancel, 5*time.Second)
+			if serveErrOut != nil {
+				return fmt.Errorf("HTTP 服务异常退出: %w", serveErrOut)
+			}
+			return winErr
+		}
+		if winErr != nil {
+			log.Printf("启动原生桌面窗口失败，回退至浏览器窗口: %v", winErr)
+		}
+	}
+
+	if !*noOpen {
+		go func() {
+			time.Sleep(250 * time.Millisecond)
+			if openErr := desktop.OpenAppWindow(url, *browserTab); openErr != nil {
+				log.Printf("自动打开窗口失败，请手动访问 %s: %v", url, openErr)
+			}
+		}()
+	}
+
 	select {
 	case <-sigCh:
 		log.Printf("正在关闭 %s...", buildinfo.AppName)

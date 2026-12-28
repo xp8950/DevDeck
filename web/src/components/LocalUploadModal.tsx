@@ -340,9 +340,9 @@ export default function LocalUploadModal({
         <>
           <div className="space-y-3 p-5 text-xs text-fg-2">
             <div className="flex items-start gap-2.5 rounded-md border border-warning-border bg-warning-soft px-3.5 py-2.5 text-warning-fg">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning-fg" />
+              <AlertTriangle className="mt-[3px] h-4 w-4 shrink-0 text-warning-fg" />
               <div className="space-y-1">
-                <p className="font-semibold">
+                <p className="font-semibold leading-5">
                   远端目录已存在 {pendingConflict.check.conflicts.length} 个同名文件或目录
                 </p>
                 <p className="text-xs text-warning-fg">

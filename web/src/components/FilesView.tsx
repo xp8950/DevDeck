@@ -7,7 +7,6 @@ import {
   Bookmark,
   Check,
   CheckCircle2,
-  Copy,
   Download,
   Eye,
   EyeOff,
@@ -50,7 +49,6 @@ import {
 } from '../files/uploadQueue';
 import { LOCAL_SERVER_ID, type ConfirmFn, type FileBookmark, type FileEntry, type NotifyFn } from '../types';
 import {
-  copyWithNotify,
   errorMessage,
   formatBytes,
   formatDateTime,
@@ -59,6 +57,8 @@ import {
   parseOctalPermBits,
   type PermBits,
 } from '../utils';
+import Badge from './Badge';
+import CopyIconButton from './CopyIconButton';
 import DisconnectedState from './DisconnectedState';
 import FileEditorModal from './FileEditorModal';
 import InlineAlert from './InlineAlert';
@@ -69,6 +69,7 @@ import SearchInput from './SearchInput';
 import FolderIcon from './fx/FolderIcon';
 import LatticeLoader from './fx/LatticeLoader';
 import SpringCheck from './fx/SpringCheck';
+import TopProgressBar from './fx/TopProgressBar';
 
 interface Props {
   serverId: string;
@@ -1629,7 +1630,7 @@ export default function FilesView({
               onClick={() => parentPath && navigateTo(parentPath)}
               title="返回上级目录"
               aria-label="返回上级目录"
-              className="dv-btn-secondary w-8 px-0 text-fg-2"
+              className="dv-btn-secondary h-8 w-8 px-0 text-fg-2"
             >
               <ArrowUp className="h-3.5 w-3.5" />
             </button>
@@ -1639,7 +1640,7 @@ export default function FilesView({
               onClick={() => navigateTo(homePath || '~')}
               title={`回到用户主目录 (${homePath || '~'})`}
               aria-label="回到用户主目录"
-              className="dv-btn-secondary w-8 px-0 text-fg-2"
+              className="dv-btn-secondary h-8 w-8 px-0 text-fg-2"
             >
               <Home className="h-3.5 w-3.5" />
             </button>
@@ -1661,7 +1662,7 @@ export default function FilesView({
                 placeholder="/app"
                 className="font-mono-code h-8 flex-1 rounded-md border border-accent bg-surface px-2.5 text-xs text-fg outline-none ring-2 ring-accent/20"
               />
-              <button type="submit" className="dv-btn-primary">
+              <button type="submit" className="dv-btn-primary h-8 px-3">
                 <Check className="h-3.5 w-3.5" />
                 跳转
               </button>
@@ -1671,7 +1672,7 @@ export default function FilesView({
                   setPathDraft(currentPath);
                   setEditingPath(false);
                 }}
-                className="dv-btn-secondary"
+                className="dv-btn-secondary h-8 px-3"
               >
                 取消
               </button>
@@ -1711,7 +1712,7 @@ export default function FilesView({
                 aria-label={currentBookmark ? '取消置顶当前目录' : '置顶当前目录'}
                 className={`inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-sm px-1.5 text-xs transition disabled:opacity-40 ${
                   currentBookmark
-                    ? 'bg-accent-soft font-semibold text-accent-fg hover:bg-accent-soft'
+                    ? 'dv-soft-accent-hover bg-accent-soft font-semibold text-accent-fg'
                     : 'text-fg-3 hover:bg-surface hover:text-accent-fg'
                 }`}
               >
@@ -1742,7 +1743,7 @@ export default function FilesView({
                 setMkdirName('');
                 setMkdirOpen(true);
               }}
-              className="dv-btn-secondary"
+              className="dv-btn-secondary h-8 px-3"
             >
               <FolderPlus className="h-3.5 w-3.5 text-accent-fg" />
               新建文件夹
@@ -1753,7 +1754,7 @@ export default function FilesView({
               disabled={!currentPath || isUploading}
               onClick={() => setLocalUploadOpen(true)}
               title="同时勾选多个本机文件与文件夹上传到当前目录（也支持直接拖拽上传）"
-              className="dv-btn-primary"
+              className="dv-btn-primary h-8 px-3"
             >
               {isUploading ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1772,7 +1773,7 @@ export default function FilesView({
           </div>
         </div>
 
-        {/* 行 2：快捷书签条 + 目录内过滤与隐藏文件开关（全行统一 28px h-7 高度与 12px 字号） */}
+        {/* 行 2：快捷书签条 + 目录内过滤与隐藏文件开关（全行统一 28px h-7 高度与 rounded-sm） */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="dv-no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
             <Bookmark className="mr-0.5 h-3.5 w-3.5 shrink-0 text-fg-3" aria-hidden="true" />
@@ -1785,9 +1786,9 @@ export default function FilesView({
                   type="button"
                   title={bm.path === '/' ? '根目录 (/)' : bm.path}
                   onClick={() => navigateTo(bm.path)}
-                  className={`${isPathLabel ? 'font-mono-code' : ''} inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-md border px-2.5 text-xs font-medium transition ${
+                  className={`${isPathLabel ? 'font-mono-code' : ''} inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-sm border px-2.5 text-xs font-medium transition ${
                     active
-                      ? 'border-accent-border bg-accent-soft text-accent-fg'
+                      ? 'dv-soft-accent-hover border-accent-border bg-accent-soft text-accent-fg'
                       : 'border-line bg-surface text-fg-2 hover:border-line-strong hover:text-fg'
                   }`}
                 >
@@ -1803,9 +1804,9 @@ export default function FilesView({
               return (
                 <div
                   key={bm.id}
-                  className={`inline-flex h-7 shrink-0 items-center rounded-md border text-xs font-medium transition ${
+                  className={`inline-flex h-7 shrink-0 items-center rounded-sm border text-xs font-medium transition ${
                     active
-                      ? 'border-accent-border bg-accent-soft text-accent-fg'
+                      ? 'dv-soft-accent-hover border-accent-border bg-accent-soft text-accent-fg'
                       : 'border-line bg-surface-2 text-fg-2 hover:border-line-strong hover:text-fg'
                   }`}
                 >
@@ -1824,7 +1825,7 @@ export default function FilesView({
                     onClick={() => void handleRemoveBookmark(bm)}
                     title={`移除书签 ${bm.path}`}
                     aria-label={`移除书签 ${bm.label}`}
-                    className="mr-1 inline-flex h-5 w-5 items-center justify-center rounded text-fg-3 hover:bg-danger-soft hover:text-danger-fg"
+                    className="mr-1 inline-flex h-5 w-5 items-center justify-center rounded-sm text-fg-3 hover:bg-danger-soft hover:text-danger-fg"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -1848,7 +1849,7 @@ export default function FilesView({
               aria-pressed={showHidden}
               onClick={() => setShowHidden((v) => !v)}
               title={showHidden ? '当前已显示以 . 开头的隐藏文件，点击隐藏' : '点击显示以 . 开头的隐藏文件'}
-              className={`dv-btn-secondary h-7 px-2.5 text-xs ${showHidden ? 'border-accent-border bg-accent-soft text-accent-fg' : 'text-fg-2'}`}
+              className={`dv-btn-secondary h-7 px-2.5 text-xs ${showHidden ? 'dv-soft-accent-hover border-accent-border bg-accent-soft text-accent-fg' : 'text-fg-2'}`}
             >
               {showHidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
               <span>显示隐藏</span>
@@ -1857,19 +1858,23 @@ export default function FilesView({
         </div>
       </div>
 
-      {/* 列表主体 */}
-      <div className="min-h-0 flex-1 overflow-auto px-5 py-4">
-        <div className="mx-auto max-w-[var(--dv-page-max)] space-y-3">
-          {listError && <InlineAlert message={listError} />}
+      {/* 列表主体（单层直连滚动容器确保粘性表头在长目录滚动时常驻吸顶） */}
+      <main aria-label="远端文件列表" className="flex min-h-0 flex-1 flex-col overflow-hidden px-5 py-4">
+        <div className="mx-auto flex min-h-0 w-full max-w-[var(--dv-page-max)] flex-1 flex-col gap-3">
+          {listError && (
+            <div className="shrink-0">
+              <InlineAlert message={listError} />
+            </div>
+          )}
 
-          <div className="dv-card overflow-hidden bg-surface">
+          <div className="dv-card flex min-h-0 flex-col overflow-hidden bg-surface">
             {/* 批量勾选操作条置于表格上方，始终保留下方列排序表头 */}
             {selectedPaths.size > 0 && (
-              <div className="dv-row-selected flex flex-wrap items-center justify-between gap-2 border-b border-accent-border px-3.5 py-2 text-xs text-fg">
+              <div className="dv-row-selected flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-accent-border px-3.5 py-2 text-xs text-fg">
                 <div className="flex flex-wrap items-center gap-2" aria-live="polite">
-                  <span className="tabular-nums inline-flex h-[22px] items-center rounded-sm bg-accent-soft px-2 text-caption font-medium leading-none text-accent-fg ring-1 ring-inset ring-accent-border">
+                  <Badge tone="accent" mono>
                     已选 {selectedPaths.size} 项
-                  </span>
+                  </Badge>
                   {selectedBreakdown && (
                     <span className="text-xs text-fg-2">{selectedBreakdown}</span>
                   )}
@@ -1943,18 +1948,20 @@ export default function FilesView({
               </div>
             )}
 
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[800px] table-fixed text-left text-xs">
-                {/* 固定 6 列宽度并由外层 overflow-x-auto 承载，保证全断点对齐且切换零跳动 */}
-                <colgroup>
-                  <col className="w-10" />
-                  <col />
-                  <col className="w-24" />
-                  <col className="w-32" />
-                  <col className="w-40" />
-                  <col className="w-[224px]" />
-                </colgroup>
-                <thead className="border-b border-line bg-surface-2 text-xs font-semibold text-fg-3">
+            <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+              <TopProgressBar visible={loading && entries.length > 0} ariaLabel="正在刷新目录" />
+              <div className="min-h-0 flex-1 overflow-auto">
+                <table className={`w-full min-w-[820px] table-fixed text-left text-xs transition-opacity duration-150 ${loading && entries.length > 0 ? 'opacity-70' : ''}`}>
+                  {/* 固定 6 列宽度并由外层滚动容器承载，保证全断点对齐且切换零跳动 */}
+                  <colgroup>
+                    <col className="w-10" />
+                    <col />
+                    <col className="w-24" />
+                    <col className="w-32" />
+                    <col className="w-40" />
+                    <col className="w-[236px]" />
+                  </colgroup>
+                  <thead className="dv-thead-sticky sticky top-0 z-10 bg-surface-2 text-xs font-semibold text-fg-3">
                   <tr className="h-10">
                     <th className="px-3 py-2 text-center">
                       <SpringCheck
@@ -2077,7 +2084,10 @@ export default function FilesView({
                           </td>
                           <td className="font-mono-code whitespace-nowrap px-3 py-2 text-xs text-fg-3">
                             {entry.isSymlink ? (
-                              <span title={`符号链接（八进制 ${entry.modeOctal}），不支持直接修改权限`}>
+                              <span
+                                title={`符号链接（八进制 ${entry.modeOctal}），不支持直接修改权限`}
+                                className="inline-block px-1.5 py-0.5"
+                              >
                                 {entry.mode}
                               </span>
                             ) : (
@@ -2095,61 +2105,68 @@ export default function FilesView({
                             {formatDateTime(entry.modTime)}
                           </td>
                           <td className="whitespace-nowrap px-4 py-2 text-right">
-                            <div className="inline-flex items-center gap-1">
-                              {entry.isDir && currentPath && (
+                            <div className="inline-flex items-center justify-end gap-1">
+                              {/* 槽位 1：主动作（查看 / 解压 / 占位），保证所有行右侧图标纵列对齐 */}
+                              {!canEnter ? (
+                                extractable ? (
+                                  <button
+                                    type="button"
+                                    disabled={extractingPath !== null || batchDeleting || isDeleting}
+                                    onClick={() => void handleExtractArchive(entry, true)}
+                                    title={`安全解压 ${entry.name} 到当前目录`}
+                                    className="inline-flex h-7 min-w-[52px] items-center justify-center gap-1 rounded-sm border border-transparent px-2 text-xs font-medium text-warning-fg hover:border-warning-border hover:bg-warning-soft disabled:opacity-50"
+                                  >
+                                    {isExtracting && <Loader2 className="h-3 w-3 animate-spin" />}
+                                    {isExtracting ? '解压中' : '解压'}
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditorPath(entry.path)}
+                                    title="在线查看或编辑"
+                                    className="inline-flex h-7 min-w-[52px] items-center justify-center gap-1 rounded-sm border border-transparent px-2 text-xs font-medium text-accent-fg hover:border-accent-border hover:bg-accent-soft"
+                                  >
+                                    查看
+                                  </button>
+                                )
+                              ) : (
+                                <span aria-hidden="true" className="inline-block h-7 w-[52px] shrink-0" />
+                              )}
+
+                              {/* 槽位 2：下载（常规文件或目录打包下载；目录软链保留占位） */}
+                              {entry.isDir && currentPath ? (
                                 <a
                                   href={api.fileArchiveDownloadUrl(serverId, currentPath, [entry.name])}
                                   download
                                   title={`将文件夹 ${entry.name} 流式打包为 .tar.gz 下载`}
                                   aria-label={`打包下载 ${entry.name}`}
-                                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-3 hover:bg-sunken hover:text-accent-fg"
+                                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-sm text-fg-3 hover:bg-sunken hover:text-accent-fg"
                                 >
                                   <Download className="h-3.5 w-3.5" />
                                 </a>
+                              ) : !canEnter ? (
+                                <a
+                                  href={api.fileDownloadUrl(serverId, entry.path)}
+                                  download={entry.name}
+                                  title="流式下载到本地"
+                                  aria-label={`下载 ${entry.name}`}
+                                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-sm text-fg-3 hover:bg-sunken hover:text-accent-fg"
+                                >
+                                  <Download className="h-3.5 w-3.5" />
+                                </a>
+                              ) : (
+                                <span aria-hidden="true" className="inline-block h-7 w-7 shrink-0" />
                               )}
-                              {!canEnter && (
-                                <>
-                                  {extractable ? (
-                                    <button
-                                      type="button"
-                                      disabled={extractingPath !== null || batchDeleting || isDeleting}
-                                      onClick={() => void handleExtractArchive(entry, true)}
-                                      title={`安全解压 ${entry.name} 到当前目录`}
-                                      className="inline-flex h-7 items-center gap-1 rounded-md border border-transparent px-2 text-xs font-medium text-warning-fg hover:border-warning-border hover:bg-warning-soft disabled:opacity-50"
-                                    >
-                                      {isExtracting && <Loader2 className="h-3 w-3 animate-spin" />}
-                                      {isExtracting ? '解压中' : '解压'}
-                                    </button>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      onClick={() => setEditorPath(entry.path)}
-                                      title="在线查看或编辑"
-                                      className="inline-flex h-7 items-center gap-1 rounded-md border border-transparent px-2 text-xs font-medium text-accent-fg hover:border-accent-border hover:bg-accent-soft"
-                                    >
-                                      查看
-                                    </button>
-                                  )}
-                                  <a
-                                    href={api.fileDownloadUrl(serverId, entry.path)}
-                                    download={entry.name}
-                                    title="流式下载到本地"
-                                    aria-label={`下载 ${entry.name}`}
-                                    className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-3 hover:bg-sunken hover:text-accent-fg"
-                                  >
-                                    <Download className="h-3.5 w-3.5" />
-                                  </a>
-                                </>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => void copyWithNotify(entry.path, `已复制路径：${entry.path}`, onNotify)}
-                                title="复制完整路径"
-                                aria-label={`复制路径 ${entry.name}`}
-                                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-3 hover:bg-sunken hover:text-fg"
-                              >
-                                <Copy className="h-3.5 w-3.5" />
-                              </button>
+
+                              {/* 槽位 3–5：复制路径 / 重命名 / 删除 */}
+                              <CopyIconButton
+                                value={entry.path}
+                                label={`路径 ${entry.name}`}
+                                toastText={`已复制路径：${entry.path}`}
+                                onNotify={onNotify}
+                                size="sm"
+                                className="hover:bg-sunken"
+                              />
                               <button
                                 type="button"
                                 disabled={batchDeleting || isDeleting}
@@ -2159,7 +2176,7 @@ export default function FilesView({
                                 }}
                                 title="重命名"
                                 aria-label={`重命名 ${entry.name}`}
-                                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-3 hover:bg-sunken hover:text-fg disabled:cursor-not-allowed disabled:opacity-40"
+                                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-sm text-fg-3 hover:bg-sunken hover:text-fg disabled:cursor-not-allowed disabled:opacity-40"
                               >
                                 <Pencil className="h-3.5 w-3.5" />
                               </button>
@@ -2169,7 +2186,7 @@ export default function FilesView({
                                 onClick={() => void handleDelete(entry)}
                                 title={isDeleting ? '正在删除…' : '删除'}
                                 aria-label={`删除 ${entry.name}`}
-                                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-3 hover:bg-danger-soft hover:text-danger-fg disabled:cursor-not-allowed disabled:opacity-60"
+                                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-sm text-fg-3 hover:bg-danger-soft hover:text-danger-fg disabled:cursor-not-allowed disabled:opacity-60"
                               >
                                 {isDeleting ? <Loader2 className="h-3.5 w-3.5 animate-spin text-danger-fg" /> : <Trash2 className="h-3.5 w-3.5" />}
                               </button>
@@ -2181,10 +2198,11 @@ export default function FilesView({
                   )}
                 </tbody>
               </table>
+              </div>
             </div>
           </div>
         </div>
-      </div>
+      </main>
 
       {/* 删除进行中状态条（不阻塞页面浏览，支持大目录长耗时反馈） */}
       {deletingPaths.size > 0 && (
@@ -2337,7 +2355,7 @@ export default function FilesView({
                   type="button"
                   aria-label="关闭上传结果提示"
                   onClick={() => setTransfer(null)}
-                  className="ml-auto inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-fg-3 transition hover:bg-black/5 hover:text-fg"
+                  className="ml-auto inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-sm text-fg-3 transition hover:bg-surface-2 hover:text-fg"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -2390,7 +2408,7 @@ export default function FilesView({
         title="目标文件已存在"
         subtitle={conflictDialog ? `目标目录：${conflictDialog.targetDir}` : undefined}
         icon={<AlertTriangle className="h-4 w-4" />}
-        iconBgClass="bg-warning-solid text-white"
+        iconBgClass="bg-warning-soft text-warning-fg border border-warning-border"
         maxWidthClass="max-w-lg"
         closeLabel="取消剩余上传"
         onClose={() => settleConflict('cancel')}
@@ -2465,7 +2483,7 @@ export default function FilesView({
         title="打包备份到当前目录"
         subtitle={`将所选 ${selectedNames.length} 项打包保存在 ${currentPath}`}
         icon={<FileArchive className="h-4 w-4" />}
-        iconBgClass="bg-warning-solid text-white"
+        iconBgClass="bg-warning-soft text-warning-fg border border-warning-border"
         maxWidthClass="max-w-md"
         closeLabel="关闭打包备份弹窗"
         closeDisabled={compressBusy}
@@ -2671,12 +2689,11 @@ export default function FilesView({
                       <td className="px-3 py-2 font-medium text-fg-2">{label}</td>
                       {(['r', 'w', 'x'] as const).map((bit) => (
                         <td key={bit} className="px-3 py-2 text-center">
-                          <input
-                            type="checkbox"
-                            aria-label={`${label} ${bit}`}
+                          <SpringCheck
+                            ariaLabel={`${label} ${bit}`}
                             checked={chmodBits ? chmodBits[role][bit] : false}
+                            disabled={chmodBusy}
                             onChange={() => toggleChmodBit(role, bit)}
-                            className="h-3.5 w-3.5 cursor-pointer accent-accent"
                           />
                         </td>
                       ))}

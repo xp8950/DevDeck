@@ -10,20 +10,23 @@ import {
   Square,
   Trash2,
   X,
+  XCircle,
 } from 'lucide-react';
 import { isAbortError } from '../aiStream';
 import { ApiError, api } from '../api';
 import type { DiagnosticLogSnapshot } from '../logDiagnose';
-import type { AIChatMessage, AIToolStep, ConfirmFn, NotifyFn } from '../types';
+import type { AIChatMessage, AIToolStep, NotifyFn } from '../types';
 import { copyWithNotify, errorMessage } from '../utils';
 import AIToolStepsBar from './AIToolStepsBar';
+import Badge from './Badge';
 import ConfirmDialog, { type ConfirmState } from './ConfirmDialog';
-import InlineAlert from './InlineAlert';
+import EmptyState from './EmptyState';
 import SimpleMarkdown from './SimpleMarkdown';
 import ContextMeter, { estimateTokens } from './fx/ContextMeter';
 import GradualBlur from './fx/GradualBlur';
 import LatticeLoader from './fx/LatticeLoader';
 import SignalOrb from './fx/SignalOrb';
+import ThoughtLine from './fx/ThoughtLine';
 
 interface Props {
   serverId: string;
@@ -37,7 +40,6 @@ interface Props {
   captureLogs: () => DiagnosticLogSnapshot;
   onOpenAISettings?: () => void;
   onClose: () => void;
-  onConfirm?: ConfirmFn;
   onNotify: NotifyFn;
 }
 
@@ -45,6 +47,12 @@ const FOLLOW_UP_CHIPS = [
   '给出容器内排查命令',
   '推导根因与关联配置',
   '如何快速止血恢复？',
+];
+
+const STARTER_CHIPS = [
+  '排查当前报错根因',
+  '检查容器关键配置风险',
+  '给出容器健康核查命令',
 ];
 
 /** 容器实时日志右侧停靠式 AI 诊断面板：左边继续看实时日志，右边流式脱敏排障与追问。 */
@@ -60,7 +68,6 @@ export default function ContainerLogAIPanel({
   captureLogs,
   onOpenAISettings,
   onClose,
-  onConfirm,
   onNotify,
 }: Props) {
   const [aiState, setAiState] = useState<'loading' | 'ready' | 'unconfigured'>('loading');
@@ -84,6 +91,7 @@ export default function ContainerLogAIPanel({
   const rafRef = useRef(0);
   const reqSeqRef = useRef(0);
   const autoConsumedRef = useRef(0);
+  const lastDiagnoseOptsRef = useRef<{ freshCapture?: boolean; question?: string } | null>(null);
   const scrollWrapRef = useRef<HTMLDivElement>(null);
   const stickBottomRef = useRef(true);
 
@@ -173,6 +181,7 @@ export default function ContainerLogAIPanel({
         onOpenAISettings?.();
         return;
       }
+      lastDiagnoseOptsRef.current = opts;
       const needFresh = opts.freshCapture || !snapshot || (snapshot.lineCount === 0 && hasLogs);
       const snap = needFresh ? captureLogs() : snapshot;
       if (needFresh && snap.lineCount > 0) {
@@ -342,18 +351,8 @@ export default function ContainerLogAIPanel({
     setMessages([]);
   };
 
-  const handleClear = async () => {
+  const handleClear = () => {
     if (messages.length === 0 || busy) return;
-    if (onConfirm) {
-      const ok = await onConfirm(
-        '清空当前对话',
-        '确定清空当前容器日志的 AI 诊断对话记录吗？',
-        { confirmLabel: '清空对话', danger: true },
-      );
-      if (!ok) return;
-      performClear();
-      return;
-    }
     setLocalConfirm({
       title: '清空当前对话',
       message: '确定清空当前容器日志的 AI 诊断对话记录吗？',
@@ -383,11 +382,10 @@ export default function ContainerLogAIPanel({
           <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent-fg" />
           <span className="truncate text-xs font-semibold text-fg">AI 日志诊断</span>
           {modelLabel && (
-            <span
-              title={modelLabel}
-              className="font-mono-code max-w-[130px] truncate rounded bg-accent-soft px-1.5 py-0.5 text-caption font-medium text-accent-fg ring-1 ring-inset ring-accent-border"
-            >
-              {modelLabel}
+            <span title={modelLabel} className="min-w-0 max-w-[130px]">
+              <Badge tone="accent" mono className="max-w-full">
+                <span className="truncate">{modelLabel}</span>
+              </Badge>
             </span>
           )}
         </div>
@@ -399,10 +397,10 @@ export default function ContainerLogAIPanel({
               disabled={!hasLogs || busy}
               onClick={() => void runDiagnose({ freshCapture: true })}
               title="重新抓取当前筛选日志并重新诊断"
-              className="inline-flex h-6 items-center gap-1 rounded-sm border border-line bg-surface px-2 text-xs font-medium text-fg-2 transition hover:border-accent hover:text-accent-fg disabled:cursor-not-allowed disabled:opacity-45"
+              className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-sm border border-line bg-surface px-2 text-xs font-medium text-fg-2 transition hover:border-accent-border hover:text-accent-fg disabled:cursor-not-allowed disabled:opacity-45"
             >
               <RefreshCw className="h-3 w-3" />
-              重抓诊断
+              <span>重抓诊断</span>
             </button>
           )}
           {messages.length > 0 && !busy && (
@@ -411,24 +409,26 @@ export default function ContainerLogAIPanel({
               onClick={() => void handleClear()}
               title="清空当前对话"
               aria-label="清空当前对话"
-              className="inline-flex h-6 w-6 items-center justify-center rounded-sm text-fg-3 transition hover:bg-danger-soft hover:text-danger-fg"
+              className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-sm px-1.5 text-xs font-medium text-fg-3 transition hover:bg-danger-soft hover:text-danger-fg"
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              <Trash2 className="h-3 w-3" />
+              <span>清空</span>
             </button>
           )}
+          <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-line" />
           <button
             type="button"
             onClick={onClose}
             title="收起 AI 诊断侧栏"
             aria-label="收起 AI 诊断侧栏"
-            className="inline-flex h-6 w-6 items-center justify-center rounded-sm text-fg-3 transition hover:bg-sunken hover:text-fg-2"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-sm text-fg-3 transition hover:bg-sunken hover:text-fg"
           >
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>
 
-      {/* 已抓取脱敏日志摘要条 + React Bits Context Meter */}
+      {/* 已抓取脱敏日志摘要条 */}
       {aiState === 'ready' && snapshot && snapshot.lineCount > 0 && (
         <div className="shrink-0 space-y-1.5 border-b border-line bg-surface/90 px-3.5 py-2 text-xs">
           <button
@@ -441,14 +441,14 @@ export default function ContainerLogAIPanel({
                 已抓取 <strong className="font-semibold text-fg">{snapshot.lineCount}</strong> 行脱敏日志
               </span>
               {snapshot.errCount > 0 && (
-                <span className="font-mono-code shrink-0 rounded bg-danger-soft px-1.5 py-0.5 text-caption font-semibold text-danger-fg">
+                <Badge tone="danger" mono>
                   ERR {snapshot.errCount}
-                </span>
+                </Badge>
               )}
               {snapshot.warnCount > 0 && (
-                <span className="font-mono-code shrink-0 rounded bg-warning-soft px-1.5 py-0.5 text-caption font-semibold text-warning-fg">
+                <Badge tone="warning" mono>
                   WARN {snapshot.warnCount}
-                </span>
+                </Badge>
               )}
             </div>
             <span className="inline-flex shrink-0 items-center gap-0.5 text-fg-3">
@@ -463,9 +463,7 @@ export default function ContainerLogAIPanel({
               {
                 key: 'logs',
                 label: '日志摘要',
-                tokens:
-                  estimateTokens(snapshot.previewLines.join('\n')) *
-                  Math.max(1, Math.round(snapshot.lineCount / Math.max(1, snapshot.previewLines.length))),
+                tokens: estimateTokens(snapshot.lines.join('\n')),
                 tone: 'accent',
               },
               {
@@ -478,7 +476,7 @@ export default function ContainerLogAIPanel({
           />
           {previewOpen && (
             <pre className="font-mono-code mt-1.5 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-sm border border-line bg-bg p-2 text-xs leading-relaxed text-fg-2">
-              {snapshot.previewLines.join('\n')}
+              {snapshot.lines.join('\n')}
             </pre>
           )}
         </div>
@@ -491,22 +489,22 @@ export default function ContainerLogAIPanel({
           <span>正在读取 AI 配置…</span>
         </div>
       ) : aiState === 'unconfigured' ? (
-        <div className="flex flex-1 items-center justify-center p-5">
-          <div className="dv-card w-full px-5 py-6 text-center">
-            <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-lg border border-line bg-bg text-accent-fg">
-              <Sparkles className="h-4 w-4" />
-            </div>
-            <p className="text-sm font-semibold text-fg">尚未配置 AI 模型密钥</p>
-            <p className="mt-1.5 text-xs leading-relaxed text-fg-3">
-              配置 API Key 后即可在查看容器实时日志时，一键抓取报错与堆栈进行流式脱敏排障。
-            </p>
-            {onOpenAISettings && (
-              <button type="button" onClick={onOpenAISettings} className="dv-btn-primary mt-4">
-                <Settings className="h-3.5 w-3.5" />
-                配置 AI 接口
-              </button>
-            )}
-          </div>
+        <div className="flex flex-1 items-center justify-center p-4">
+          <EmptyState
+            variant="stage"
+            className="max-w-full"
+            icon={<Sparkles className="h-5 w-5" />}
+            title="尚未配置 AI 模型密钥"
+            description="配置 API Key 后即可在查看容器实时日志时，一键抓取报错与堆栈进行流式脱敏排障。"
+            action={
+              onOpenAISettings ? (
+                <button type="button" onClick={onOpenAISettings} className="dv-btn-primary">
+                  <Settings className="h-3.5 w-3.5" />
+                  <span>配置 AI 接口</span>
+                </button>
+              ) : undefined
+            }
+          />
         </div>
       ) : (
         <>
@@ -517,32 +515,49 @@ export default function ContainerLogAIPanel({
             className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3.5 py-3"
           >
             {messages.length === 0 && !busy ? (
-              <div className="dv-card px-4 py-5 text-center">
-                <p className="text-xs font-semibold text-fg">
-                  {hasLogs ? `准备就绪 · ${containerName}` : '等待容器输出日志'}
-                </p>
-                <p className="mt-1 text-xs leading-relaxed text-fg-3">
-                  {hasLogs
+              <EmptyState
+                variant="embedded"
+                className="border border-line bg-surface px-4 py-6"
+                icon={<Sparkles className="h-5 w-5" />}
+                title={hasLogs ? `准备就绪 · ${containerName}` : '等待容器输出日志'}
+                description={
+                  hasLogs
                     ? '点击下方按钮自动提取当前报错堆栈（自动脱敏密码与密钥），或直接输入你的问题。'
-                    : '当前日志窗口为空，你仍可在下方直接向 AI 提问该容器的排查方法。'}
-                </p>
-                {hasLogs && (
-                  <button
-                    type="button"
-                    onClick={() => void runDiagnose({ freshCapture: true })}
-                    className="dv-btn-primary mt-3.5"
-                  >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    一键诊断当前日志
-                  </button>
-                )}
-              </div>
+                    : '当前日志窗口为空，你仍可在下方直接向 AI 提问该容器的排查方法。'
+                }
+                extra={
+                  <div className="flex flex-wrap items-center justify-center gap-1.5">
+                    {STARTER_CHIPS.map((q) => (
+                      <button
+                        key={q}
+                        type="button"
+                        onClick={() => void runDiagnose({ freshCapture: false, question: q })}
+                        className="rounded-sm border border-line bg-surface-2 px-2 py-1 text-xs text-fg-2 transition hover:border-accent-border hover:bg-accent-soft hover:text-accent-fg"
+                      >
+                        {q}
+                      </button>
+                    ))}
+                  </div>
+                }
+                action={
+                  hasLogs ? (
+                    <button
+                      type="button"
+                      onClick={() => void runDiagnose({ freshCapture: true })}
+                      className="dv-btn-primary"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      <span>一键诊断当前日志</span>
+                    </button>
+                  ) : undefined
+                }
+              />
             ) : (
               <>
                 {messages.map((m, idx) =>
                   m.role === 'user' ? (
                     <div key={idx} className="flex justify-end">
-                      <div className="max-w-[88%] rounded-lg rounded-tr-[2px] bg-accent-solid px-3 py-2 text-xs leading-relaxed text-white">
+                      <div className="max-w-[88%] rounded-2xl rounded-tr-[4px] bg-accent-solid px-3 py-2 text-xs leading-relaxed text-white shadow-xs">
                         <p className="whitespace-pre-wrap break-words">{m.content}</p>
                       </div>
                     </div>
@@ -556,13 +571,23 @@ export default function ContainerLogAIPanel({
                         <button
                           type="button"
                           onClick={() => void copyWithNotify(m.content, '已复制诊断回复', onNotify)}
-                          className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-xs text-fg-3 transition hover:bg-accent-soft hover:text-accent-fg"
+                          className="inline-flex h-6 items-center gap-1 rounded-sm px-1.5 text-xs text-fg-3 transition hover:bg-accent-soft hover:text-accent-fg"
                         >
                           <Copy className="h-3 w-3" />
-                          复制
+                          <span>复制</span>
                         </button>
                       </div>
-                      <AIToolStepsBar steps={m.steps} compact />
+                      {m.steps && m.steps.length > 0 && (
+                        <ThoughtLine
+                          working={false}
+                          compact
+                          label="自动取证"
+                          doneLabel={`已完成 ${m.steps.length} 步取证`}
+                          className="border-b border-line bg-surface-2/60"
+                        >
+                          <AIToolStepsBar embedded steps={m.steps} compact />
+                        </ThoughtLine>
+                      )}
                       <div className="p-3">
                         <SimpleMarkdown content={m.content} />
                       </div>
@@ -574,7 +599,7 @@ export default function ContainerLogAIPanel({
                   <>
                     {pendingQuestion && (
                       <div className="flex justify-end">
-                        <div className="max-w-[88%] rounded-lg rounded-tr-[2px] bg-accent-solid px-3 py-2 text-xs leading-relaxed text-white">
+                        <div className="max-w-[88%] rounded-2xl rounded-tr-[4px] bg-accent-solid px-3 py-2 text-xs leading-relaxed text-white shadow-xs">
                           <p className="whitespace-pre-wrap break-words">{pendingQuestion}</p>
                         </div>
                       </div>
@@ -590,43 +615,59 @@ export default function ContainerLogAIPanel({
                           <button
                             type="button"
                             onClick={handleStop}
-                            className="inline-flex h-5 items-center gap-1 rounded border border-danger-border bg-danger-soft px-1.5 text-xs font-semibold text-danger-fg transition hover:bg-danger-soft"
+                            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-sm border border-danger-border bg-danger-soft px-2 text-xs font-semibold text-danger-fg transition dv-soft-danger-hover"
                           >
-                            <Square className="h-2 w-2 fill-current" />
-                            停止
+                            <Square className="h-2.5 w-2.5 fill-current" />
+                            <span>停止</span>
                           </button>
                         </div>
-                        <AIToolStepsBar steps={streamingSteps} compact />
+                        {streamingSteps.length > 0 && (
+                          <ThoughtLine
+                            working={streamingSteps.some((s) => s.running)}
+                            compact
+                            label={
+                              streamingSteps.some((s) => s.running)
+                                ? `正在${streamingSteps.find((s) => s.running)?.label}…`
+                                : '汇总取证结果中…'
+                            }
+                            doneLabel={`已完成 ${streamingSteps.length} 步取证`}
+                            elapsedSec={elapsedSec}
+                            className="border-b border-line bg-surface-2/60"
+                          >
+                            <AIToolStepsBar embedded steps={streamingSteps} compact />
+                          </ThoughtLine>
+                        )}
                         <div className="dv-token-fade-in p-3">
                           <SimpleMarkdown content={streamingReply} />
+                          <span aria-hidden="true" className="dv-stream-caret mt-1" />
                         </div>
                       </div>
                     ) : (
                       <div className="dv-card overflow-hidden border-accent-border bg-surface text-xs text-fg-2">
-                        <div className="flex items-center justify-between gap-2 px-3 py-3">
-                          <div className="flex min-w-0 items-center gap-2.5">
-                            <LatticeLoader />
-                            <span className="dv-thought-shimmer truncate font-medium">
-                              {streamingSteps.some((s) => s.running)
-                                ? `正在${streamingSteps.find((s) => s.running)?.label}…`
-                                : streamingSteps.length > 0
-                                  ? '汇总取证结果中…'
-                                  : '正在分析日志…'}
-                            </span>
-                            {elapsedSec > 0 && (
-                              <span className="tabular-nums shrink-0 text-fg-3">{elapsedSec}s</span>
-                            )}
-                          </div>
-                          <button
-                            type="button"
-                            onClick={handleStop}
-                            className="inline-flex h-6 shrink-0 items-center gap-1 rounded border border-danger-border bg-danger-soft px-2 text-xs font-semibold text-danger-fg transition hover:bg-danger-soft"
-                          >
-                            <Square className="h-2 w-2 fill-current" />
-                            停止
-                          </button>
-                        </div>
-                        <AIToolStepsBar steps={streamingSteps} compact />
+                        <ThoughtLine
+                          working
+                          compact
+                          label={
+                            streamingSteps.some((s) => s.running)
+                              ? `正在${streamingSteps.find((s) => s.running)?.label}…`
+                              : streamingSteps.length > 0
+                                ? '汇总取证结果中…'
+                                : '正在分析日志…'
+                          }
+                          elapsedSec={elapsedSec}
+                          trailing={
+                            <button
+                              type="button"
+                              onClick={handleStop}
+                              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-sm border border-danger-border bg-danger-soft px-2 text-xs font-semibold text-danger-fg transition dv-soft-danger-hover"
+                            >
+                              <Square className="h-2.5 w-2.5 fill-current" />
+                              <span>停止</span>
+                            </button>
+                          }
+                        >
+                          {streamingSteps.length > 0 ? <AIToolStepsBar embedded steps={streamingSteps} compact /> : undefined}
+                        </ThoughtLine>
                       </div>
                     )}
                   </>
@@ -634,7 +675,52 @@ export default function ContainerLogAIPanel({
               </>
             )}
 
-            {errorMsg && <InlineAlert tone="error" mono={false} message={errorMsg} />}
+            {errorMsg && (
+              <div
+                role="alert"
+                className="space-y-2 rounded-lg border border-danger-border bg-danger-soft px-3 py-2.5 text-xs text-danger-fg"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex min-w-0 flex-1 items-start gap-1.5">
+                    <XCircle className="mt-1 h-3.5 w-3.5 shrink-0" />
+                    <span className="min-w-0 break-words leading-5">{errorMsg}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setErrorMsg('')}
+                    title="关闭提示"
+                    aria-label="关闭错误提示"
+                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-sm text-danger-fg transition dv-soft-danger-hover"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 pl-5">
+                  {!busy && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void runDiagnose(lastDiagnoseOptsRef.current ?? { freshCapture: messages.length === 0 })
+                      }
+                      className="dv-btn-secondary h-7 px-2.5 text-xs"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      <span>重试</span>
+                    </button>
+                  )}
+                  {onOpenAISettings && (
+                    <button
+                      type="button"
+                      onClick={onOpenAISettings}
+                      className="dv-btn-secondary h-7 px-2.5 text-xs"
+                    >
+                      <Settings className="h-3 w-3" />
+                      <span>AI 接口设置</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
           <GradualBlur scrollRef={scrollWrapRef} position="both" size={22} fadeColor="var(--surface-2)" />
           </div>
@@ -669,16 +755,16 @@ export default function ContainerLogAIPanel({
                   }
                 }}
                 placeholder="追问报错原因或排查命令（Enter 发送）"
-                className="dv-input min-h-[48px] flex-1 resize-none px-2.5 py-1.5 text-xs leading-relaxed disabled:opacity-60"
+                className="dv-input h-auto min-h-[48px] flex-1 resize-none px-2.5 py-1.5 text-xs leading-relaxed disabled:opacity-60"
               />
               {busy ? (
                 <button
                   type="button"
                   onClick={handleStop}
-                  className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-danger-border bg-danger-soft px-3 text-xs font-semibold text-danger-fg transition hover:bg-danger-soft"
+                  className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-danger-border bg-danger-soft px-3 text-xs font-semibold text-danger-fg transition dv-soft-danger-hover"
                 >
                   <Square className="h-2.5 w-2.5 fill-current" />
-                  停止
+                  <span>停止</span>
                 </button>
               ) : (
                 <button
@@ -688,7 +774,7 @@ export default function ContainerLogAIPanel({
                   className="dv-btn-primary h-8 shrink-0 px-3"
                 >
                   <Send className="h-3.5 w-3.5" />
-                  发送
+                  <span>发送</span>
                 </button>
               )}
             </div>

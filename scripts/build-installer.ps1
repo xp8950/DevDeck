@@ -1,4 +1,4 @@
-# Build DevDeck Windows GUI binary (with icon + VERSIONINFO) and Inno Setup installer.
+﻿# 构建 DevDeck Windows GUI 可执行文件与 Inno Setup 安装包
 param(
     [switch]$SkipFrontend,
     [switch]$SkipInstaller,
@@ -25,7 +25,7 @@ Write-Host "==> Building DevDeck v$Version (build $BuildTime)" -ForegroundColor 
 
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
-# 1. Sync web/package.json version cleanly without mangling indentation when already matching
+# 1. 同步 web/package.json 版本号
 $PkgPath = Join-Path $Root 'web\package.json'
 $PkgRaw = Get-Content -Raw -Encoding UTF8 $PkgPath
 $Pkg = $PkgRaw | ConvertFrom-Json
@@ -35,7 +35,7 @@ if ($Pkg.version -ne $Version) {
     Write-Host "    Synced web/package.json -> $Version"
 }
 
-# 2. Generate brand icons (.ico + PWA PNGs)
+# 2. 生成品牌图标（ICO 与 PWA PNG）
 Write-Host "==> Generating brand icons..." -ForegroundColor Cyan
 $PrevEAP = $ErrorActionPreference
 try {
@@ -51,7 +51,7 @@ if ($PilExit -ne 0) {
 python (Join-Path $Root 'scripts\generate-icon.py')
 if ($LASTEXITCODE -ne 0) { throw "Icon generation failed." }
 
-# 3. Generate Windows resource (.syso) with icon + VERSIONINFO via go-winres
+# 3. 通过 go-winres 嵌入 Windows 图标与版本信息
 Write-Host "==> Embedding Windows icon & version metadata..." -ForegroundColor Cyan
 $WinResDir = Join-Path $Root 'build\winres'
 New-Item -ItemType Directory -Force -Path $WinResDir | Out-Null
@@ -142,7 +142,7 @@ if (-not $WinResBin) {
 & $WinResBin make --in $WinResPath --out (Join-Path $Root 'cmd\devdeck\rsrc') --arch amd64
 if ($LASTEXITCODE -ne 0) { throw "go-winres failed." }
 
-# 4. Build frontend bundle
+# 4. 构建前端产物
 if (-not $SkipFrontend) {
     Write-Host "==> Building frontend..." -ForegroundColor Cyan
     $WebDir = Join-Path $Root 'web'
@@ -159,7 +159,7 @@ if (-not $SkipFrontend) {
     throw "web\dist\index.html not found; run without -SkipFrontend first."
 }
 
-# 5. Build Windows amd64 GUI binary (no black console window)
+# 5. 构建 Windows amd64 无控制台可执行文件
 Write-Host "==> Building devdeck.exe..." -ForegroundColor Cyan
 $env:GOOS = 'windows'
 $env:GOARCH = 'amd64'
@@ -167,7 +167,7 @@ $LdFlags = "-s -w -H=windowsgui -X devdeck/internal/buildinfo.Version=$Version -
 go build -trimpath -ldflags="$LdFlags" -o (Join-Path $Root 'devdeck.exe') .\cmd\devdeck
 if ($LASTEXITCODE -ne 0) { throw "Go build failed." }
 
-# 6. Build Inno Setup installer
+# 6. 构建 Inno Setup 安装包
 if (-not $SkipInstaller) {
     Write-Host "==> Building Windows installer..." -ForegroundColor Cyan
     $Iscc = Find-Tool -CommandName 'ISCC.exe' -Candidates @(

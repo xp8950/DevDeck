@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path"
 	"regexp"
 	"slices"
 	"sort"
@@ -16,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"devdeck/internal/docker"
+	"devdeck/internal/gitops"
 	"devdeck/internal/logclean"
 	"devdeck/internal/workflow"
 
@@ -62,6 +65,8 @@ type DiagnosticSource interface {
 	GetRunClusters(ctx context.Context, severity string) ([]workflow.ClusterRecord, error)
 	SearchHistoryClusters(ctx context.Context, query string, severity string, limit int) ([]workflow.ClusterRecord, error)
 	ListRecentRunsAndSnapshots(ctx context.Context, limit int) ([]workflow.WorkflowRun, []workflow.SnapshotRecord, error)
+	SearchRepoCode(ctx context.Context, query string, pathPrefix string) (*gitops.CodeSearchResult, error)
+	ReadRepoFile(ctx context.Context, pathOrHint string, startLine int, endLine int) (*gitops.SourceExcerpt, error)
 }
 
 type liveDiagnosticSource struct {
@@ -70,6 +75,8 @@ type liveDiagnosticSource struct {
 	serverID   string
 	workflowID string
 	runID      string
+	repoPath   string
+	repoRef    string
 }
 
 // LiveSourceCapabilities 标记当前诊断上下文可启用的只读工具域。
@@ -79,6 +86,7 @@ type LiveSourceCapabilities struct {
 	HasRun        bool
 	HasWorkflow   bool
 	HasHistory    bool
+	HasRepo       bool
 }
 
 // NewLiveDiagnosticSource 创建通过闭包锁定 serverID/workflowID/runID 的生产环境只读取证源（绝不开放跨主机或任何写接口）。
@@ -89,15 +97,40 @@ func NewLiveDiagnosticSource(
 	workflowID string,
 	runID string,
 ) (DiagnosticSource, LiveSourceCapabilities) {
+	return NewLiveDiagnosticSourceWithRepo(mgr, wfSvc, serverID, workflowID, runID, "", "")
+}
+
+// NewLiveDiagnosticSourceWithRepo 创建同时锁定指定只读 Git 仓库与快照 Commit 引用的诊断数据源。
+func NewLiveDiagnosticSourceWithRepo(
+	mgr *docker.Manager,
+	wfSvc *workflow.Service,
+	serverID string,
+	workflowID string,
+	runID string,
+	repoPath string,
+	repoRef string,
+) (DiagnosticSource, LiveSourceCapabilities) {
 	srv := strings.TrimSpace(serverID)
 	wf := strings.TrimSpace(workflowID)
 	rn := strings.TrimSpace(runID)
+	rp := strings.TrimSpace(repoPath)
+	rf := strings.TrimSpace(repoRef)
+	hasRepo := false
+	if rp != "" {
+		if info, err := os.Stat(rp); err == nil && info.IsDir() {
+			hasRepo = true
+			if rf == "" {
+				rf = "HEAD"
+			}
+		}
+	}
 	caps := LiveSourceCapabilities{
 		HasDocker:     mgr != nil && srv != "",
 		HasRemoteHost: mgr != nil && srv != "" && srv != docker.LocalServerID,
 		HasRun:        wfSvc != nil && rn != "",
 		HasWorkflow:   wfSvc != nil && wf != "",
 		HasHistory:    wfSvc != nil && wf != "",
+		HasRepo:       hasRepo,
 	}
 	return &liveDiagnosticSource{
 		mgr:        mgr,
@@ -105,6 +138,8 @@ func NewLiveDiagnosticSource(
 		serverID:   srv,
 		workflowID: wf,
 		runID:      rn,
+		repoPath:   rp,
+		repoRef:    rf,
 	}, caps
 }
 
@@ -352,6 +387,39 @@ func (s *liveDiagnosticSource) ListRecentRunsAndSnapshots(
 	return runs, snaps, nil
 }
 
+func (s *liveDiagnosticSource) SearchRepoCode(
+	ctx context.Context,
+	query string,
+	pathPrefix string,
+) (*gitops.CodeSearchResult, error) {
+	if s.repoPath == "" {
+		return nil, errors.New("当前工作流未绑定本地 Git 代码仓库")
+	}
+	res, err := gitops.SearchCodeAtRef(ctx, s.repoPath, s.repoRef, query, pathPrefix, 25)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (s *liveDiagnosticSource) ReadRepoFile(
+	ctx context.Context,
+	pathOrHint string,
+	startLine int,
+	endLine int,
+) (*gitops.SourceExcerpt, error) {
+	if s.repoPath == "" {
+		return nil, errors.New("当前工作流未绑定本地 Git 代码仓库")
+	}
+	ex, err := gitops.ReadSourceRangeAtRef(ctx, s.repoPath, s.repoRef, pathOrHint, startLine, endLine)
+	if err != nil {
+		return nil, err
+	}
+	// 隐去宿主机磁盘绝对路径，仅向模型暴露仓库内相对路径。
+	ex.RepoPath = ""
+	return &ex, nil
+}
+
 func sanitizeClusterForTool(c workflow.ClusterRecord) workflow.ClusterRecord {
 	c.Template = logclean.Redact(c.Template)
 	c.Logger = logclean.Redact(c.Logger)
@@ -429,7 +497,7 @@ func redactToolText(s, trimmedKey string, maxRunes int) string {
 
 func sanitizeToolJSONNode(parentKey string, node any, trimmedKey string, b toolJSONBudget) any {
 	switch val := node.(type) {
-	case nil, bool, json.Number, float64, int, int64:
+	case nil, bool, json.Number:
 		return val
 	case string:
 		if parentKey != "" && sensitiveJSONFieldKeyRE.MatchString(parentKey) {
@@ -629,6 +697,17 @@ type recentRunsArgs struct {
 	Limit int `json:"limit,omitempty" jsonschema:"description=返回最近运行与 Git 快照条数（1-10，默认 5）"`
 }
 
+type searchRepoCodeArgs struct {
+	Query      string `json:"query" jsonschema:"description=要检索的类名、方法名、报错关键词、缩写 Logger（如 c.e.w.OrderService）或配置键"`
+	PathPrefix string `json:"pathPrefix,omitempty" jsonschema:"description=可选仓库内相对目录或文件前缀过滤（如 src/main/java 或 internal/order）"`
+}
+
+type readRepoFileArgs struct {
+	Path      string `json:"path" jsonschema:"description=仓库内相对路径、堆栈文件名（如 OrderService.java:153）或完整/缩写 Logger 类名"`
+	StartLine int    `json:"startLine,omitempty" jsonschema:"description=起始行号（1 基，留空或 0 则围绕堆栈行号或从文件顶部读取）"`
+	EndLine   int    `json:"endLine,omitempty" jsonschema:"description=结束行号（单次最多返回 160 行）"`
+}
+
 func buildDiagnosticEinoTools(
 	src DiagnosticSource,
 	caps LiveSourceCapabilities,
@@ -645,6 +724,7 @@ func buildDiagnosticEinoTools(
 			HasRun:        true,
 			HasWorkflow:   true,
 			HasHistory:    true,
+			HasRepo:       true,
 		}
 	}
 
@@ -861,6 +941,58 @@ func buildDiagnosticEinoTools(
 			return nil, err
 		}
 		tools = append(tools, tRuns)
+	}
+
+	if caps.HasRepo {
+		tCodeSearch, err := utils.InferTool(
+			"search_repo_code",
+			"在本次运行锚定的只读 Git 代码快照版本（精确锁定快照 Commit 对象，不受本地未提交脏文件干扰）中检索类名、方法名、异常文案或缩写 Logger，快速定位业务源文件",
+			func(ctx context.Context, in searchRepoCodeArgs) (string, error) {
+				q := strings.TrimSpace(in.Query)
+				if q == "" {
+					tr.markStarted()
+					return `{"ok":false,"error":"query 不能为空"}`, nil
+				}
+				label := fmt.Sprintf("检索快照源码 (%s)", logclean.TruncateRunes(q, 24))
+				out := tr.runTool(ctx, "search_repo_code", label, func(cCtx context.Context) (any, string, error) {
+					res, err := src.SearchRepoCode(cCtx, q, in.PathPrefix)
+					if err != nil {
+						return nil, "", err
+					}
+					return res, fmt.Sprintf("命中 %d 处代码 · 匹配文件 %d 个 (@%s)", len(res.Hits), len(res.MatchedFiles), res.ShortRef), nil
+				})
+				return out, nil
+			},
+		)
+		if err != nil {
+			return nil, err
+		}
+		tools = append(tools, tCodeSearch)
+
+		tCodeRead, err := utils.InferTool(
+			"read_repo_file",
+			"按相对路径、堆栈 Class.java:行号 或完整/缩写 Logger 类名，只读读取本次快照锚定 Git Commit 中的精确源代码片段（用于核实堆栈行号现场与真实业务逻辑）",
+			func(ctx context.Context, in readRepoFileArgs) (string, error) {
+				p := strings.TrimSpace(in.Path)
+				if p == "" {
+					tr.markStarted()
+					return `{"ok":false,"error":"path 不能为空"}`, nil
+				}
+				label := fmt.Sprintf("读取快照源码 (%s)", logclean.TruncateRunes(p, 28))
+				out := tr.runTool(ctx, "read_repo_file", label, func(cCtx context.Context) (any, string, error) {
+					ex, err := src.ReadRepoFile(cCtx, p, in.StartLine, in.EndLine)
+					if err != nil {
+						return nil, "", err
+					}
+					return ex, fmt.Sprintf("%s:%d-%d (@%s)", path.Base(ex.Path), ex.StartLine, ex.EndLine, ex.ShortRef), nil
+				})
+				return out, nil
+			},
+		)
+		if err != nil {
+			return nil, err
+		}
+		tools = append(tools, tCodeRead)
 	}
 
 	return tools, nil

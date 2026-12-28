@@ -10,7 +10,6 @@ export interface DiagnosableLogLine {
 
 export interface DiagnosticLogSnapshot {
   lines: string[];
-  previewLines: string[];
   lineCount: number;
   errCount: number;
   warnCount: number;
@@ -139,7 +138,6 @@ export function selectDiagnosticLogs(
   let errCount = 0;
   let warnCount = 0;
   const lines: string[] = [];
-  const previewLines: string[] = [];
   let inPem = false;
 
   for (const item of chosen) {
@@ -167,9 +165,7 @@ export function selectDiagnosticLogs(
     else if (itemToFormat.level === 'WARN') warnCount++;
     const formatted = formatLineWithTS(itemToFormat);
     if (formatted) {
-      const safeLine = redactPreviewLine(formatted);
-      lines.push(safeLine);
-      previewLines.push(safeLine);
+      lines.push(redactPreviewLine(formatted));
     }
   }
 
@@ -181,7 +177,6 @@ export function selectDiagnosticLogs(
 
   return {
     lines,
-    previewLines,
     lineCount: lines.length,
     errCount,
     warnCount,

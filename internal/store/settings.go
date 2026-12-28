@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 )
@@ -101,18 +100,6 @@ type AIConfigInput struct {
 	TimeoutSec  int    `json:"timeoutSec,omitempty"`
 }
 
-// AIConfigView 为可安全通过 HTTP API 返回的脱敏单配置视图（映射自当前激活供应商）。
-type AIConfigView struct {
-	Enabled    bool   `json:"enabled"`
-	Format     string `json:"format"`
-	BaseURL    string `json:"baseUrl"`
-	Model      string `json:"model"`
-	HasAPIKey  bool   `json:"hasApiKey"`
-	MaxTokens  int    `json:"maxTokens"`
-	TimeoutSec int    `json:"timeoutSec"`
-	UpdatedAt  string `json:"updatedAt,omitempty"`
-}
-
 // AIConfig 保存供内部 API 调用的已解密当前激活 AI 服务商配置。
 type AIConfig struct {
 	Enabled    bool
@@ -164,8 +151,6 @@ type MCPConfig struct {
 	Token   string `json:"token"`
 }
 
-var renameFileForStore = os.Rename
-
 const (
 	atomicRenameMaxAttempts = 5
 	atomicRenameBackoff     = 30 * time.Millisecond
@@ -201,7 +186,7 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 
 	var lastErr error
 	for attempt := range atomicRenameMaxAttempts {
-		if err := renameFileForStore(tmpPath, path); err == nil {
+		if err := os.Rename(tmpPath, path); err == nil {
 			cleanup = false
 			return nil
 		} else {
@@ -803,35 +788,6 @@ func activeProviderLocked(ws *storedAIWorkspace) (storedAIProvider, bool) {
 	return ws.Providers[idx], true
 }
 
-// GetAIConfigView 返回映射自当前激活供应商与模型的脱敏单配置视图（向后兼容）。
-func (s *Store) GetAIConfigView() AIConfigView {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	p, ok := activeProviderLocked(&s.ai)
-	if !ok {
-		return AIConfigView{
-			Enabled:    s.ai.Enabled,
-			Format:     AIFormatOpenAI,
-			MaxTokens:  s.ai.MaxTokens,
-			TimeoutSec: s.ai.TimeoutSec,
-		}
-	}
-	model := s.ai.ActiveModelID
-	if model == "" {
-		model = firstEnabledModelID(p.Models)
-	}
-	return AIConfigView{
-		Enabled:    isProviderReady(p, model),
-		Format:     p.Format,
-		BaseURL:    p.BaseURL,
-		Model:      model,
-		HasAPIKey:  p.APIKeyEnc != "",
-		MaxTokens:  s.ai.MaxTokens,
-		TimeoutSec: s.ai.TimeoutSec,
-		UpdatedAt:  p.UpdatedAt,
-	}
-}
-
 // GetAIConfig 返回供内部 LLM 请求使用的已解密当前激活 AI 配置。
 func (s *Store) GetAIConfig() AIConfig {
 	s.mu.RLock()
@@ -875,111 +831,6 @@ func (s *Store) GetAIConfig() AIConfig {
 		MaxTokens:  maxTokens,
 		TimeoutSec: timeoutSec,
 	}
-}
-
-// SaveAIConfig 兼容旧版单配置 PUT /api/ai/config：更新或创建对应供应商并设为当前激活。
-func (s *Store) SaveAIConfig(in AIConfigInput) (AIConfigView, error) {
-	in = normalizeAIInput(in)
-	if err := validateAIInput(in, in.Enabled); err != nil {
-		return AIConfigView{}, err
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	prev := s.ai
-
-	idx := -1
-	if in.ProviderID != "" {
-		idx = findProviderIdx(&s.ai, in.ProviderID)
-	} else if s.ai.ActiveProviderID != "" {
-		idx = findProviderIdx(&s.ai, s.ai.ActiveProviderID)
-	}
-
-	var cur storedAIProvider
-	if idx >= 0 {
-		cur = s.ai.Providers[idx]
-	} else {
-		id, err := newAIProviderID()
-		if err != nil {
-			return AIConfigView{}, err
-		}
-		presetKey, name := guessPresetKeyAndName(in.Format, in.BaseURL)
-		cur = storedAIProvider{
-			ID:        id,
-			PresetKey: presetKey,
-			Name:      name,
-			Enabled:   true,
-		}
-	}
-
-	var (
-		keyEnc string
-		err    error
-	)
-	if in.ClearAPIKey {
-		keyEnc = ""
-	} else {
-		keyEnc, err = encryptIfSet(s.key, cur.APIKeyEnc, in.APIKey)
-		if err != nil {
-			return AIConfigView{}, err
-		}
-	}
-	models := slices.Clone(cur.Models)
-	if in.Model != "" {
-		found := false
-		for i := range models {
-			if models[i].ID == in.Model {
-				models[i].Enabled = true
-				found = true
-				break
-			}
-		}
-		if !found {
-			models = append(models, AIModelEntry{ID: in.Model, Enabled: true})
-		}
-	}
-	providerEnabled := cur.Enabled
-	if in.Enabled {
-		providerEnabled = true
-	}
-	rec := storedAIProvider{
-		ID:        cur.ID,
-		PresetKey: cur.PresetKey,
-		Name:      cur.Name,
-		Format:    in.Format,
-		BaseURL:   in.BaseURL,
-		APIKeyEnc: keyEnc,
-		APIKeyURL: cur.APIKeyURL,
-		Enabled:   providerEnabled,
-		Models:    normalizeModels(models),
-		UpdatedAt: nowUTC(),
-	}
-	nextProviders := append([]storedAIProvider(nil), s.ai.Providers...)
-	if idx >= 0 {
-		nextProviders[idx] = rec
-	} else {
-		nextProviders = append(nextProviders, rec)
-	}
-	s.ai.Providers = nextProviders
-	s.ai.Enabled = in.Enabled
-	s.ai.ActiveProviderID = rec.ID
-	s.ai.ActiveModelID = in.Model
-	s.ai.MaxTokens = in.MaxTokens
-	s.ai.TimeoutSec = in.TimeoutSec
-	if err := saveJSONFile(filepath.Join(s.dir, aiFileName), s.ai); err != nil {
-		s.ai = prev
-		return AIConfigView{}, err
-	}
-	return AIConfigView{
-		Enabled:    s.ai.Enabled,
-		Format:     rec.Format,
-		BaseURL:    rec.BaseURL,
-		Model:      s.ai.ActiveModelID,
-		HasAPIKey:  rec.APIKeyEnc != "",
-		MaxTokens:  s.ai.MaxTokens,
-		TimeoutSec: s.ai.TimeoutSec,
-		UpdatedAt:  rec.UpdatedAt,
-	}, nil
 }
 
 // MergeAIConfigForTest 仅在目标协议与主机端口一致时复用对应供应商已保存的 API Key。

@@ -401,29 +401,6 @@ func (m *Manager) dialServer(ctx context.Context, selfID string, cfg store.Serve
 	return client, err
 }
 
-// SetClient 注册或替换 serverID 对应的缓存客户端（用于自定义或模拟传输）。
-func (m *Manager) SetClient(serverID string, client *Client) {
-	m.mu.Lock()
-	old, existed := m.clients[serverID]
-	m.gens[serverID]++
-	if fl, busy := m.connecting[serverID]; busy {
-		delete(m.connecting, serverID)
-		if fl.cancel != nil {
-			fl.cancel()
-		}
-	}
-	if client == nil {
-		delete(m.clients, serverID)
-	} else {
-		m.clients[serverID] = client
-	}
-	m.mu.Unlock()
-	if existed && old != nil && old != client {
-		_ = old.Close()
-	}
-	m.cleanupUpstreamJumps("")
-}
-
 // Invalidate 在配置变更、删除或重置指纹后递增代数、取消在途拨号并关闭缓存客户端（含跳板传输与下游主机）。
 func (m *Manager) Invalidate(serverID string) {
 	m.invalidateVisited(serverID, make(map[string]bool))

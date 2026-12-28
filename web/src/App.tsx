@@ -16,6 +16,13 @@ import {
   type FxLevel,
 } from './fxLevel';
 import {
+  matchPetByProvider,
+  persistPetPrefs,
+  readPetPrefs,
+  type PetId,
+  type PetPrefs,
+} from './petConfig';
+import {
   applyTheme,
   persistThemePreference,
   readThemePreference,
@@ -43,6 +50,15 @@ import AppSidebar from './components/AppSidebar';
 import ConfirmDialog, { type ConfirmState } from './components/ConfirmDialog';
 import ContainersView from './components/ContainersView';
 import DevDeckLogo from './components/DevDeckLogo';
+import WindowControls from './components/WindowControls';
+import {
+  installDesktopExternalLinkHandler,
+  isDesktopWindow,
+  startDesktopWindowDrag,
+  startDesktopWindowResize,
+  subscribeDesktopMaximized,
+  toggleMaximizeDesktopWindow,
+} from './desktopWindow';
 import ErrorBoundary from './components/ErrorBoundary';
 import HeaderTunnelsPopover from './components/HeaderTunnelsPopover';
 import HostSwitcher from './components/HostSwitcher';
@@ -67,8 +83,8 @@ const AboutModal = lazy(() => import('./components/AboutModal'));
 const ServerModal = lazy(() => import('./components/ServerModal'));
 const CommandPalette = lazy(() => import('./components/CommandPalette'));
 const CreateContainerModal = lazy(() => import('./components/CreateContainerModal'));
+const DesktopPet = lazy(() => import('./components/DesktopPet'));
 
-const LOCAL_ID = LOCAL_SERVER_ID;
 const ACTIVE_SERVER_STORAGE_KEY = 'devdeck_active_server_id';
 const SIDEBAR_STORAGE_KEY = 'devdeck_sidebar_collapsed';
 const FPS_STORAGE_KEY = 'devdeck_show_fps';
@@ -121,7 +137,7 @@ function ViewFallback() {
 export default function App() {
   const [servers, setServers] = useState<ServerView[]>([]);
   const [serversLoaded, setServersLoaded] = useState(false);
-  const [activeServerId, setActiveServerId] = useState<string>(() => readSavedServerId() ?? LOCAL_ID);
+  const [activeServerId, setActiveServerId] = useState<string>(() => readSavedServerId() ?? LOCAL_SERVER_ID);
   const [module, setModule] = useState<Module>('containers');
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
   const [containers, setContainers] = useState<ContainerSummary[]>([]);
@@ -157,6 +173,8 @@ export default function App() {
   const [themePref, setThemePref] = useState<ThemePreference>(readThemePreference);
   const [fxPref, setFxPref] = useState<FxLevel>(readFxLevelPreference);
   const [fxEffective, setFxEffective] = useState<FxLevel>(() => applyFxLevel(readFxLevelPreference()));
+  const [petPrefs, setPetPrefs] = useState<PetPrefs>(readPetPrefs);
+  const [activeAIPetId, setActiveAIPetId] = useState<PetId>('Gemini');
   const [refreshSpinKey, setRefreshSpinKey] = useState(0);
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() =>
     resolveTheme(readThemePreference(), getSystemPrefersDark()),
@@ -175,6 +193,10 @@ export default function App() {
   }, []);
   const hostReqRef = useRef(0);
   const hostInFlightRef = useRef(false);
+  const hostSyncedRef = useRef<{ serverId: string | null; hasData: boolean }>({
+    serverId: null,
+    hasData: false,
+  });
   const resettingHostKeyRef = useRef(false);
   const toastSeqRef = useRef(0);
   const confirmQueueCtrlRef = useRef<ConfirmQueueController | null>(null);
@@ -205,6 +227,34 @@ export default function App() {
       // 忽略本地存储异常
     }
   }, [autoRefreshSec]);
+
+  const handleChangePetPrefs = useCallback((next: PetPrefs) => {
+    setPetPrefs(next);
+    persistPetPrefs(next);
+  }, []);
+
+  // 同步当前激活的 AI 供应商以自动切换对应 AI 娘桌宠
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getAIWorkspace()
+      .then((ws) => {
+        if (cancelled) return;
+        const active =
+          ws.providers.find((p) => p.id === ws.activeProviderId) ??
+          ws.providers.find((p) => p.enabled) ??
+          ws.providers[0];
+        if (active) {
+          setActiveAIPetId(matchPetByProvider(active.presetKey, active.name, active.baseUrl));
+        }
+      })
+      .catch(() => {
+        // AI 配置读取失败不影响主流程，保持默认角色
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [aiTick]);
 
   useEffect(() => {
     setResolvedTheme(applyTheme(themePref));
@@ -374,12 +424,12 @@ export default function App() {
           resolvedNext = selectId;
           setActiveServerId(selectId);
         } else if (firstLoad && !manualServerSelectedRef.current) {
-          resolvedNext = resolveInitialServerId(readSavedServerId(), list, LOCAL_ID);
+          resolvedNext = resolveInitialServerId(readSavedServerId(), list, LOCAL_SERVER_ID);
           setActiveServerId(resolvedNext);
         } else {
           setActiveServerId((cur) => {
-            const keep = cur === LOCAL_ID || list.some((s) => s.id === cur);
-            resolvedNext = keep ? cur : resolveInitialServerId(null, list, LOCAL_ID);
+            const keep = cur === LOCAL_SERVER_ID || list.some((s) => s.id === cur);
+            resolvedNext = keep ? cur : resolveInitialServerId(null, list, LOCAL_SERVER_ID);
             return resolvedNext;
           });
         }
@@ -412,6 +462,7 @@ export default function App() {
     try {
       const [info, list] = await Promise.all([api.getInfo(srvId), api.listContainers(srvId, true)]);
       if (reqId !== hostReqRef.current) return;
+      hostSyncedRef.current = { serverId: srvId, hasData: true };
       setServerInfo(info);
       setContainers(list);
       setLoadedServerId(srvId);
@@ -420,11 +471,18 @@ export default function App() {
     } catch (e) {
       if (reqId !== hostReqRef.current) return;
       if (!silent) {
-        setServerInfo(null);
-        setContainers([]);
-        setSelectedId(null);
-        setLoadedServerId(srvId);
-        setConnError(errorMessage(e));
+        // 同主机已有有效数据时保留旧视图，仅通过顶部提示反馈刷新异常
+        const hasStaleSameHost =
+          hostSyncedRef.current.serverId === srvId && hostSyncedRef.current.hasData;
+        if (hasStaleSameHost) {
+          notify(false, `刷新失败，已保留当前数据：${errorMessage(e, '连接异常')}`);
+        } else {
+          setServerInfo(null);
+          setContainers([]);
+          setSelectedId(null);
+          setLoadedServerId(srvId);
+          setConnError(errorMessage(e));
+        }
       }
     } finally {
       if (reqId === hostReqRef.current) {
@@ -432,7 +490,7 @@ export default function App() {
         if (!silent) setLoadingContainers(false);
       }
     }
-  }, []);
+  }, [notify]);
 
   useEffect(() => {
     void loadServers();
@@ -440,6 +498,7 @@ export default function App() {
 
   useEffect(() => {
     if (!serversLoaded) return;
+    hostSyncedRef.current = { serverId: null, hasData: false };
     setNavState((s) => (s.intent ? { intent: undefined, tick: s.tick + 1 } : s));
     setServerInfo(null);
     setContainers([]);
@@ -511,7 +570,7 @@ export default function App() {
     setRefreshTick((t) => t + 1);
   };
 
-  const isLocal = activeServerId === LOCAL_ID;
+  const isLocal = activeServerId === LOCAL_SERVER_ID;
   const connected = !!effectiveServerInfo && !effectiveConnError;
   const connectingHost = !isHostSynced || (loadingContainers && !connected && !effectiveConnError);
 
@@ -530,7 +589,7 @@ export default function App() {
   const handleResetActiveHostKey = useCallback(async () => {
     if (resettingHostKeyRef.current) return;
     const targetId = activeServerIdRef.current;
-    if (!targetId || targetId === LOCAL_ID) return;
+    if (!targetId || targetId === LOCAL_SERVER_ID) return;
     const srv = servers.find((s) => s.id === targetId);
     const mismatch = extractHostKeyMismatchAddr(effectiveConnError);
     let label = srv ? `${srv.name} (${srv.host}:${srv.port})` : targetId;
@@ -579,12 +638,59 @@ export default function App() {
       ? () => void handleResetActiveHostKey()
       : undefined;
 
+  const [desktopWindow] = useState<boolean>(() => isDesktopWindow());
+  const [windowMaximized, setWindowMaximized] = useState(false);
+
+  useEffect(() => {
+    if (!desktopWindow) return;
+    const unsubMax = subscribeDesktopMaximized(setWindowMaximized);
+    const unsubLinks = installDesktopExternalLinkHandler();
+    return () => {
+      unsubMax();
+      unsubLinks();
+    };
+  }, [desktopWindow]);
+
+  const handleHeaderMouseDown = useCallback(
+    (e: React.MouseEvent<HTMLElement>) => {
+      if (!desktopWindow || e.button !== 0) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('button, a, input, select, textarea, [role="button"], [role="combobox"], [data-no-drag]')) {
+        return;
+      }
+      if (!windowMaximized && e.clientY <= 4) {
+        const edge = e.clientX <= 10 ? 'topleft' : e.clientX >= window.innerWidth - 10 ? 'topright' : 'top';
+        startDesktopWindowResize(edge);
+        return;
+      }
+      if (e.detail === 2) {
+        toggleMaximizeDesktopWindow();
+        return;
+      }
+      startDesktopWindowDrag();
+    },
+    [desktopWindow, windowMaximized],
+  );
+
   return (
     <div className="flex h-screen w-full flex-col overflow-hidden bg-bg text-fg">
+      {desktopWindow && !windowMaximized && (
+        <div
+          aria-hidden="true"
+          onMouseDown={(e) => {
+            if (e.button !== 0) return;
+            e.stopPropagation();
+            const edge = e.clientX <= 10 ? 'topleft' : e.clientX >= window.innerWidth - 10 ? 'topright' : 'top';
+            startDesktopWindowResize(edge);
+          }}
+          className="fixed inset-x-0 top-0 z-50 h-[4px] cursor-ns-resize"
+        />
+      )}
       <header
-        className={`relative z-30 flex h-[var(--dv-header-h)] shrink-0 items-center justify-between gap-3 border-b border-line px-3.5 transition-shadow ${
-          fxEffective === 'vivid' ? 'dv-glass-surface' : 'bg-surface/80 backdrop-blur-md'
-        }`}
+        onMouseDown={handleHeaderMouseDown}
+        className={`relative z-30 flex h-[var(--dv-header-h)] shrink-0 items-center justify-between gap-3 border-b border-line transition-shadow ${
+          desktopWindow ? 'pl-3.5 pr-0 select-none' : 'px-3.5'
+        } ${fxEffective === 'vivid' ? 'dv-glass-surface' : 'bg-surface/80 backdrop-blur-md'}`}
       >
         <div className="flex min-w-0 shrink-0 items-center gap-2.5">
           <div className="flex shrink-0 items-center gap-2 select-none">
@@ -596,7 +702,7 @@ export default function App() {
           <span className="h-4 w-px bg-line" aria-hidden="true" />
           <HostSwitcher
             activeServerId={activeServerId}
-            localId={LOCAL_ID}
+            localId={LOCAL_SERVER_ID}
             servers={servers}
             serversLoaded={serversLoaded}
             connected={connected}
@@ -613,19 +719,35 @@ export default function App() {
           onClick={openPalette}
           title="打开全局命令面板 (Ctrl+K)"
           aria-label="打开全局命令面板"
-          className="flex h-9 w-full max-w-[300px] min-w-[160px] items-center justify-between gap-2 rounded-md border border-line bg-sunken px-3 text-xs text-fg-3 transition hover:border-line-strong hover:text-fg-2"
+          className="flex h-8 w-full min-w-0 max-w-[300px] flex-1 items-center justify-between gap-2 rounded-md border border-line bg-sunken px-2.5 text-xs text-fg-3 transition hover:border-line-strong hover:text-fg-2 lg:px-3"
         >
-          <span className="flex min-w-0 items-center gap-2">
-            <Search className="h-4 w-4 shrink-0 text-fg-3" />
-            <span className="truncate">搜索命令、主机或容器…</span>
+          <span className="flex min-w-0 items-center gap-1.5 lg:gap-2">
+            <Search className="h-3.5 w-3.5 shrink-0 text-fg-3" />
+            <span className="truncate lg:hidden">搜索命令…</span>
+            <span className="hidden truncate lg:inline">搜索命令、主机或容器…</span>
           </span>
-          <kbd className="hidden shrink-0 rounded-sm border border-line bg-surface px-1.5 py-0.5 font-mono-code text-caption leading-none text-fg-3 sm:inline">
+          <kbd className="hidden shrink-0 whitespace-nowrap rounded-sm border border-line bg-surface px-1.5 py-0.5 font-mono-code text-caption leading-none text-fg-3 sm:inline-block">
             Ctrl K
           </kbd>
         </button>
 
-        <div className="flex shrink-0 items-center gap-1">
+        <div className={`flex shrink-0 items-center gap-1.5 ${desktopWindow ? 'h-full' : ''}`}>
           {showFps && <FpsBadge />}
+          {module !== 'workflows' && module !== 'files' && module !== 'database' && (
+            <Select
+              size="sm"
+              align="right"
+              ariaLabel="容器列表自动刷新周期"
+              className="[&>button]:text-xs"
+              value={String(autoRefreshSec)}
+              onChange={(v) => setAutoRefreshSec(Number(v) as AutoRefreshSec)}
+              options={[
+                { value: '0', label: '自动 · 关' },
+                { value: '10', label: '每 10 秒' },
+                { value: '30', label: '每 30 秒' },
+              ]}
+            />
+          )}
           <HeaderTunnelsPopover
             tunnels={tunnels}
             open={tunnelPopoverOpen}
@@ -639,20 +761,6 @@ export default function App() {
             onStopTunnel={handleStopTunnel}
             onNotify={notify}
           />
-          {module !== 'workflows' && module !== 'files' && module !== 'database' && (
-            <Select
-              size="xs"
-              align="right"
-              ariaLabel="容器列表自动刷新周期"
-              value={String(autoRefreshSec)}
-              onChange={(v) => setAutoRefreshSec(Number(v) as AutoRefreshSec)}
-              options={[
-                { value: '0', label: '自动 · 关' },
-                { value: '10', label: '每 10 秒' },
-                { value: '30', label: '每 30 秒' },
-              ]}
-            />
-          )}
           <WarmTooltipGroup>
             <WarmTooltip content="刷新当前视图">
               <button
@@ -660,11 +768,11 @@ export default function App() {
                 onClick={triggerRefresh}
                 disabled={module !== 'workflows' && loadingContainers}
                 aria-label="刷新当前视图"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-md text-fg-2 transition hover:bg-surface-2 hover:text-fg disabled:cursor-not-allowed disabled:opacity-50"
+                className="dv-btn-ghost h-8 w-8 px-0"
               >
                 <RefreshCw
                   key={refreshSpinKey}
-                  className={`h-[18px] w-[18px] shrink-0 ${
+                  className={`h-4 w-4 shrink-0 ${
                     module !== 'workflows' && loadingContainers
                       ? 'animate-spin'
                       : refreshSpinKey > 0 && fxEffective !== 'off'
@@ -679,12 +787,12 @@ export default function App() {
                 type="button"
                 onClick={handleQuickToggleTheme}
                 aria-label={resolvedTheme === 'dark' ? '切换至浅色主题' : '切换至暗色主题'}
-                className="inline-flex h-9 w-9 items-center justify-center rounded-md text-fg-2 transition hover:bg-surface-2 hover:text-fg"
+                className="dv-btn-ghost h-8 w-8 px-0"
               >
                 {resolvedTheme === 'dark' ? (
-                  <Sun className="h-[18px] w-[18px] shrink-0" />
+                  <Sun className="h-4 w-4 shrink-0" />
                 ) : (
-                  <Moon className="h-[18px] w-[18px] shrink-0" />
+                  <Moon className="h-4 w-4 shrink-0" />
                 )}
               </button>
             </WarmTooltip>
@@ -693,12 +801,13 @@ export default function App() {
                 type="button"
                 onClick={() => openSettings('about')}
                 aria-label="关于与设置"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-md text-fg-2 transition hover:bg-surface-2 hover:text-fg"
+                className="dv-btn-ghost h-8 w-8 px-0"
               >
-                <Settings className="h-[18px] w-[18px] shrink-0" />
+                <Settings className="h-4 w-4 shrink-0" />
               </button>
             </WarmTooltip>
           </WarmTooltipGroup>
+          {desktopWindow && <WindowControls maximized={windowMaximized} />}
         </div>
       </header>
 
@@ -966,6 +1075,8 @@ export default function App() {
             onChangeThemePreference={handleChangeTheme}
             fxLevel={fxPref}
             onChangeFxLevel={handleChangeFxLevel}
+            petPrefs={petPrefs}
+            onChangePetPrefs={handleChangePetPrefs}
             onClose={() => setAboutOpen(false)}
             onNotify={notify}
             onConfirm={confirm}
@@ -1018,6 +1129,23 @@ export default function App() {
           text={toast.text}
           onDismiss={() => setToast(null)}
         />
+      )}
+
+      {petPrefs.enabled && (
+        <Suspense fallback={null}>
+          <DesktopPet
+            prefs={petPrefs}
+            activeAIPetId={activeAIPetId}
+            abnormalCount={counts.abnormal}
+            toastSignal={toast ? { id: toast.id, ok: toast.ok } : null}
+            onChangePrefs={handleChangePetPrefs}
+            onJumpAbnormal={() => navigateModule('containers', { containerFilter: 'abnormal' })}
+            onHide={() => {
+              handleChangePetPrefs({ ...petPrefs, enabled: false });
+              notify(true, '已隐藏桌面宠物，可在「关于与设置 → 桌面宠物」重新开启');
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );

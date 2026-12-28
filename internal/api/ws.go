@@ -376,13 +376,12 @@ func (s *Server) handleExecWS(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 
-	enqueueResize, stopResize := startAsyncResizer(ctx, func(rc, rr int) {
+	resizeExec := func(rc, rr int) {
 		rCtx, rCancel := context.WithTimeout(ctx, 2*time.Second)
 		_ = c.ResizeExec(rCtx, execID, rc, rr)
 		rCancel()
-	})
-	defer stopResize()
-	enqueueResize(cols, rows)
+	}
+	go resizeExec(cols, rows)
 
-	pumpPTYWebSocket(ctx, cancel, ws, conn, br, conn, sendBytes, enqueueResize)
+	pumpPTYWebSocket(ctx, cancel, ws, conn, br, conn, sendBytes, resizeExec)
 }

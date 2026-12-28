@@ -98,21 +98,20 @@ type RedisKeyDetail struct {
 
 // RedisKeySetInput 表示创建或修改 Redis Key / 集合成员的请求参数。
 type RedisKeySetInput struct {
-	DB        int      `json:"db"`
-	Key       string   `json:"key"`
-	Type      string   `json:"type"`
-	Action    string   `json:"action,omitempty"`
-	Value     string   `json:"value,omitempty"`
-	Field     string   `json:"field,omitempty"`
-	OldField  string   `json:"oldField,omitempty"`
-	Member    string   `json:"member,omitempty"`
-	OldMember string   `json:"oldMember,omitempty"`
-	Index     *int64   `json:"index,omitempty"`
-	Count     int64    `json:"count,omitempty"`
-	Score     *float64 `json:"score,omitempty"`
-	TTLSec    int64    `json:"ttlSec,omitempty"`
-	KeepTTL   bool     `json:"keepTTL,omitempty"`
-	PushSide  string   `json:"pushSide,omitempty"`
+	DB       int      `json:"db"`
+	Key      string   `json:"key"`
+	Type     string   `json:"type"`
+	Action   string   `json:"action,omitempty"`
+	Value    string   `json:"value,omitempty"`
+	Field    string   `json:"field,omitempty"`
+	OldField string   `json:"oldField,omitempty"`
+	Member   string   `json:"member,omitempty"`
+	Index    *int64   `json:"index,omitempty"`
+	Count    int64    `json:"count,omitempty"`
+	Score    *float64 `json:"score,omitempty"`
+	TTLSec   int64    `json:"ttlSec,omitempty"`
+	KeepTTL  bool     `json:"keepTTL,omitempty"`
+	PushSide string   `json:"pushSide,omitempty"`
 }
 
 // RedisTTLInput 表示修改或持久化单个 Key 过期时间的请求参数。
@@ -660,10 +659,7 @@ func (pm *PoolManager) SetKey(ctx context.Context, serverID, connID string, in R
 				if err := conn.SAdd(ctx, in.Key, member).Err(); err != nil {
 					return err
 				}
-				oldMem := in.OldMember
-				if oldMem == "" {
-					oldMem = in.OldField
-				}
+				oldMem := in.OldField
 				if oldMem != "" && oldMem != member {
 					if err := conn.SRem(ctx, in.Key, oldMem).Err(); err != nil {
 						return err
@@ -694,10 +690,7 @@ func (pm *PoolManager) SetKey(ctx context.Context, serverID, connID string, in R
 				if err := conn.ZAdd(ctx, in.Key, redis.Z{Score: score, Member: member}).Err(); err != nil {
 					return err
 				}
-				oldMem := in.OldMember
-				if oldMem == "" {
-					oldMem = in.OldField
-				}
+				oldMem := in.OldField
 				if oldMem != "" && oldMem != member {
 					if err := conn.ZRem(ctx, in.Key, oldMem).Err(); err != nil {
 						return err

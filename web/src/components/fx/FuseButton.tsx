@@ -1,8 +1,4 @@
-/**
- * Adapted from React Bits — Fuse Button (Micro)
- * Source: https://reactbits.dev/micro/fuse-button
- * Click once to start a burning fuse countdown; click again to cancel before executing.
- */
+/** 引信倒计时确认按钮：首次点击计时，再次点击取消。 */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useFxLevel } from './useFxLevel';
 

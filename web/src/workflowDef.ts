@@ -1,4 +1,4 @@
-import type { ErrorCluster, WorkflowDefinition } from './types';
+import type { ErrorCluster, ReleaseSnapshot, WorkflowDefinition } from './types';
 
 export const DEFAULT_TAIL_LINES = 10000;
 
@@ -7,6 +7,7 @@ export type ClusterDiffMode = 'active' | 'spikes' | 'resolved';
 
 export interface WorkflowFormState {
   includeGitSnapshot: boolean;
+  targetRef: string;
   tail: string;
   since: string;
   autoIntervalMin: string;
@@ -91,6 +92,7 @@ export function readWorkflowForm(def: WorkflowDefinition): WorkflowFormState {
       : '0';
   return {
     includeGitSnapshot: def.steps.some((s) => s.type === 'git_snapshot'),
+    targetRef: def.targetRef?.trim() ?? '',
     tail: collect?.tail && collect.tail > 0 ? String(collect.tail) : String(DEFAULT_TAIL_LINES),
     since: collect?.since?.trim() ?? '',
     autoIntervalMin: autoMin,
@@ -167,10 +169,157 @@ export function applyWorkflowForm(
   const parsedAuto = Number(form.autoIntervalMin);
   const autoIntervalMin =
     !hasWrite && Number.isFinite(parsedAuto) && parsedAuto >= 5 ? Math.round(parsedAuto) : undefined;
+  const targetRef = form.targetRef.trim();
 
   return {
     ...(autoIntervalMin ? { autoIntervalMin } : {}),
+    ...(targetRef ? { targetRef } : {}),
     steps,
     edges,
   };
+}
+
+export interface SnapshotAlignmentInfo {
+  label: string;
+  tone: 'success' | 'accent' | 'warning' | 'neutral';
+  mismatch: boolean;
+}
+
+export function describeSnapshotAlignment(snap?: ReleaseSnapshot | null): SnapshotAlignmentInfo {
+  if (!snap) {
+    return { label: '无快照', tone: 'neutral', mismatch: false };
+  }
+  const meta = snap.meta;
+  if (meta?.mismatch) {
+    return { label: '环境疑似错位', tone: 'warning', mismatch: true };
+  }
+  switch (meta?.matchKind) {
+    case 'exact_sha':
+      return { label: '镜像 SHA 精确对齐', tone: 'success', mismatch: false };
+    case 'time_anchored':
+      return { label: '镜像时间回溯锚定', tone: 'accent', mismatch: false };
+    case 'target_ref':
+      return { label: '目标分支对齐', tone: 'accent', mismatch: false };
+    default:
+      return { label: '本地 HEAD 快照', tone: 'neutral', mismatch: false };
+  }
+}
+
+export interface ClusterSourceRef {
+  key: string;
+  label: string;
+  hint: string;
+  line?: number;
+  kind: 'stack' | 'logger';
+}
+
+const IGNORED_CLASS_PREFIXES = [
+  'java.',
+  'javax.',
+  'jakarta.',
+  'sun.',
+  'jdk.',
+  'kotlin.',
+  'org.springframework.',
+  'org.apache.catalina.',
+  'org.apache.coyote.',
+  'org.apache.tomcat.',
+  'org.apache.ibatis.',
+  'org.mybatis.',
+  'com.baomidou.',
+  'com.zaxxer.hikari.',
+  'ch.qos.logback.',
+  'org.slf4j.',
+  'io.netty.',
+  'io.lettuce.',
+  'reactor.',
+  'okhttp3.',
+  'com.alibaba.druid.',
+  'org.hibernate.',
+  'com.fasterxml.jackson.',
+  'cglib.',
+];
+
+function isFrameworkLoggerOrClass(name: string): boolean {
+  const low = name.trim().toLowerCase();
+  if (!low || low === 'root' || low === 'system' || low === 'stdout' || low === 'stderr') {
+    return true;
+  }
+  return IGNORED_CLASS_PREFIXES.some((p) => low.startsWith(p));
+}
+
+export function extractClusterSourceRefs(c: ErrorCluster): ClusterSourceRef[] {
+  const out: ClusterSourceRef[] = [];
+  const seen = new Set<string>();
+  const combined = `${c.sampleRedacted || ''}\n${c.template || ''}`;
+
+  // 1. 提取 Java / Kotlin / Groovy / Scala 业务异常堆栈帧
+  const javaRe = /(?:at\s+)?([a-zA-Z_$][\w$]*(?:\.[a-zA-Z_$][\w$]*)+)\(([^():\s]+\.(?:java|kt|groovy|scala)):(\d+)\)/g;
+  let m: RegExpExecArray | null;
+  while ((m = javaRe.exec(combined)) !== null) {
+    const fqcnMethod = m[1];
+    const file = m[2];
+    const line = Number(m[3]);
+    if (!Number.isFinite(line) || line <= 0) continue;
+    if (isFrameworkLoggerOrClass(fqcnMethod)) continue;
+    const key = `${file}:${line}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      key,
+      label: `${file}:${line}`,
+      hint: `${fqcnMethod}(${file}:${line})`,
+      line,
+      kind: 'stack',
+    });
+    if (out.length >= 3) break;
+  }
+
+  // 2. 提取 Go / TS / JS / Vue / Python / Rust 相对源码文件与行号
+  if (out.length < 3) {
+    const pathRe = /(?:^|[\s(["'])((?:[\w.-]+\/)+[\w.-]+\.(?:go|ts|tsx|js|jsx|vue|py|rs|cs|php|rb)):(\d+)/gm;
+    while ((m = pathRe.exec(combined)) !== null) {
+      const rel = m[1];
+      const line = Number(m[2]);
+      if (!Number.isFinite(line) || line <= 0) continue;
+      if (rel.includes('node_modules/') || rel.includes('/pkg/mod/') || rel.includes('/go/src/')) {
+        continue;
+      }
+      const base = rel.split('/').pop() || rel;
+      const key = `${base}:${line}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        key,
+        label: `${base}:${line}`,
+        hint: `${rel}:${line}`,
+        line,
+        kind: 'stack',
+      });
+      if (out.length >= 3) break;
+    }
+  }
+
+  // 3. 提取业务 Logger（如缩写 Logback 类名 c.e.w.f.a.c.i.ApiAccessLogInterceptor）
+  const logger = c.logger?.trim() ?? '';
+  if (
+    logger &&
+    (logger.includes('.') || logger.includes('/')) &&
+    !logger.includes(' ') &&
+    !isFrameworkLoggerOrClass(logger)
+  ) {
+    const cleanLogger = logger.replace(/\$\$.*$/, '').replace(/\$.*$/, '');
+    const shortSeg = cleanLogger.split(/[./]/).pop() || cleanLogger;
+    const coveredByStack = out.some((item) => item.label.startsWith(`${shortSeg}.`));
+    if (!coveredByStack && /^[A-Za-z_][\w-]*$/.test(shortSeg)) {
+      out.push({
+        key: `logger:${cleanLogger}`,
+        label: shortSeg,
+        hint: cleanLogger,
+        kind: 'logger',
+      });
+    }
+  }
+
+  return out.slice(0, 4);
 }

@@ -4,8 +4,10 @@ import { isAbortError } from '../../aiStream';
 import { api } from '../../api';
 import type { DBTableDetail, NotifyFn } from '../../types';
 import { copyWithNotify, errorMessage } from '../../utils';
+import Badge from '../Badge';
 import InlineAlert from '../InlineAlert';
 import LatticeLoader from '../fx/LatticeLoader';
+import TopProgressBar from '../fx/TopProgressBar';
 
 export interface DBStructureTabProps {
   serverId: string;
@@ -16,12 +18,11 @@ export interface DBStructureTabProps {
   onNotify: NotifyFn;
 }
 
-function keyBadgeClass(key: string): string {
+function keyBadgeTone(key: string): 'warning' | 'accent' | 'neutral' {
   const upper = key.trim().toUpperCase();
-  if (upper === 'PRI') return 'border-warning-border bg-warning-soft text-warning-fg';
-  if (upper === 'UNI') return 'border-accent-border bg-accent-soft text-accent-fg';
-  if (upper === 'MUL') return 'border-line bg-sunken text-fg-2';
-  return 'border-line bg-surface-2 text-fg-3';
+  if (upper === 'PRI') return 'warning';
+  if (upper === 'UNI') return 'accent';
+  return 'neutral';
 }
 
 export default function DBStructureTab({
@@ -101,27 +102,19 @@ export default function DBStructureTab({
 
           {detail && (
             <>
-              <span
-                className={`rounded-sm border px-1.5 py-0.5 text-xs font-semibold ${
-                  detail.type === 'VIEW'
-                    ? 'border-info-border bg-info-soft text-info-fg'
-                    : 'border-accent-border bg-accent-soft text-accent-fg'
-                }`}
-              >
+              <Badge tone={detail.type === 'VIEW' ? 'info' : 'accent'}>
                 {detail.type === 'VIEW' ? '视图 (VIEW)' : '数据表 (BASE TABLE)'}
-              </span>
+              </Badge>
               <span className="text-xs text-fg-3">
                 {detail.columns.length} 个字段 · {detail.indexes.length} 个索引
               </span>
               {detail.primaryKey.length > 0 ? (
-                <span className="font-mono-code inline-flex items-center gap-1 rounded-sm border border-warning-border bg-warning-soft px-1.5 py-0.5 text-xs font-semibold text-warning-fg">
-                  <KeyRound className="h-3 w-3 shrink-0 text-warning-fg" />
+                <Badge tone="warning" mono>
+                  <KeyRound className="mr-1 h-3 w-3 shrink-0 text-warning-fg" />
                   PK: {detail.primaryKey.join(', ')}
-                </span>
+                </Badge>
               ) : detail.type === 'BASE TABLE' ? (
-                <span className="rounded-sm border border-line bg-sunken px-1.5 py-0.5 text-xs text-fg-3">
-                  未定义主键
-                </span>
+                <Badge tone="neutral">未定义主键</Badge>
               ) : null}
             </>
           )}
@@ -151,27 +144,29 @@ export default function DBStructureTab({
       </div>
 
       {/* 主体滚动区 */}
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
-        {error && <InlineAlert tone="error" mono={false} message={error} />}
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        <TopProgressBar visible={loading && detail !== null} ariaLabel="正在刷新表结构" />
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
+          {error && <InlineAlert tone="error" mono={false} message={error} />}
 
-        {loading && !detail ? (
-          <div className="dv-card flex h-56 items-center justify-center gap-2.5 text-xs text-fg-3">
-            <LatticeLoader />
-            <span>正在读取字段、索引与 DDL 结构…</span>
-          </div>
-        ) : detail ? (
-          <>
-            {/* 1. 字段结构列表 */}
-            <section aria-label="表字段结构" className="dv-card overflow-hidden">
-              <div className="flex items-center justify-between border-b border-line bg-surface-2 px-4 py-2">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-fg">
-                  <Layers className="h-3.5 w-3.5 text-accent-fg" />
-                  <span>字段列表</span>
-                  <span className="font-mono-code rounded bg-accent-soft px-1.5 py-0.5 text-xs font-semibold text-accent-fg">
-                    {detail.columns.length}
-                  </span>
+          {loading && !detail ? (
+            <div className="dv-card flex h-56 items-center justify-center gap-2.5 text-xs text-fg-3">
+              <LatticeLoader />
+              <span>正在读取字段、索引与 DDL 结构…</span>
+            </div>
+          ) : detail ? (
+            <>
+              {/* 1. 字段结构列表 */}
+              <section aria-label="表字段结构" className="dv-card overflow-hidden">
+                <div className="flex items-center justify-between border-b border-line bg-surface-2 px-4 py-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-fg">
+                    <Layers className="h-3.5 w-3.5 text-accent-fg" />
+                    <span>字段列表</span>
+                    <Badge tone="accent" mono>
+                      {detail.columns.length}
+                    </Badge>
+                  </div>
                 </div>
-              </div>
 
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
@@ -209,25 +204,15 @@ export default function DBStructureTab({
                             {col.columnType || col.dataType}
                           </td>
                           <td className="whitespace-nowrap px-3 py-2 text-center">
-                            <span
-                              className={`font-mono-code inline-block rounded px-1.5 py-0.5 text-caption font-semibold ${
-                                col.nullable
-                                  ? 'bg-sunken text-fg-3'
-                                  : 'bg-danger-soft text-danger-fg'
-                              }`}
-                            >
+                            <Badge tone={col.nullable ? 'neutral' : 'danger'} mono>
                               {col.nullable ? 'YES' : 'NO'}
-                            </span>
+                            </Badge>
                           </td>
                           <td className="whitespace-nowrap px-3 py-2 text-center">
                             {col.key ? (
-                              <span
-                                className={`font-mono-code inline-block rounded border px-1.5 py-0.5 text-caption font-semibold ${keyBadgeClass(
-                                  col.key,
-                                )}`}
-                              >
+                              <Badge tone={keyBadgeTone(col.key)} mono>
                                 {col.key}
-                              </span>
+                              </Badge>
                             ) : (
                               <span className="text-fg-3">—</span>
                             )}
@@ -267,9 +252,9 @@ export default function DBStructureTab({
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-fg">
                   <ListTree className="h-3.5 w-3.5 text-accent-fg" />
                   <span>索引列表</span>
-                  <span className="font-mono-code rounded bg-accent-soft px-1.5 py-0.5 text-xs font-semibold text-accent-fg">
+                  <Badge tone="accent" mono>
                     {detail.indexes.length}
-                  </span>
+                  </Badge>
                 </div>
               </div>
 
@@ -304,15 +289,9 @@ export default function DBStructureTab({
                               </span>
                             </td>
                             <td className="whitespace-nowrap px-3 py-2 text-center">
-                              <span
-                                className={`inline-block rounded border px-1.5 py-0.5 text-caption font-semibold ${
-                                  idxItem.unique
-                                    ? 'border-accent-border bg-accent-soft text-accent-fg'
-                                    : 'border-line bg-surface-2 text-fg-2'
-                                }`}
-                              >
+                              <Badge tone={idxItem.unique ? 'accent' : 'neutral'}>
                                 {idxItem.unique ? '唯一' : '普通'}
-                              </span>
+                              </Badge>
                             </td>
                             <td className="font-mono-code whitespace-nowrap px-3 py-2 text-center text-xs text-fg-2">
                               {idxItem.indexType || 'BTREE'}
@@ -365,6 +344,33 @@ export default function DBStructureTab({
             </section>
           </>
         ) : null}
+        </div>
+      </div>
+
+      {/* 底部状态栏（与表数据 / SQL 控制台严格齐平，切换标签无底边跳动） */}
+      <div className="flex h-[var(--dv-footer-h)] shrink-0 items-center justify-between gap-3 border-t border-line bg-surface-2 px-3 text-xs text-fg-2">
+        <div className="flex min-w-0 items-center gap-2 text-xs">
+          <span className="font-mono-code truncate font-semibold text-fg">
+            {database}.{table}
+          </span>
+          {detail && (
+            <>
+              <span className="text-fg-3">·</span>
+              <span className="whitespace-nowrap text-fg-3">
+                {detail.columns.length} 字段 · {detail.indexes.length} 索引
+              </span>
+            </>
+          )}
+        </div>
+        <span className="font-mono-code shrink-0 whitespace-nowrap text-xs text-fg-3">
+          {detail
+            ? detail.primaryKey.length > 0
+              ? `PK: ${detail.primaryKey.join(', ')}`
+              : detail.type === 'VIEW'
+                ? 'VIEW'
+                : '未定义主键'
+            : '—'}
+        </span>
       </div>
     </div>
   );

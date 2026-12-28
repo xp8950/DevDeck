@@ -1,4 +1,36 @@
 import { consumeSSEStream, upsertToolStep, type AISSEEvent } from './aiStream';
+
+function applyToolStepEvent(
+  ev: AISSEEvent,
+  steps: AIToolStep[],
+  onToolStep?: (steps: AIToolStep[]) => void,
+): AIToolStep[] | null {
+  if (ev.type === 'tool_call' && ev.tool) {
+    const next = upsertToolStep(steps, {
+      callId: ev.callId,
+      tool: ev.tool,
+      label: ev.label || ev.tool,
+      ok: true,
+      running: true,
+    });
+    onToolStep?.(next);
+    return next;
+  }
+  if (ev.type === 'tool_result' && ev.tool) {
+    const next = upsertToolStep(steps, {
+      callId: ev.callId,
+      tool: ev.tool,
+      label: ev.label || ev.tool,
+      summary: ev.summary,
+      ok: ev.ok !== false,
+      durationMs: ev.durationMs,
+      running: false,
+    });
+    onToolStep?.(next);
+    return next;
+  }
+  return null;
+}
 import type {
   AIAnalysis,
   AIChatMessage,
@@ -56,6 +88,7 @@ import type {
   LocalUploadCheckResult,
   MCPInfo,
   NetworkSummary,
+  OpenIDEResult,
   PruneResult,
   ServerInfo,
   ServerInput,
@@ -70,6 +103,8 @@ import type {
   TunnelView,
   VolumeSummary,
   ErrorCluster,
+  GitRepoRefsResult,
+  GitSourceExcerpt,
   GitWorktree,
   ReleaseSnapshot,
   WorkflowInput,
@@ -279,33 +314,18 @@ export const api = {
             errCount: ev.errCount,
             warnCount: ev.warnCount,
           });
-        } else if (ev.type === 'tool_call' && ev.tool) {
-          steps = upsertToolStep(steps, {
-            callId: ev.callId,
-            tool: ev.tool,
-            label: ev.label || ev.tool,
-            ok: true,
-            running: true,
-          });
-          opts.onToolStep?.(steps);
-        } else if (ev.type === 'tool_result' && ev.tool) {
-          steps = upsertToolStep(steps, {
-            callId: ev.callId,
-            tool: ev.tool,
-            label: ev.label || ev.tool,
-            summary: ev.summary,
-            ok: ev.ok !== false,
-            durationMs: ev.durationMs,
-            running: false,
-          });
-          opts.onToolStep?.(steps);
-        } else if (ev.type === 'delta' && typeof ev.text === 'string') {
-          reply += ev.text;
-          opts.onDelta(ev.text);
-        } else if (ev.type === 'done') {
-          if (typeof ev.reply === 'string') reply = ev.reply;
-          if (ev.model) model = ev.model;
-          if (Array.isArray(ev.steps)) steps = ev.steps;
+        } else {
+          const nextSteps = applyToolStepEvent(ev, steps, opts.onToolStep);
+          if (nextSteps) {
+            steps = nextSteps;
+          } else if (ev.type === 'delta' && typeof ev.text === 'string') {
+            reply += ev.text;
+            opts.onDelta(ev.text);
+          } else if (ev.type === 'done') {
+            if (typeof ev.reply === 'string') reply = ev.reply;
+            if (ev.model) model = ev.model;
+            if (Array.isArray(ev.steps)) steps = ev.steps;
+          }
         }
       },
     });
@@ -456,6 +476,38 @@ export const api = {
     requestList<ReleaseSnapshot>(
       `/api/workbench/snapshots${workflowId ? `?workflowId=${enc(workflowId)}` : ''}`,
     ),
+  listGitRefs: (repoPath: string, signal?: AbortSignal) =>
+    request<GitRepoRefsResult>(`/api/workbench/git/refs?repoPath=${enc(repoPath)}`, { signal }),
+  getGitSource: (
+    params: {
+      workflowId: string;
+      runId?: string;
+      ref?: string;
+      hint: string;
+      line?: number;
+      context?: number;
+    },
+    signal?: AbortSignal,
+  ) => {
+    const qs = new URLSearchParams();
+    qs.set('workflowId', params.workflowId);
+    qs.set('hint', params.hint);
+    if (params.runId) qs.set('runId', params.runId);
+    if (params.ref) qs.set('ref', params.ref);
+    if (params.line && params.line > 0) qs.set('line', String(params.line));
+    if (params.context && params.context > 0) qs.set('context', String(params.context));
+    return request<GitSourceExcerpt>(`/api/workbench/git/source?${qs.toString()}`, { signal });
+  },
+  openGitSourceInIDE: (input: {
+    workflowId: string;
+    path: string;
+    line?: number;
+    editor?: string;
+  }) =>
+    request<OpenIDEResult>('/api/workbench/git/open-ide', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
   listWorktrees: (repoPath: string) =>
     requestList<GitWorktree>(`/api/workbench/git/worktrees?repoPath=${enc(repoPath)}`),
   addWorktree: (input: { repoPath: string; ref?: string; branch?: string }) =>
@@ -482,14 +534,6 @@ export const api = {
     request<AIWorkspaceView>(`/api/ai/providers/${enc(id)}`, { method: 'DELETE' }),
   testAIConfig: (input: AIConfigInput) =>
     request<AITestResult>('/api/ai/test', { method: 'POST', body: JSON.stringify(input) }),
-  analyzeRun: (runId: string, opts?: { clusterId?: string; question?: string }) =>
-    request<AIAnalysis>(`/api/workbench/runs/${enc(runId)}/analyze`, {
-      method: 'POST',
-      body: JSON.stringify({
-        ...(opts?.clusterId ? { clusterId: opts.clusterId } : {}),
-        ...(opts?.question ? { question: opts.question } : {}),
-      }),
-    }),
   analyzeRunStream: async (
     runId: string,
     opts: {
@@ -518,30 +562,15 @@ export const api = {
               model: ev.model,
               promptSummary: ev.promptSummary,
             });
-          } else if (ev.type === 'tool_call' && ev.tool) {
-            steps = upsertToolStep(steps, {
-              callId: ev.callId,
-              tool: ev.tool,
-              label: ev.label || ev.tool,
-              ok: true,
-              running: true,
-            });
-            opts.onToolStep?.(steps);
-          } else if (ev.type === 'tool_result' && ev.tool) {
-            steps = upsertToolStep(steps, {
-              callId: ev.callId,
-              tool: ev.tool,
-              label: ev.label || ev.tool,
-              summary: ev.summary,
-              ok: ev.ok !== false,
-              durationMs: ev.durationMs,
-              running: false,
-            });
-            opts.onToolStep?.(steps);
-          } else if (ev.type === 'delta' && typeof ev.text === 'string') {
-            opts.onDelta(ev.text);
-          } else if (ev.type === 'done' && ev.analysis) {
-            saved = ev.analysis;
+          } else {
+            const nextSteps = applyToolStepEvent(ev, steps, opts.onToolStep);
+            if (nextSteps) {
+              steps = nextSteps;
+            } else if (ev.type === 'delta' && typeof ev.text === 'string') {
+              opts.onDelta(ev.text);
+            } else if (ev.type === 'done' && ev.analysis) {
+              saved = ev.analysis;
+            }
           }
         },
       },
@@ -551,18 +580,13 @@ export const api = {
     }
     return saved;
   },
-  replyRunAnalysis: (runId: string, analysisId: string, message: string) =>
-    request<AIAnalysis>(`/api/workbench/runs/${enc(runId)}/analyses/${enc(analysisId)}/messages`, {
-      method: 'POST',
-      body: JSON.stringify({ message }),
-    }),
   replyRunAnalysisStream: async (
     runId: string,
     analysisId: string,
     message: string,
     opts: {
       signal?: AbortSignal;
-      onMeta?: (meta: { analysisId?: string; model?: string }) => void;
+      onMeta?: (meta: { model?: string }) => void;
       onToolStep?: (steps: AIToolStep[]) => void;
       onDelta: (delta: string) => void;
     },
@@ -577,30 +601,15 @@ export const api = {
         onEvent: (ev) => {
           if (ev.type === 'meta') {
             opts.onMeta?.({ model: ev.model });
-          } else if (ev.type === 'tool_call' && ev.tool) {
-            steps = upsertToolStep(steps, {
-              callId: ev.callId,
-              tool: ev.tool,
-              label: ev.label || ev.tool,
-              ok: true,
-              running: true,
-            });
-            opts.onToolStep?.(steps);
-          } else if (ev.type === 'tool_result' && ev.tool) {
-            steps = upsertToolStep(steps, {
-              callId: ev.callId,
-              tool: ev.tool,
-              label: ev.label || ev.tool,
-              summary: ev.summary,
-              ok: ev.ok !== false,
-              durationMs: ev.durationMs,
-              running: false,
-            });
-            opts.onToolStep?.(steps);
-          } else if (ev.type === 'delta' && typeof ev.text === 'string') {
-            opts.onDelta(ev.text);
-          } else if (ev.type === 'done' && ev.analysis) {
-            saved = ev.analysis;
+          } else {
+            const nextSteps = applyToolStepEvent(ev, steps, opts.onToolStep);
+            if (nextSteps) {
+              steps = nextSteps;
+            } else if (ev.type === 'delta' && typeof ev.text === 'string') {
+              opts.onDelta(ev.text);
+            } else if (ev.type === 'done' && ev.analysis) {
+              saved = ev.analysis;
+            }
           }
         },
       },

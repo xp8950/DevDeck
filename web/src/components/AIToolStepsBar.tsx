@@ -1,8 +1,4 @@
-/**
- * Adapted from React Bits — Agent Relay + Call Chip (Micro)
- * Source: https://reactbits.dev/micro/agent-relay · https://reactbits.dev/micro/call-chip
- * Visualizes AI tool-calling steps as a Router → Call Chip node flow with live timer progress wash.
- */
+/** AI 工具调用步骤链条（Router → Call Chip，含实时耗时进度）。 */
 import { useEffect, useState } from 'react';
 import { CheckCircle2, ChevronDown, ChevronRight, GitFork, Loader2, Wrench, XCircle } from 'lucide-react';
 import type { AIToolStep } from '../types';
@@ -12,6 +8,8 @@ import { useFxLevel } from './fx/useFxLevel';
 interface Props {
   steps?: AIToolStep[];
   compact?: boolean;
+  /** 嵌入 ThoughtLine 时直出链路图，避免双层折叠套娃。 */
+  embedded?: boolean;
 }
 
 function CallChipNode({ step }: { step: AIToolStep }) {
@@ -86,7 +84,7 @@ function CallChipNode({ step }: { step: AIToolStep }) {
   );
 }
 
-export default function AIToolStepsBar({ steps, compact = false }: Props) {
+export default function AIToolStepsBar({ steps, compact = false, embedded = false }: Props) {
   const { enabled } = useFxLevel();
   const [expanded, setExpanded] = useState(false);
 
@@ -100,6 +98,62 @@ export default function AIToolStepsBar({ steps, compact = false }: Props) {
     .slice(0, compact ? 1 : 2)
     .map((s) => s.label.replace(/\s*\([^)]*\)\s*$/, ''))
     .join(' · ');
+
+  const relayGraph = (
+    <div
+      className={`${embedded ? 'bg-sunken/50' : 'border-t border-line bg-sunken/70'} py-2.5 ${
+        compact ? 'px-3' : 'px-4'
+      }`}
+    >
+      <div className="flex items-center gap-0">
+        <div className="flex shrink-0 items-center gap-1.5 rounded-md border border-accent-border bg-surface px-2 py-1.5 shadow-xs">
+          <GitFork className="h-3 w-3 text-accent-fg" />
+          {!compact && <span className="font-mono-code text-caption font-semibold text-fg">Router</span>}
+        </div>
+
+        <div className="relative min-w-0 flex-1 pl-6">
+          <svg
+            aria-hidden="true"
+            viewBox={`0 0 24 ${Math.max(1, steps.length) * 38}`}
+            preserveAspectRatio="none"
+            className="pointer-events-none absolute bottom-0 left-0 top-0 h-full w-6"
+          >
+            {steps.map((st, idx) => {
+              const total = steps.length;
+              const y0 = (total * 38) / 2;
+              const y1 = idx * 38 + 19;
+              const stroke = st.running
+                ? 'var(--accent)'
+                : st.ok
+                  ? 'var(--success)'
+                  : 'var(--danger)';
+              return (
+                <path
+                  key={st.callId || `${st.tool}-${idx}`}
+                  d={`M 0 ${y0} C 12 ${y0}, 12 ${y1}, 24 ${y1}`}
+                  fill="none"
+                  stroke={stroke}
+                  strokeWidth={st.running ? 1.8 : 1.25}
+                  strokeOpacity={st.running ? 0.9 : 0.45}
+                  className={st.running && enabled ? 'dv-relay-flow' : ''}
+                />
+              );
+            })}
+          </svg>
+
+          <div className="space-y-1.5">
+            {steps.map((st, idx) => (
+              <CallChipNode key={st.callId || `${st.tool}-${idx}`} step={st} />
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  if (embedded) {
+    return <div className="text-xs text-fg-2">{relayGraph}</div>;
+  }
 
   return (
     <div className="border-b border-line bg-surface-2 text-xs text-fg-2">
@@ -135,58 +189,7 @@ export default function AIToolStepsBar({ steps, compact = false }: Props) {
         </span>
       </button>
 
-      {/* Agent Relay 流程图：Router → SVG 流动贝塞尔连线 → Call Chip 节点 */}
-      {expanded && (
-        <div
-          className={`border-t border-line bg-sunken/70 py-2.5 ${
-            compact ? 'px-3' : 'px-4'
-          }`}
-        >
-          <div className="flex items-center gap-0">
-            <div className="flex shrink-0 items-center gap-1.5 rounded-md border border-accent-border bg-surface px-2 py-1.5 shadow-xs">
-              <GitFork className="h-3 w-3 text-accent-fg" />
-              {!compact && <span className="font-mono-code text-caption font-semibold text-fg">Router</span>}
-            </div>
-
-            <div className="relative min-w-0 flex-1 pl-6">
-              <svg
-                aria-hidden="true"
-                viewBox={`0 0 24 ${Math.max(1, steps.length) * 38}`}
-                preserveAspectRatio="none"
-                className="pointer-events-none absolute bottom-0 left-0 top-0 h-full w-6"
-              >
-                {steps.map((st, idx) => {
-                  const total = steps.length;
-                  const y0 = (total * 38) / 2;
-                  const y1 = idx * 38 + 19;
-                  const stroke = st.running
-                    ? 'var(--accent)'
-                    : st.ok
-                      ? 'var(--success)'
-                      : 'var(--danger)';
-                  return (
-                    <path
-                      key={st.callId || `${st.tool}-${idx}`}
-                      d={`M 0 ${y0} C 12 ${y0}, 12 ${y1}, 24 ${y1}`}
-                      fill="none"
-                      stroke={stroke}
-                      strokeWidth={st.running ? 1.8 : 1.25}
-                      strokeOpacity={st.running ? 0.9 : 0.45}
-                      className={st.running && enabled ? 'dv-relay-flow' : ''}
-                    />
-                  );
-                })}
-              </svg>
-
-              <div className="space-y-1.5">
-                {steps.map((st, idx) => (
-                  <CallChipNode key={st.callId || `${st.tool}-${idx}`} step={st} />
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      {expanded && relayGraph}
     </div>
   );
 }

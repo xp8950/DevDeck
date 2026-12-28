@@ -42,8 +42,7 @@ type HostMetrics struct {
 	Disks          []DiskMetric `json:"disks"`
 }
 
-// 单次 POSIX 探测脚本：显式包裹 /bin/sh -c 且内部仅用双引号（避免拆成相邻单引号字面量），以兼容 bash/zsh/dash/fish/csh/nushell 等全部登录 Shell；
-// 强制 LC_ALL=C，并对非 root 用户在 overlay2 等受限挂载点上 `df` 返回退出码 1 的情况捕获 stdout + `; true`。
+// 用 /bin/sh -c 包裹且内部仅用双引号以兼容各类登录 Shell；强制 LC_ALL=C 并以 ; true 忽略 df 部分挂载点退出码 1。
 const hostMetricsProbeScript = `printf "===STAT===\n"; head -n 1 /proc/stat 2>/dev/null; printf "===MEM===\n"; cat /proc/meminfo 2>/dev/null; printf "===LOAD===\n"; cat /proc/loadavg 2>/dev/null; printf "===UPTIME===\n"; cat /proc/uptime 2>/dev/null; printf "===DF===\n"; df_out=$(LC_ALL=C df -kP 2>/dev/null); if [ -n "$df_out" ]; then printf "%s\n" "$df_out"; else LC_ALL=C df -k 2>/dev/null; fi; true`
 
 var hostMetricsProbeCmd = "/bin/sh -c " + shellSingleQuote(hostMetricsProbeScript)
@@ -131,7 +130,7 @@ func parseCPUStatLine(line string) (total, idle uint64, ok bool) {
 	}
 	idle = vals[3]
 	if len(vals) >= 5 {
-		idle += vals[4] // iowait
+		idle += vals[4] // 累加 I/O 等待时间（iowait）
 	}
 	return total, idle, true
 }
@@ -206,7 +205,7 @@ func parseDF(lines []string) []DiskMetric {
 		if err1 != nil || err2 != nil || err3 != nil || totalKB == 0 {
 			continue
 		}
-		mount := extractDFMount(line, fields)
+		mount := extractTailFromField(line, fields, 5)
 		if isIgnoredDiskEntry(fsName, mount) {
 			continue
 		}
@@ -262,19 +261,6 @@ func parseDF(lines []string) []DiskMetric {
 		out = out[:maxHostDiskMetrics]
 	}
 	return out
-}
-
-func extractDFMount(line string, fields []string) string {
-	// 依次越过前 5 列 token（Filesystem, 1024-blocks, Used, Available, Capacity），保留挂载点原始空格。
-	pos := 0
-	for i := 0; i < 5; i++ {
-		idx := strings.Index(line[pos:], fields[i])
-		if idx < 0 {
-			return strings.Join(fields[5:], " ")
-		}
-		pos += idx + len(fields[i])
-	}
-	return strings.TrimSpace(line[pos:])
 }
 
 func parseFiniteFloat(s string) float64 {

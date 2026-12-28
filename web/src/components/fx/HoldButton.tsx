@@ -1,9 +1,5 @@
-/**
- * Adapted from React Bits — Hold Button (Micro)
- * Source: https://reactbits.dev/micro/hold-button
- * Press-and-hold confirmation with progress ring and fill bar.
- */
-import { useEffect, useRef, useState } from 'react';
+/** 按住确认按钮：rAF 驱动液面波纹上升填充与松手阻尼回弹。 */
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useFxLevel } from './useFxLevel';
 
 interface Props {
@@ -25,37 +21,95 @@ export default function HoldButton({
   onComplete,
 }: Props) {
   const { enabled } = useFxLevel();
+  const clipId = useId();
+  const [progress, setProgress] = useState(0);
   const [holding, setHolding] = useState(false);
-  const timerRef = useRef<number>(0);
-  const firedRef = useRef(false);
 
-  const cancel = () => {
-    if (timerRef.current) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = 0;
+  const rafRef = useRef<number>(0);
+  const progressRef = useRef(0);
+  const holdingRef = useRef(false);
+  const firedRef = useRef(false);
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
+
+  const stopLoop = useCallback(() => {
+    if (rafRef.current) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = 0;
     }
+  }, []);
+
+  const stepAnimation = useCallback(() => {
+    let lastTs = performance.now();
+    const tick = (now: number) => {
+      const dt = Math.min(48, Math.max(0, now - lastTs));
+      lastTs = now;
+
+      if (holdingRef.current) {
+        const next = Math.min(1, progressRef.current + dt / Math.max(120, duration));
+        progressRef.current = next;
+        setProgress(next);
+        if (next >= 1) {
+          holdingRef.current = false;
+          firedRef.current = true;
+          rafRef.current = 0;
+          setHolding(false);
+          onCompleteRef.current();
+          return;
+        }
+        rafRef.current = requestAnimationFrame(tick);
+      } else {
+        // 未满松手时按指数阻尼快速平滑退回
+        const next = Math.max(0, progressRef.current - dt / 220);
+        progressRef.current = next;
+        setProgress(next);
+        if (next <= 0.001) {
+          progressRef.current = 0;
+          setProgress(0);
+          rafRef.current = 0;
+          return;
+        }
+        rafRef.current = requestAnimationFrame(tick);
+      }
+    };
+    stopLoop();
+    rafRef.current = requestAnimationFrame(tick);
+  }, [duration, stopLoop]);
+
+  const cancelHold = useCallback(() => {
+    if (!holdingRef.current) return;
+    holdingRef.current = false;
     setHolding(false);
-  };
+    if (progressRef.current > 0 && !firedRef.current) {
+      stepAnimation();
+    }
+  }, [stepAnimation]);
+
+  const startHold = useCallback(() => {
+    if (disabled || firedRef.current || holdingRef.current) return;
+    if (!enabled) {
+      firedRef.current = true;
+      onCompleteRef.current();
+      return;
+    }
+    holdingRef.current = true;
+    setHolding(true);
+    stepAnimation();
+  }, [disabled, enabled, stepAnimation]);
 
   useEffect(() => {
     firedRef.current = false;
-    return cancel;
-  }, []);
+    progressRef.current = 0;
+    setProgress(0);
+    return () => {
+      holdingRef.current = false;
+      stopLoop();
+    };
+  }, [stopLoop]);
 
-  const start = () => {
-    if (disabled || firedRef.current || timerRef.current) return;
-    if (!enabled) {
-      onComplete();
-      return;
-    }
-    setHolding(true);
-    timerRef.current = window.setTimeout(() => {
-      timerRef.current = 0;
-      firedRef.current = true;
-      setHolding(false);
-      onComplete();
-    }, duration);
-  };
+  // 液面从底部平滑上升，带微幅波浪起伏
+  const fillTopPct = (1 - progress) * 100;
+  const waveAmp = holding && progress > 0.02 && progress < 0.98 ? 3.5 : 0;
 
   return (
     <button
@@ -69,37 +123,57 @@ export default function HoldButton({
         } catch {
           // 忽略合成事件异常
         }
-        start();
+        startHold();
       }}
-      onPointerUp={cancel}
-      onPointerCancel={cancel}
-      onPointerLeave={cancel}
+      onPointerUp={cancelHold}
+      onPointerCancel={cancelHold}
+      onPointerLeave={cancelHold}
       onKeyDown={(e) => {
         if (e.repeat || e.nativeEvent.isComposing || disabled) return;
+        if (e.key === 'Escape') {
+          cancelHold();
+          return;
+        }
         if (e.key === ' ' || e.key === 'Enter') {
           e.preventDefault();
-          start();
+          startHold();
         }
       }}
       onKeyUp={(e) => {
-        if (e.key === ' ' || e.key === 'Enter') cancel();
+        if (e.key === ' ' || e.key === 'Enter') cancelHold();
       }}
-      onBlur={cancel}
+      onBlur={cancelHold}
+      style={
+        enabled
+          ? {
+              transform: holding ? 'scale(0.97)' : 'scale(1)',
+              transition: 'transform 140ms var(--ease-spring)',
+            }
+          : undefined
+      }
       className={`dv-btn-danger-solid relative select-none overflow-hidden ${className}`}
     >
-      <span
-        aria-hidden="true"
-        style={{
-          transform: holding ? 'scaleX(1)' : 'scaleX(0)',
-          transition: holding
-            ? `transform ${duration}ms linear`
-            : 'transform 160ms var(--ease-out)',
-        }}
-        className="pointer-events-none absolute inset-0 origin-left bg-black/25"
-      />
+      {/* rAF 驱动液面上升填充层 */}
+      {enabled && progress > 0 && (
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+          className="pointer-events-none absolute inset-0 h-full w-full"
+        >
+          <defs>
+            <clipPath id={clipId}>
+              <path
+                d={`M 0 ${fillTopPct} Q 25 ${fillTopPct - waveAmp} 50 ${fillTopPct} T 100 ${fillTopPct} L 100 100 L 0 100 Z`}
+              />
+            </clipPath>
+          </defs>
+          <rect width="100" height="100" fill="rgba(0,0,0,0.28)" clipPath={`url(#${clipId})`} />
+        </svg>
+      )}
       <span className="relative z-10 inline-flex items-center gap-1.5 whitespace-nowrap">
         {enabled && (
-          <svg viewBox="0 0 16 16" className="h-3.5 w-3.5 -rotate-90 shrink-0" aria-hidden="true">
+          <svg viewBox="0 0 16 16" className="h-3.5 w-3.5 shrink-0 -rotate-90" aria-hidden="true">
             <circle
               cx="8"
               cy="8"
@@ -117,16 +191,11 @@ export default function HoldButton({
               strokeWidth="2"
               strokeLinecap="round"
               strokeDasharray={RING_C}
-              style={{
-                strokeDashoffset: holding ? 0 : RING_C,
-                transition: holding
-                  ? `stroke-dashoffset ${duration}ms linear`
-                  : 'stroke-dashoffset 160ms var(--ease-out)',
-              }}
+              strokeDashoffset={RING_C * (1 - progress)}
             />
           </svg>
         )}
-        <span>{holding ? '继续按住…' : enabled ? `按住 · ${label}` : label}</span>
+        <span>{holding ? '按住确认中…' : label}</span>
       </span>
     </button>
   );

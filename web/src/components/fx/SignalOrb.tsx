@@ -1,8 +1,4 @@
-/**
- * Adapted from React Bits — Signal Orb (Micro)
- * Source: https://reactbits.dev/micro/signal-orb
- * Live pulsing dot with concentric expanding ripple ring.
- */
+/** 带同心扩散波纹的在线信号圆点。 */
 import { useFxLevel } from './useFxLevel';
 
 export type SignalTone = 'accent' | 'success' | 'warning' | 'danger' | 'info' | 'neutral';

@@ -35,10 +35,13 @@ import type {
   TunnelView,
 } from '../types';
 import { copyWithNotify, errorMessage, formatBytes } from '../utils';
+import Badge from './Badge';
+import EmptyState from './EmptyState';
 import InlineAlert from './InlineAlert';
 import SearchInput from './SearchInput';
 import SegmentedControl from './SegmentedControl';
 import LatticeLoader from './fx/LatticeLoader';
+import TopProgressBar from './fx/TopProgressBar';
 
 export type HostInspectTab = 'processes' | 'ports';
 export type ProcessSortMode = 'cpu' | 'mem';
@@ -206,7 +209,7 @@ export default function HostInspectDrawer({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-[var(--overlay)] backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex justify-end bg-[var(--overlay)] backdrop-blur-xs"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -231,9 +234,7 @@ export default function HostInspectDrawer({
                 <h2 className="truncate text-base font-semibold text-fg">
                   进程与监听端口速查
                 </h2>
-                <span className="shrink-0 rounded-sm border border-line bg-bg px-2 py-0.5 text-xs font-medium text-fg-2">
-                  {serverName}
-                </span>
+                <Badge tone="neutral">{serverName}</Badge>
               </div>
               <p className="mt-0.5 truncate text-xs text-fg-3">
                 自动关联所属容器、脱敏敏感启动参数，支持未公开内网端口一键转发到本机
@@ -256,7 +257,7 @@ export default function HostInspectDrawer({
               type="button"
               onClick={onClose}
               aria-label="关闭进程与端口抽屉"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-fg-3 transition hover:bg-sunken hover:text-fg-2"
+              className="dv-btn-ghost h-8 w-8 px-0 text-fg-3 hover:text-fg"
             >
               <X className="h-4 w-4" />
             </button>
@@ -333,7 +334,12 @@ export default function HostInspectDrawer({
         </div>
 
         {/* 主体列表 */}
-        <div className="min-h-0 flex-1 overflow-auto bg-surface">
+        <div className="relative min-h-0 flex-1 bg-surface">
+          <TopProgressBar
+            visible={loading && Boolean(data)}
+            ariaLabel="正在刷新宿主机进程与监听端口"
+          />
+          <div className="h-full overflow-auto">
           {error && (
             <div className="p-4">
               <InlineAlert message={error} />
@@ -347,12 +353,22 @@ export default function HostInspectDrawer({
             </div>
           ) : activeTab === 'processes' ? (
             filteredProcesses.length === 0 ? (
-              <div className="py-16 text-center text-xs text-fg-3">
-                {query.trim() ? '无匹配的进程记录' : '未采集到进程信息'}
+              <div className="p-6">
+                <EmptyState
+                  variant="embedded"
+                  icon={<Cpu className="h-5 w-5" />}
+                  title={query.trim() ? '无匹配的进程记录' : '未采集到进程信息'}
+                  description={
+                    query.trim()
+                      ? '可尝试更换或清空筛选关键词后重新查看。'
+                      : '点击右上角刷新可重新采集宿主机进程列表。'
+                  }
+                  className="py-10"
+                />
               </div>
             ) : (
               <table className="w-full text-left text-xs">
-                <thead className="sticky top-0 z-10 border-b border-line bg-surface-2 text-xs font-semibold text-fg-3">
+                <thead className="dv-thead-sticky sticky top-0 z-10 bg-surface-2 text-xs font-semibold text-fg-3">
                   <tr>
                     <th className="w-16 px-4 py-2">PID</th>
                     <th className="px-3 py-2">进程 / 启动参数（已脱敏）</th>
@@ -372,9 +388,7 @@ export default function HostInspectDrawer({
                           <span className="font-mono-code font-semibold text-fg">
                             {p.command}
                           </span>
-                          <span className="rounded bg-sunken px-1.5 py-0.5 text-caption text-fg-3">
-                            {p.user}
-                          </span>
+                          <Badge tone="neutral">{p.user}</Badge>
                         </div>
                         <div
                           title={p.argsRedacted}
@@ -392,7 +406,7 @@ export default function HostInspectDrawer({
                               onClose();
                             }}
                             title={`跳转到容器 ${p.containerName}`}
-                            className="inline-flex max-w-full items-center gap-1 rounded-sm border border-accent-border bg-accent-soft px-2 py-0.5 text-xs font-semibold text-accent-fg transition hover:bg-accent-soft"
+                            className="dv-soft-accent-hover inline-flex max-w-full items-center gap-1 rounded-sm border border-accent-border bg-accent-soft px-2 py-0.5 text-xs font-semibold text-accent-fg transition"
                           >
                             <Container className="h-3 w-3 shrink-0" />
                             <span className="truncate">{p.containerName}</span>
@@ -438,12 +452,22 @@ export default function HostInspectDrawer({
               </table>
             )
           ) : filteredPorts.length === 0 ? (
-            <div className="py-16 text-center text-xs text-fg-3">
-              {query.trim() ? '无匹配的监听端口' : '未检测到监听端口（或当前 SSH 账号无 ss/netstat 权限）'}
+            <div className="p-6">
+              <EmptyState
+                variant="embedded"
+                icon={<Globe className="h-5 w-5" />}
+                title={query.trim() ? '无匹配的监听端口' : '未检测到监听端口'}
+                description={
+                  query.trim()
+                    ? '可尝试按端口号、进程名或容器名重新筛选。'
+                    : '当前主机暂无开放端口，或当前 SSH 账号无 ss/netstat 权限。'
+                }
+                className="py-10"
+              />
             </div>
           ) : (
             <table className="w-full text-left text-xs">
-              <thead className="sticky top-0 z-10 border-b border-line bg-surface-2 text-xs font-semibold text-fg-3">
+              <thead className="dv-thead-sticky sticky top-0 z-10 bg-surface-2 text-xs font-semibold text-fg-3">
                 <tr>
                   <th className="w-16 px-4 py-2">协议</th>
                   <th className="px-3 py-2">监听地址 : 端口</th>
@@ -464,16 +488,10 @@ export default function HostInspectDrawer({
 
                   return (
                     <tr key={key} className="hover:bg-surface-2">
-                      <td className="font-mono-code whitespace-nowrap px-4 py-2.5">
-                        <span
-                          className={`rounded px-1.5 py-0.5 text-xs font-semibold uppercase ${
-                            isTcp
-                              ? 'bg-accent-soft text-accent-fg'
-                              : 'bg-sunken text-fg-2'
-                          }`}
-                        >
+                      <td className="whitespace-nowrap px-4 py-2.5">
+                        <Badge tone={isTcp ? 'accent' : 'neutral'} mono className="uppercase">
                           {pt.proto}
-                        </span>
+                        </Badge>
                       </td>
                       <td className="px-3 py-2.5">
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -481,16 +499,18 @@ export default function HostInspectDrawer({
                             {pt.bindAddr}:{pt.port}
                           </span>
                           {pt.public ? (
-                            <span className="rounded-sm border border-warning-border bg-warning-soft px-1.5 py-0.5 text-caption font-semibold text-warning-fg">
+                            <Badge tone="warning">
                               {pt.bindAddr === '0.0.0.0' || pt.bindAddr === '::'
                                 ? '全网卡监听'
                                 : '公网网卡监听'}
-                            </span>
+                            </Badge>
                           ) : (
-                            <span className="inline-flex items-center gap-0.5 rounded-sm border border-line bg-surface-2 px-1.5 py-0.5 text-caption font-medium text-fg-2">
-                              <ShieldCheck className="h-3 w-3 text-success-fg" />
-                              仅内网/本机
-                            </span>
+                            <Badge tone="neutral">
+                              <span className="inline-flex items-center gap-1">
+                                <ShieldCheck className="h-3 w-3 text-success-fg" />
+                                <span>仅内网/本机</span>
+                              </span>
+                            </Badge>
                           )}
                         </div>
                       </td>
@@ -504,7 +524,7 @@ export default function HostInspectDrawer({
                                 onClose();
                               }}
                               title={`跳转到容器 ${pt.containerName}`}
-                              className="inline-flex max-w-[180px] items-center gap-1 rounded-sm border border-accent-border bg-accent-soft px-2 py-0.5 text-xs font-semibold text-accent-fg hover:bg-accent-soft"
+                              className="dv-soft-accent-hover inline-flex max-w-[180px] items-center gap-1 rounded-sm border border-accent-border bg-accent-soft px-2 py-0.5 text-xs font-semibold text-accent-fg transition"
                             >
                               <Container className="h-3 w-3 shrink-0" />
                               <span className="truncate">{pt.containerName}</span>
@@ -535,7 +555,7 @@ export default function HostInspectDrawer({
                                 )
                               }
                               title="点击复制本机连接地址"
-                              className="font-mono-code inline-flex h-6 items-center gap-1 rounded-sm border border-success-border bg-success-soft px-2 text-xs font-semibold text-success-fg hover:bg-success-soft"
+                              className="dv-soft-success-hover font-mono-code inline-flex h-6 items-center gap-1 rounded-sm border border-success-border bg-success-soft px-2 text-xs font-semibold text-success-fg transition"
                             >
                               <span className="h-1.5 w-1.5 rounded-full bg-success" />
                               {active.localAddr}
@@ -548,7 +568,7 @@ export default function HostInspectDrawer({
                                 rel="noreferrer"
                                 title={`浏览器打开 http://${active.localAddr}`}
                                 aria-label={`在浏览器打开 http://${active.localAddr}`}
-                                className="inline-flex h-6 w-6 items-center justify-center rounded-sm border border-success-border bg-surface text-success-fg hover:bg-success-soft"
+                                className="inline-flex h-6 w-6 items-center justify-center rounded-sm border border-success-border bg-surface text-success-fg transition hover:bg-success-soft"
                               >
                                 <ExternalLink className="h-3 w-3" />
                               </a>
@@ -567,7 +587,7 @@ export default function HostInspectDrawer({
                                   setTunnelBusyKey(null);
                                 }
                               }}
-                              className="inline-flex h-6 items-center rounded-sm px-1.5 text-xs font-medium text-danger-fg hover:bg-danger-soft disabled:opacity-50"
+                              className="inline-flex h-6 items-center rounded-sm px-1.5 text-xs font-medium text-danger-fg transition hover:bg-danger-soft disabled:opacity-50"
                             >
                               {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : '断开'}
                             </button>
@@ -609,6 +629,7 @@ export default function HostInspectDrawer({
               </tbody>
             </table>
           )}
+          </div>
         </div>
       </div>
     </div>,

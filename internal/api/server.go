@@ -655,20 +655,7 @@ func (s *Server) handleDeleteServer(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) handleResetHostKey(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	removed, affected, err := s.mgr.ResetHostKey(id)
-	if err != nil {
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			writeError(w, http.StatusNotFound, "主机不存在")
-		case docker.IsBadInput(err):
-			writeError(w, http.StatusBadRequest, err.Error())
-		default:
-			writeError(w, http.StatusInternalServerError, err.Error())
-		}
-		return
-	}
+func (s *Server) invalidateAffectedServers(affected []string) {
 	if s.tunnels != nil {
 		for _, sid := range affected {
 			s.tunnels.StopServer(sid)
@@ -684,6 +671,23 @@ func (s *Server) handleResetHostKey(w http.ResponseWriter, r *http.Request) {
 			s.redisPool.InvalidateServer(sid)
 		}
 	}
+}
+
+func (s *Server) handleResetHostKey(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	removed, affected, err := s.mgr.ResetHostKey(id)
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			writeError(w, http.StatusNotFound, "主机不存在")
+		case docker.IsBadInput(err):
+			writeError(w, http.StatusBadRequest, err.Error())
+		default:
+			writeError(w, http.StatusInternalServerError, err.Error())
+		}
+		return
+	}
+	s.invalidateAffectedServers(affected)
 	writeJSON(w, http.StatusOK, map[string]bool{"removed": removed})
 }
 
@@ -708,21 +712,7 @@ func (s *Server) handleResetHostKeyByAddr(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if s.tunnels != nil {
-		for _, sid := range affected {
-			s.tunnels.StopServer(sid)
-		}
-	}
-	if s.dbPool != nil {
-		for _, sid := range affected {
-			s.dbPool.InvalidateServer(sid)
-		}
-	}
-	if s.redisPool != nil {
-		for _, sid := range affected {
-			s.redisPool.InvalidateServer(sid)
-		}
-	}
+	s.invalidateAffectedServers(affected)
 	writeJSON(w, http.StatusOK, map[string]bool{"removed": removed})
 }
 

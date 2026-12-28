@@ -1,8 +1,4 @@
-/**
- * Adapted from React Bits — Blur Text
- * Source: https://reactbits.dev/text-animations/blur-text
- * Word/segment blur-to-sharp entrance played once on mount.
- */
+/** 挂载时播放一次的模糊渐显文字。 */
 import { m } from 'motion/react';
 import { useFxLevel } from './useFxLevel';
 

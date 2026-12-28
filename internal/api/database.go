@@ -670,26 +670,26 @@ func (s *Server) handleAssistDBSqlStream(w http.ResponseWriter, r *http.Request)
 	}
 
 	sse, streamCtx := newSSEStreamWriter(r.Context(), w, fl)
-	defer sse.Close()
+	defer sse.close()
 
 	resp, streamErr := ai.CompleteStream(streamCtx, cfg, ai.CompletionRequest{
 		System: sysPrompt,
 		User:   userBuf.String(),
 	}, func(delta string) error {
-		return sse.Send(map[string]any{"type": "delta", "text": delta})
+		return sse.send(map[string]any{"type": "delta", "text": delta})
 	})
-	if sse.WriteFailed() || r.Context().Err() != nil || errors.Is(streamErr, context.Canceled) {
+	if sse.writeFailed() || r.Context().Err() != nil || errors.Is(streamErr, context.Canceled) {
 		return
 	}
 	if streamErr != nil {
-		_ = sse.Send(map[string]any{"type": "error", "error": friendlyError(streamErr)})
+		_ = sse.send(map[string]any{"type": "error", "error": friendlyError(streamErr)})
 		return
 	}
 	model := resp.Model
 	if model == "" {
 		model = cfg.Model
 	}
-	_ = sse.Send(map[string]any{
+	_ = sse.send(map[string]any{
 		"type":  "done",
 		"reply": resp.Text,
 		"model": model,

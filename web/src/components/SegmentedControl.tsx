@@ -17,11 +17,7 @@ interface Props<T extends string> {
   className?: string;
 }
 
-/**
- * React Bits Pill Nav 风格分段控件：
- * - bg-sunken 凹槽容器 + 物理弹性滑动滑块（GPU translate3d + 切换冲量微拉伸）
- * - 严格保持等高居中与暗色/浅色双高对比度文本
- */
+/** 带弹性滑动高亮的分段控件。 */
 export default function SegmentedControl<T extends string>({
   value,
   options,

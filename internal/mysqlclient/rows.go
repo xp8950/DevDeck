@@ -66,8 +66,8 @@ type DBMutateRowsResult struct {
 	DurationMs   int64    `json:"durationMs"`
 }
 
-// PlannedMutation 表示单条参数化 SQL 及其可读预览语句。
-type PlannedMutation struct {
+// plannedMutation 表示单条参数化 SQL 及其可读预览语句。
+type plannedMutation struct {
 	SQL     string
 	Args    []any
 	Preview string
@@ -290,7 +290,7 @@ func (pm *PoolManager) QueryTableRows(
 	appliedBuf.WriteString(qualified)
 
 	if cleanedWhere != "" {
-		// Surround with newlines inside parens so a trailing `--` line comment cannot swallow `)` or `LIMIT`.
+		// 括号内首尾换行，防止末尾 `--` 行注释吞掉 `)` 或 `LIMIT`。
 		queryBuf.WriteString(" WHERE (\n")
 		queryBuf.WriteString(cleanedWhere)
 		queryBuf.WriteString("\n)")
@@ -435,28 +435,13 @@ func validateFullPKPresent(pkMap map[string]any, requiredPK []string) error {
 	return nil
 }
 
-// BuildMutationPlan 根据目标表的合法列清单，将 inserts/updates/deletes 编译为参数化 ? SQL 与可读预览 SQL。
-func BuildMutationPlan(
-	dbName, tableName string,
-	tableCols []DBColumnInfo,
-	in DBMutateRowsInput,
-) ([]PlannedMutation, error) {
-	var pkCols []string
-	for _, c := range tableCols {
-		if strings.EqualFold(strings.TrimSpace(c.Key), "PRI") {
-			pkCols = append(pkCols, c.Name)
-		}
-	}
-	return BuildMutationPlanWithPK(dbName, tableName, tableCols, pkCols, in)
-}
-
-// BuildMutationPlanWithPK 根据目标表的列结构与主键列清单，校验完整主键、二进制 0x 十六进制绑定与无主键表 LIMIT 1 保护。
-func BuildMutationPlanWithPK(
+// buildMutationPlanWithPK 根据目标表的列结构与主键列清单，校验完整主键、二进制 0x 十六进制绑定与无主键表 LIMIT 1 保护。
+func buildMutationPlanWithPK(
 	dbName, tableName string,
 	tableCols []DBColumnInfo,
 	pkColumns []string,
 	in DBMutateRowsInput,
-) ([]PlannedMutation, error) {
+) ([]plannedMutation, error) {
 	qualified, err := QualifyTable(dbName, tableName)
 	if err != nil {
 		return nil, err
@@ -477,7 +462,7 @@ func BuildMutationPlanWithPK(
 		limitSuffix = " LIMIT 1"
 	}
 
-	var plan []PlannedMutation
+	var plan []plannedMutation
 
 	for _, row := range in.Inserts {
 		cols, err := resolveSortedColumns(row, colOrder, canonical)
@@ -486,7 +471,7 @@ func BuildMutationPlanWithPK(
 		}
 		if len(cols) == 0 {
 			q := "INSERT INTO " + qualified + " () VALUES ()"
-			plan = append(plan, PlannedMutation{SQL: q, Preview: q + ";"})
+			plan = append(plan, plannedMutation{SQL: q, Preview: q + ";"})
 			continue
 		}
 		quotedCols := make([]string, len(cols))
@@ -505,7 +490,7 @@ func BuildMutationPlanWithPK(
 			previewVals[i] = lit
 		}
 		colList := strings.Join(quotedCols, ", ")
-		plan = append(plan, PlannedMutation{
+		plan = append(plan, plannedMutation{
 			SQL:     fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s)", qualified, colList, strings.Join(placeholders, ", ")),
 			Args:    args,
 			Preview: fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s);", qualified, colList, strings.Join(previewVals, ", ")),
@@ -565,7 +550,7 @@ func BuildMutationPlanWithPK(
 			}
 		}
 
-		plan = append(plan, PlannedMutation{
+		plan = append(plan, plannedMutation{
 			SQL:     fmt.Sprintf("UPDATE %s SET %s WHERE %s%s", qualified, strings.Join(setParts, ", "), strings.Join(whereParts, " AND "), limitSuffix),
 			Args:    args,
 			Preview: fmt.Sprintf("UPDATE %s SET %s WHERE %s%s;", qualified, strings.Join(setPreview, ", "), strings.Join(wherePreview, " AND "), limitSuffix),
@@ -603,7 +588,7 @@ func BuildMutationPlanWithPK(
 				args = append(args, boundVal)
 			}
 		}
-		plan = append(plan, PlannedMutation{
+		plan = append(plan, plannedMutation{
 			SQL:     fmt.Sprintf("DELETE FROM %s WHERE %s%s", qualified, strings.Join(whereParts, " AND "), limitSuffix),
 			Args:    args,
 			Preview: fmt.Sprintf("DELETE FROM %s WHERE %s%s;", qualified, strings.Join(wherePreview, " AND "), limitSuffix),
@@ -652,7 +637,7 @@ func (pm *PoolManager) MutateTableRows(
 		return DBMutateRowsResult{}, &NotFoundError{Message: fmt.Sprintf("数据表 %s.%s 不存在", dbName, tableName)}
 	}
 
-	plan, err := BuildMutationPlanWithPK(dbName, tableName, columns, pkColumns, in)
+	plan, err := buildMutationPlanWithPK(dbName, tableName, columns, pkColumns, in)
 	if err != nil {
 		return DBMutateRowsResult{}, err
 	}

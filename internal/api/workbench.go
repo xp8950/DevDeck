@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"devdeck/internal/gitops"
@@ -26,6 +27,9 @@ func (s *Server) registerWorkbenchRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/workbench/clusters", s.handleSearchClusters)
 	mux.HandleFunc("GET /api/workbench/snapshots", s.handleListSnapshots)
 
+	mux.HandleFunc("GET /api/workbench/git/refs", s.handleListGitRefs)
+	mux.HandleFunc("GET /api/workbench/git/source", s.handleGetGitSource)
+	mux.HandleFunc("POST /api/workbench/git/open-ide", s.handleOpenGitSourceInIDE)
 	mux.HandleFunc("GET /api/workbench/git/worktrees", s.handleListWorktrees)
 	mux.HandleFunc("POST /api/workbench/git/worktrees", s.handleAddWorktree)
 	mux.HandleFunc("DELETE /api/workbench/git/worktrees", s.handleRemoveWorktree)
@@ -219,6 +223,135 @@ func (s *Server) handleListSnapshots(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *Server) handleListGitRefs(w http.ResponseWriter, r *http.Request) {
+	repoPath := strings.TrimSpace(r.URL.Query().Get("repoPath"))
+	res, err := gitops.ListRefs(r.Context(), repoPath)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleGetGitSource(w http.ResponseWriter, r *http.Request) {
+	if !s.requireWorkbench(w) {
+		return
+	}
+	q := r.URL.Query()
+	workflowID := strings.TrimSpace(q.Get("workflowId"))
+	runID := strings.TrimSpace(q.Get("runId"))
+	hint := strings.TrimSpace(q.Get("hint"))
+	if workflowID == "" || hint == "" {
+		writeError(w, http.StatusBadRequest, "缺少 workflowId 或 hint 参数")
+		return
+	}
+
+	wf, err := s.workbench.GetWorkflow(r.Context(), workflowID)
+	if err != nil {
+		if errors.Is(err, workflow.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "工作流不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if strings.TrimSpace(wf.RepoPath) == "" {
+		writeError(w, http.StatusBadRequest, "当前工作流尚未配置本地 Git 仓库路径")
+		return
+	}
+
+	targetRef := strings.TrimSpace(q.Get("ref"))
+	var snapMeta *gitops.SnapshotMeta
+	var snapBranch string
+	if runID != "" {
+		detail, dErr := s.workbench.GetRunDetail(r.Context(), runID)
+		if dErr != nil {
+			if errors.Is(dErr, workflow.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "执行记录不存在")
+				return
+			}
+			writeError(w, http.StatusInternalServerError, dErr.Error())
+			return
+		}
+		if detail.Run.WorkflowID != wf.ID {
+			writeError(w, http.StatusBadRequest, "执行记录与当前工作流不匹配")
+			return
+		}
+		if detail.Snapshot != nil {
+			if targetRef == "" && strings.TrimSpace(detail.Snapshot.HeadSHA) != "" {
+				targetRef = strings.TrimSpace(detail.Snapshot.HeadSHA)
+			}
+			snapBranch = detail.Snapshot.Branch
+			metaCopy := detail.Snapshot.Meta
+			snapMeta = &metaCopy
+		}
+	}
+	if targetRef == "" {
+		targetRef = strings.TrimSpace(wf.TargetRef)
+	}
+	if targetRef == "" {
+		targetRef = "HEAD"
+	}
+
+	focusLine, _ := strconv.Atoi(strings.TrimSpace(q.Get("line")))
+	contextLines, _ := strconv.Atoi(strings.TrimSpace(q.Get("context")))
+
+	excerpt, err := gitops.ReadSourceAtRef(r.Context(), wf.RepoPath, targetRef, hint, focusLine, contextLines)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// 不向前端冗余暴露或依赖外部传入 repoPath，补充快照分支与环境对齐元数据。
+	writeJSON(w, http.StatusOK, struct {
+		gitops.SourceExcerpt
+		Branch string               `json:"branch,omitempty"`
+		Meta   *gitops.SnapshotMeta `json:"meta,omitempty"`
+	}{
+		SourceExcerpt: excerpt,
+		Branch:        snapBranch,
+		Meta:          snapMeta,
+	})
+}
+
+func (s *Server) handleOpenGitSourceInIDE(w http.ResponseWriter, r *http.Request) {
+	if !s.requireWorkbench(w) {
+		return
+	}
+	var body struct {
+		WorkflowID string `json:"workflowId"`
+		Path       string `json:"path"`
+		Line       int    `json:"line"`
+		Editor     string `json:"editor"`
+	}
+	if !decodeJSON(w, r, 32<<10, &body) {
+		return
+	}
+	wfID := strings.TrimSpace(body.WorkflowID)
+	if wfID == "" || strings.TrimSpace(body.Path) == "" {
+		writeError(w, http.StatusBadRequest, "缺少 workflowId 或 path 参数")
+		return
+	}
+	wf, err := s.workbench.GetWorkflow(r.Context(), wfID)
+	if err != nil {
+		if errors.Is(err, workflow.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "工作流不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if strings.TrimSpace(wf.RepoPath) == "" {
+		writeError(w, http.StatusBadRequest, "当前工作流未配置本地 Git 仓库路径")
+		return
+	}
+	res, err := gitops.OpenInIDE(wf.RepoPath, body.Path, body.Line, body.Editor)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleListWorktrees(w http.ResponseWriter, r *http.Request) {

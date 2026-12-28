@@ -14,13 +14,7 @@ export interface FxFrameLoopOptions {
   maxFps?: number;
 }
 
-/**
- * 统一封装 requestAnimationFrame 循环：
- * - IntersectionObserver 离屏暂停
- * - document.visibilityState 隐藏暂停
- * - prefers-reduced-motion 直接不启动
- * - 支持 maxFps 节流以控制长驻运维工作台 CPU/GPU 占用
- */
+/** 统一 rAF 循环封装：离屏/隐藏自动暂停，尊重减弱动态并支持 maxFps 节流。 */
 export function useFxFrameLoop(
   targetRef: RefObject<HTMLElement | null>,
   { active, onFrame, maxFps }: FxFrameLoopOptions,

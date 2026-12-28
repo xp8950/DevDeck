@@ -257,6 +257,7 @@ interface WorkflowEdgeDef {
 
 export interface WorkflowDefinition {
   autoIntervalMin?: number;
+  targetRef?: string;
   steps: WorkflowStepDef[];
   edges: WorkflowEdgeDef[];
 }
@@ -266,6 +267,7 @@ export interface WorkflowItem {
   name: string;
   projectKind: string;
   repoPath: string;
+  targetRef?: string;
   serverId: string;
   containerName: string;
   autoIntervalMin?: number;
@@ -284,6 +286,7 @@ export interface WorkflowInput {
   name: string;
   projectKind: string;
   repoPath: string;
+  targetRef?: string;
   serverId: string;
   containerName: string;
   autoIntervalMin?: number;
@@ -327,6 +330,23 @@ interface GitCommitInfo {
   subject: string;
 }
 
+export type SnapshotMatchKind = 'exact_sha' | 'time_anchored' | 'target_ref' | 'local_head';
+
+export interface ReleaseSnapshotMeta {
+  matchKind?: SnapshotMatchKind;
+  targetRef?: string;
+  localBranch?: string;
+  localHeadSha?: string;
+  containerSha?: string;
+  containerImage?: string;
+  containerEnv?: string;
+  imageCreatedAt?: string;
+  commitCreatedAt?: string;
+  behindCount?: number;
+  mismatch?: boolean;
+  warnings?: string[];
+}
+
 export interface ReleaseSnapshot {
   id: string;
   workflowId: string;
@@ -338,6 +358,7 @@ export interface ReleaseSnapshot {
   dirtyCount: number;
   diffStat: string;
   commits: GitCommitInfo[];
+  meta?: ReleaseSnapshotMeta;
   createdAt: string;
 }
 
@@ -376,6 +397,51 @@ export interface GitWorktree {
   branch: string;
   headSha: string;
   dirty: boolean;
+}
+
+export interface GitRefItem {
+  name: string;
+  kind: 'local' | 'remote' | 'tag';
+  shortSha: string;
+  updatedAt?: string;
+}
+
+export interface GitRepoRefsResult {
+  repoPath: string;
+  currentBranch: string;
+  headSha: string;
+  dirtyCount: number;
+  suggestedRef?: string;
+  branches: GitRefItem[];
+  tags: GitRefItem[];
+}
+
+export interface GitSourceLine {
+  number: number;
+  text: string;
+}
+
+export interface GitSourceExcerpt {
+  repoPath?: string;
+  ref: string;
+  shortRef: string;
+  branch?: string;
+  path: string;
+  candidates?: string[];
+  totalLines: number;
+  startLine: number;
+  endLine: number;
+  focusLine?: number;
+  localExists: boolean;
+  localMatchesRef: boolean;
+  lines: GitSourceLine[];
+  meta?: ReleaseSnapshotMeta;
+}
+
+export interface OpenIDEResult {
+  editor: string;
+  path: string;
+  line: number;
 }
 
 export type SettingsTab = 'about' | 'ai' | 'mcp';

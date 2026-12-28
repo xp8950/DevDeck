@@ -39,6 +39,11 @@ type runState struct {
 	rawScanned      int
 	preSkippedDebug int
 	preSkippedBlank int
+
+	containerProbed bool
+	containerErr    error
+	containerDetail *docker.ContainerDetail
+	imageMeta       *docker.ImageInspectMeta
 }
 
 type resolvedLogWindow struct {
@@ -184,7 +189,6 @@ func (s *Service) execute(ctx context.Context, cancel context.CancelFunc, wf Wor
 	finalStatus := "succeeded"
 	finalErr := ""
 	var ignoredErrs []string
-	failedSteps := make(map[string]bool)
 	logUnavailable := make(map[string]bool)
 	deps := make(map[string][]string, len(steps))
 	for _, ed := range wf.Definition.Edges {
@@ -209,12 +213,11 @@ func (s *Service) execute(ctx context.Context, cancel context.CancelFunc, wf Wor
 		if parentLogFailed {
 			logUnavailable[step.ID] = true
 			if step.Type == StepLogCleanCluster {
-				failedSteps[step.ID] = true
 				srID := newID("sr")
 				now := nowUTC()
 				if _, insErr := s.db.WriteDB().ExecContext(context.Background(), `
 					INSERT INTO step_runs(id, run_id, step_id, step_type, attempt, status, output_redacted, error, started_at, finished_at)
-					VALUES (?, ?, ?, ?, 1, 'interrupted', '', '前置日志采集步骤失败，已跳过', ?, ?)
+					VALUES (?, ?, ?, ?, 1, 'skipped', '', '前置日志采集步骤失败，已跳过', ?, ?)
 				`, srID, state.runID, step.ID, string(step.Type), now, now); insErr != nil {
 					log.Printf("写入跳过步骤记录失败 (run=%s, step=%s): %v", state.runID, step.ID, insErr)
 				}
@@ -229,7 +232,6 @@ func (s *Service) execute(ctx context.Context, cancel context.CancelFunc, wf Wor
 				finalErr = "执行已取消"
 				break
 			}
-			failedSteps[step.ID] = true
 			if step.Type == StepDockerLogCollect {
 				logUnavailable[step.ID] = true
 			}
@@ -350,10 +352,122 @@ func (s *Service) runStep(ctx context.Context, state *runState, step StepDef) (s
 	}
 }
 
+func (s *Service) inspectTargetContainerOnce(ctx context.Context, state *runState) (*docker.ContainerDetail, *docker.ImageInspectMeta, error) {
+	if state.containerProbed {
+		return state.containerDetail, state.imageMeta, state.containerErr
+	}
+	state.containerProbed = true
+	if s.mgr == nil {
+		state.containerErr = errors.New("Docker 管理器未初始化")
+		return nil, nil, state.containerErr
+	}
+	serverID := strings.TrimSpace(state.wf.ServerID)
+	if serverID == "" {
+		state.containerErr = errors.New("尚未绑定目标主机，请在工作流设置中选择 SSH 主机或本机 Docker")
+		return nil, nil, state.containerErr
+	}
+	containerName := strings.TrimSpace(state.wf.ContainerName)
+	if containerName == "" {
+		state.containerErr = errors.New("尚未配置目标容器名称")
+		return nil, nil, state.containerErr
+	}
+
+	client, err := s.mgr.GetClient(ctx, serverID)
+	if err != nil {
+		state.containerErr = err
+		return nil, nil, err
+	}
+	detail, err := client.InspectContainer(ctx, containerName)
+	if err != nil {
+		s.mgr.InvalidateClientIfBroken(serverID, client, err)
+		state.containerErr = fmt.Errorf("查询容器 %s 失败: %w", containerName, err)
+		return nil, nil, state.containerErr
+	}
+	state.containerDetail = &detail
+
+	imgRef := strings.TrimSpace(detail.ImageID)
+	if imgRef == "" {
+		imgRef = strings.TrimSpace(detail.Image)
+	}
+	if imgRef != "" {
+		imgCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		if meta, mErr := client.InspectImageMeta(imgCtx, imgRef); mErr == nil {
+			state.imageMeta = &meta
+		}
+		cancel()
+	}
+	return state.containerDetail, state.imageMeta, nil
+}
+
+func snapshotMatchLabel(kind string) string {
+	switch kind {
+	case gitops.MatchExactSHA:
+		return "镜像 SHA 精确对齐"
+	case gitops.MatchTimeAnchored:
+		return "按镜像构建时间回溯锚定"
+	case gitops.MatchTargetRef:
+		return "目标分支对齐"
+	default:
+		return "本地工作区 HEAD"
+	}
+}
+
+func formatSnapshotStepOutput(snap gitops.Snapshot, diffStat string, reused bool) string {
+	shortSHA := snap.HeadSHA
+	if len(shortSHA) > 8 {
+		shortSHA = shortSHA[:8]
+	}
+	parts := []string{
+		fmt.Sprintf("%s @ %s", snap.Branch, shortSHA),
+		snapshotMatchLabel(snap.Meta.MatchKind),
+	}
+	if snap.Meta.Mismatch {
+		parts = append(parts, "存在环境/版本错位预警")
+	}
+	if snap.DirtyCount > 0 {
+		parts = append(parts, fmt.Sprintf("本地未提交 %d 处", snap.DirtyCount))
+	}
+	if reused {
+		parts = append(parts, "与上次快照一致（直接复用）")
+	} else {
+		parts = append(parts, fmt.Sprintf("关联提交 %d 条", len(snap.Commits)))
+	}
+	head := strings.Join(parts, " · ")
+
+	var extra []string
+	for _, w := range snap.Meta.Warnings {
+		if strings.TrimSpace(w) != "" {
+			extra = append(extra, "提示："+w)
+		}
+	}
+	if strings.TrimSpace(diffStat) != "" {
+		extra = append(extra, diffStat)
+	}
+	if len(extra) == 0 {
+		return head
+	}
+	return head + "\n" + strings.Join(extra, "\n")
+}
+
 func (s *Service) runGitSnapshot(ctx context.Context, state *runState) (string, error) {
 	if strings.TrimSpace(state.wf.RepoPath) == "" {
 		return "未配置本地仓库路径，跳过 Git 快照", nil
 	}
+
+	var runtimeHint gitops.RuntimeHint
+	if strings.TrimSpace(state.wf.ServerID) != "" && strings.TrimSpace(state.wf.ContainerName) != "" {
+		probeCtx, probeCancel := context.WithTimeout(ctx, 8*time.Second)
+		detail, imgMeta, probeErr := s.inspectTargetContainerOnce(probeCtx, state)
+		probeCancel()
+		if probeErr != nil {
+			// 若探测因短超时失败，重置标记让后续日志采集步骤按自身完整超时重试并输出明确报错。
+			state.containerProbed = false
+			state.containerErr = nil
+		} else if detail != nil {
+			runtimeHint = extractRuntimeHint(*detail, imgMeta)
+		}
+	}
+
 	var prevSHA string
 	if err := s.db.ReadDB().QueryRowContext(ctx, `
 		SELECT head_sha FROM release_snapshots
@@ -363,13 +477,14 @@ func (s *Service) runGitSnapshot(ctx context.Context, state *runState) (string, 
 		return "", err
 	}
 
-	snap, err := gitops.CaptureSnapshot(ctx, state.wf.RepoPath, prevSHA)
+	snap, err := gitops.CaptureTargetedSnapshot(ctx, gitops.SnapshotOptions{
+		RepoPath:  state.wf.RepoPath,
+		PrevSHA:   prevSHA,
+		TargetRef: state.wf.Definition.TargetRef,
+		Runtime:   runtimeHint,
+	})
 	if err != nil {
 		return "", err
-	}
-	shortSHA := snap.HeadSHA
-	if len(shortSHA) > 8 {
-		shortSHA = shortSHA[:8]
 	}
 
 	// 在单一写事务内复查最新快照并立即将 snapshot_id 绑定到当前 workflow_runs 行，消除并发删除旧运行导致的级联误删竞态。
@@ -380,20 +495,26 @@ func (s *Service) runGitSnapshot(ctx context.Context, state *runState) (string, 
 	defer func() { _ = tx.Rollback() }()
 
 	var (
-		lastID     string
-		lastRepo   string
-		lastBranch string
-		lastSHA    string
-		lastDirty  int
-		lastDiff   string
+		lastID      string
+		lastRepo    string
+		lastBranch  string
+		lastSHA     string
+		lastDirty   int
+		lastDiff    string
+		lastMetaRaw string
 	)
 	if err := tx.QueryRowContext(ctx, `
-		SELECT id, repo_path, branch, head_sha, dirty_count, diff_stat
+		SELECT id, repo_path, branch, head_sha, dirty_count, diff_stat, meta_json
 		FROM release_snapshots
 		WHERE workflow_id = ?
 		ORDER BY created_at DESC, rowid DESC LIMIT 1
-	`, state.wf.ID).Scan(&lastID, &lastRepo, &lastBranch, &lastSHA, &lastDirty, &lastDiff); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	`, state.wf.ID).Scan(&lastID, &lastRepo, &lastBranch, &lastSHA, &lastDirty, &lastDiff, &lastMetaRaw); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", err
+	}
+
+	var lastMeta gitops.SnapshotMeta
+	if lastMetaRaw != "" {
+		_ = json.Unmarshal([]byte(lastMetaRaw), &lastMeta)
 	}
 
 	if lastID != "" &&
@@ -401,7 +522,9 @@ func (s *Service) runGitSnapshot(ctx context.Context, state *runState) (string, 
 		snap.Branch == lastBranch &&
 		snap.HeadSHA == lastSHA &&
 		snap.DirtyCount == lastDirty &&
-		snap.DiffStat == lastDiff {
+		snap.Meta.MatchKind == lastMeta.MatchKind &&
+		snap.Meta.TargetRef == lastMeta.TargetRef &&
+		snap.Meta.Mismatch == lastMeta.Mismatch {
 		if _, err := tx.ExecContext(ctx, `UPDATE workflow_runs SET snapshot_id = ? WHERE id = ?`, lastID, state.runID); err != nil {
 			return "", err
 		}
@@ -409,21 +532,17 @@ func (s *Service) runGitSnapshot(ctx context.Context, state *runState) (string, 
 			return "", err
 		}
 		state.snapshotID = lastID
-		head := fmt.Sprintf("分支 %s @ %s · 未提交改动 %d 处 · 与上次快照一致（直接复用）",
-			snap.Branch, shortSHA, snap.DirtyCount)
-		if strings.TrimSpace(snap.DiffStat) == "" {
-			return head, nil
-		}
-		return head + "\n" + snap.DiffStat, nil
+		return formatSnapshotStepOutput(snap, lastDiff, true), nil
 	}
 
 	snapID := newID("snap")
 	commitsBytes, _ := json.Marshal(snap.Commits)
+	metaBytes, _ := json.Marshal(snap.Meta)
 	now := nowUTC()
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO release_snapshots(id, workflow_id, run_id, repo_path, branch, head_sha, prev_sha, dirty_count, diff_stat, commits_json, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, snapID, state.wf.ID, state.runID, snap.RepoPath, snap.Branch, snap.HeadSHA, snap.PrevSHA, snap.DirtyCount, snap.DiffStat, string(commitsBytes), now); err != nil {
+		INSERT INTO release_snapshots(id, workflow_id, run_id, repo_path, branch, head_sha, prev_sha, dirty_count, diff_stat, commits_json, meta_json, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, snapID, state.wf.ID, state.runID, snap.RepoPath, snap.Branch, snap.HeadSHA, snap.PrevSHA, snap.DirtyCount, snap.DiffStat, string(commitsBytes), string(metaBytes), now); err != nil {
 		return "", err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE workflow_runs SET snapshot_id = ? WHERE id = ?`, snapID, state.runID); err != nil {
@@ -433,12 +552,7 @@ func (s *Service) runGitSnapshot(ctx context.Context, state *runState) (string, 
 		return "", err
 	}
 	state.snapshotID = snapID
-	head := fmt.Sprintf("分支 %s @ %s · 未提交改动 %d 处 · 新增提交 %d 条",
-		snap.Branch, shortSHA, snap.DirtyCount, len(snap.Commits))
-	if strings.TrimSpace(snap.DiffStat) == "" {
-		return head, nil
-	}
-	return head + "\n" + snap.DiffStat, nil
+	return formatSnapshotStepOutput(snap, snap.DiffStat, false), nil
 }
 
 func shouldPreDropDebug(def Definition) bool {
@@ -622,14 +736,15 @@ func (s *Service) runDockerLogCollect(ctx context.Context, state *runState, step
 		return "", err
 	}
 
-	client, err := s.mgr.GetClient(ctx, serverID)
+	detailPtr, _, err := s.inspectTargetContainerOnce(ctx, state)
 	if err != nil {
 		return "", err
 	}
-	detail, err := client.InspectContainer(ctx, containerName)
+	detail := *detailPtr
+
+	client, err := s.mgr.GetClient(ctx, serverID)
 	if err != nil {
-		s.mgr.InvalidateClientIfBroken(serverID, client, err)
-		return "", fmt.Errorf("查询容器 %s 失败: %w", containerName, err)
+		return "", err
 	}
 	body, err := client.OpenLogsSince(ctx, detail.ID, false, win.dockerTail, true, win.dockerSince)
 	if err != nil {

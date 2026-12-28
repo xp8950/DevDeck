@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"devdeck/internal/gitops"
 	"devdeck/internal/logclean"
 	"devdeck/internal/workflow"
 )
@@ -117,17 +118,21 @@ func isCorrelatedSibling(target, cand workflow.ClusterRecord) bool {
 	return false
 }
 
-func buildSystemPrompt(singleMode, hasTargetIssue, hasRunIssue bool, containerName string) string {
+func buildSystemPrompt(singleMode, hasTargetIssue, hasRunIssue, hasRepoTools bool, containerName string) string {
 	ctr := strings.TrimSpace(containerName)
 	if ctr == "" {
 		ctr = "<容器名>"
 	}
+	repoRule := ""
+	if hasRepoTools {
+		repoRule = "\n- 当前已挂载锁定至本次快照 Commit 的只读源码工具（search_repo_code / read_repo_file，直接读取 Git 对象库，不受本地未提交脏文件干扰）：看到异常堆栈行号、业务 Logger 或可疑变更文件时，优先调用工具查阅真实源码后再推导根因，严禁盲猜代码实现。"
+	}
 	commonRules := fmt.Sprintf(`
 硬性工程准则（必须严格遵守）：
 - 目标环境是标准 Docker 容器（容器名：%s），所有排查命令必须直接使用 docker logs / docker exec，严禁输出无关的 kubectl / K8s 命令。
-- DevDeck 清洗管线仅过滤 DEBUG/TRACE 调试行、空行与显式噪声正则，100%% 保留所有 ERROR/WARN 及多行异常堆栈——绝不要猜测“清洗器把报错或配对结束日志吞掉了”，也不要向用户索要被过滤的 DEBUG 行。
-- 本地 Git 快照来自开发者本机工作区：仅当变更文件确实与当前日志处于同一业务链路或配置面时才做因果关联；无关改动最多一句话带过，严禁强行牵强附会。
-- 有明确结论直奔主题，不写套话、不重复凑字数；证据充分时无需硬列“还需补充的线索”。`, ctr)
+- DevDeck 清洗管线仅过滤 DEBUG/TRACE 调试行、空行与显式噪声正则，100%%%% 保留所有 ERROR/WARN 及多行异常堆栈——绝不要猜测“清洗器把报错或配对结束日志吞掉了”，也不要向用户索要被过滤的 DEBUG 行。
+- Git 代码快照必须先核对【版本锚定方式与环境一致性】：若快照标记存在“环境疑似错位”或“版本超前预警”，严禁把尚未部署的本地分支/脏文件改动强行指认为线上报错根因；仅在代码版本对齐且改动处于同一业务链路时才做因果关联。%s
+- 有明确结论直奔主题，不写套话、不重复凑字数；证据充分时无需硬列“还需补充的线索”。`, ctr, repoRule)
 
 	if singleMode {
 		if hasTargetIssue {
@@ -254,7 +259,8 @@ func BuildAnalysisPrompt(wf workflow.Workflow, detail workflow.RunDetail, target
 		summary = fmt.Sprintf("整次运行巡检（%d 类 INFO 日志）", len(active))
 	}
 
-	system = buildSystemPrompt(singleMode, hasTargetIssue, hasRunIssue, wf.ContainerName)
+	hasRepoTools := strings.TrimSpace(wf.RepoPath) != "" && detail.Snapshot != nil && strings.TrimSpace(detail.Snapshot.HeadSHA) != ""
+	system = buildSystemPrompt(singleMode, hasTargetIssue, hasRunIssue, hasRepoTools, wf.ContainerName)
 
 	var b strings.Builder
 	b.WriteString("## 运行环境与采集事实\n")
@@ -341,10 +347,48 @@ func BuildAnalysisPrompt(wf workflow.Workflow, detail workflow.RunDetail, target
 		if len(shortSHA) > 7 {
 			shortSHA = shortSHA[:7]
 		}
-		b.WriteString("\n## 本地开发机 Git 代码快照（只读参考）\n")
-		fmt.Fprintf(&b, "- 本地分支：%s @ %s（本地未提交改动 %d 处）\n", logclean.Redact(snap.Branch), shortSHA, snap.DirtyCount)
+		b.WriteString("\n## Git 代码快照与线上环境版本对齐事实（只读参考）\n")
+		switch snap.Meta.MatchKind {
+		case gitops.MatchExactSHA:
+			fmt.Fprintf(&b, "- 版本锚定方式：容器/镜像构建 SHA 精确对齐 → `%s @ %s`\n", logclean.Redact(snap.Branch), shortSHA)
+		case gitops.MatchTimeAnchored:
+			fmt.Fprintf(&b, "- 版本锚定方式：按目标分支 `%s` 与镜像构建时间自动回溯锚定 → `@ %s`（该分支后续另有 %d 个未发布提交已排除）\n",
+				logclean.Redact(snap.Branch), shortSHA, snap.Meta.BehindCount)
+		case gitops.MatchTargetRef:
+			fmt.Fprintf(&b, "- 版本锚定方式：按工作流绑定目标分支/Tag 对齐 → `%s @ %s`\n", logclean.Redact(snap.Branch), shortSHA)
+		default:
+			fmt.Fprintf(&b, "- 版本锚定方式：回退读取本地工作区分支 → `%s @ %s`（本地未提交改动 %d 处）\n",
+				logclean.Redact(snap.Branch), shortSHA, snap.DirtyCount)
+		}
+		if snap.Meta.ContainerEnv != "" || snap.Meta.ImageCreatedAt != "" {
+			var rtParts []string
+			if snap.Meta.ContainerEnv != "" {
+				rtParts = append(rtParts, "容器运行环境="+logclean.Redact(snap.Meta.ContainerEnv))
+			}
+			if snap.Meta.ImageCreatedAt != "" {
+				if t, ok := parseClusterTime(snap.Meta.ImageCreatedAt); ok {
+					rtParts = append(rtParts, "镜像/容器构建时间="+t.Local().Format("2006-01-02 15:04:05"))
+				}
+			}
+			if snap.Meta.CommitCreatedAt != "" {
+				if t, ok := parseClusterTime(snap.Meta.CommitCreatedAt); ok {
+					rtParts = append(rtParts, "快照提交时间="+t.Local().Format("2006-01-02 15:04:05"))
+				}
+			}
+			if len(rtParts) > 0 {
+				fmt.Fprintf(&b, "- 运行时元数据：%s\n", strings.Join(rtParts, " · "))
+			}
+		}
+		for _, warn := range snap.Meta.Warnings {
+			if strings.TrimSpace(warn) != "" {
+				fmt.Fprintf(&b, "- 版本校验提示：%s\n", logclean.Redact(warn))
+			}
+		}
+		if snap.Meta.Mismatch {
+			b.WriteString("- **归因安全约束**：当前检测到环境或构建时间错位风险，请勿把尚未部署到该容器的本地提交当作线上报错原因；若需核实代码逻辑，请用 `read_repo_file` / `search_repo_code` 查看该快照版本源码。\n")
+		}
 		if len(snap.Commits) > 0 {
-			b.WriteString("- 最近提交：\n")
+			b.WriteString("- 关联版本近期提交：\n")
 			limit := min(len(snap.Commits), 8)
 			for _, cm := range snap.Commits[:limit] {
 				cSHA := cm.SHA
@@ -355,7 +399,7 @@ func BuildAnalysisPrompt(wf workflow.Workflow, detail workflow.RunDetail, target
 			}
 		}
 		if strings.TrimSpace(snap.DiffStat) != "" {
-			fmt.Fprintf(&b, "- 变更文件统计：\n```\n%s\n```\n", escapeCodeFence(logclean.TruncateRunes(logclean.Redact(snap.DiffStat), maxDiffStatChars)))
+			fmt.Fprintf(&b, "- 已提交版本变更文件统计：\n```\n%s\n```\n", escapeCodeFence(logclean.TruncateRunes(logclean.Redact(snap.DiffStat), maxDiffStatChars)))
 		}
 	}
 

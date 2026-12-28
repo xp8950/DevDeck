@@ -1,8 +1,4 @@
-/**
- * Adapted from React Bits — Rotating Text
- * Source: https://reactbits.dev/text-animations/rotating-text
- * Smooth vertical slot ticker cycling concise product highlights.
- */
+/** 垂直槽位轮播短句组件。 */
 import { useEffect, useState } from 'react';
 import { AnimatePresence, m } from 'motion/react';
 import { useFxLevel } from './useFxLevel';

@@ -15,17 +15,22 @@ interface Props {
   size?: 'sm' | 'md';
 }
 
+// 浅色系供应商图标底板：暗色主题下降低纯白眩光，同时保持深色矢量标识清晰可读。
+const LIGHT_ICON_SURFACE =
+  'bg-white [[data-theme=dark]_&]:bg-[#DDE3EE] ring-1 ring-inset ring-line';
+const DARK_ICON_SURFACE = 'bg-term-bg ring-1 ring-inset ring-line';
+
 const ICON_MAP: Record<string, { src: string; surface: string }> = {
-  openai: { src: openaiIcon, surface: 'bg-white ring-1 ring-inset ring-line' },
-  claude: { src: claudeIcon, surface: 'bg-white ring-1 ring-inset ring-line' },
-  gemini: { src: geminiIcon, surface: 'bg-white ring-1 ring-inset ring-line' },
-  openrouter: { src: openrouterIcon, surface: 'bg-term-bg ring-1 ring-inset ring-line' },
-  deepseek: { src: deepseekIcon, surface: 'bg-white ring-1 ring-inset ring-line' },
-  qwen: { src: qwenIcon, surface: 'bg-white ring-1 ring-inset ring-line' },
-  zhipu: { src: zhipuIcon, surface: 'bg-white ring-1 ring-inset ring-line' },
-  kimi: { src: kimiIcon, surface: 'bg-term-bg ring-1 ring-inset ring-line' },
-  doubao: { src: doubaoIcon, surface: 'bg-white ring-1 ring-inset ring-line' },
-  minimax: { src: minimaxIcon, surface: 'bg-white ring-1 ring-inset ring-line' },
+  openai: { src: openaiIcon, surface: LIGHT_ICON_SURFACE },
+  claude: { src: claudeIcon, surface: LIGHT_ICON_SURFACE },
+  gemini: { src: geminiIcon, surface: LIGHT_ICON_SURFACE },
+  openrouter: { src: openrouterIcon, surface: DARK_ICON_SURFACE },
+  deepseek: { src: deepseekIcon, surface: LIGHT_ICON_SURFACE },
+  qwen: { src: qwenIcon, surface: LIGHT_ICON_SURFACE },
+  zhipu: { src: zhipuIcon, surface: LIGHT_ICON_SURFACE },
+  kimi: { src: kimiIcon, surface: DARK_ICON_SURFACE },
+  doubao: { src: doubaoIcon, surface: LIGHT_ICON_SURFACE },
+  minimax: { src: minimaxIcon, surface: LIGHT_ICON_SURFACE },
 };
 
 /** 简洁统一的 AI 供应商矢量品牌图标（内嵌自 MIT 开源库 @lobehub/icons-static-svg）。 */

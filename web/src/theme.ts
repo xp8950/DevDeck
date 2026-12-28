@@ -1,3 +1,5 @@
+import { syncDesktopTheme } from './desktopWindow';
+
 export type ThemePreference = 'light' | 'dark' | 'system';
 export type ResolvedTheme = 'light' | 'dark';
 
@@ -39,6 +41,7 @@ export function applyTheme(
     if (meta) {
       meta.setAttribute('content', resolved === 'dark' ? '#0B0C0F' : '#F6F7F9');
     }
+    syncDesktopTheme(resolved);
   };
 
   const reduced =

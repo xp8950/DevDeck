@@ -22,6 +22,7 @@ import type {
   NotifyFn,
 } from '../types';
 import { errorMessage } from '../utils';
+import Badge from './Badge';
 import InlineAlert from './InlineAlert';
 import ProviderIcon from './ProviderIcon';
 import SecretInput from './SecretInput';
@@ -30,6 +31,7 @@ import { AnimatedList, AnimatedListItem } from './fx/AnimatedList';
 import GradualBlur from './fx/GradualBlur';
 import ScrubField from './fx/ScrubField';
 import SpecularButton from './fx/SpecularButton';
+import { useFxLevel } from './fx/useFxLevel';
 
 interface Props {
   onNotify: NotifyFn;
@@ -42,6 +44,7 @@ interface Props {
 const GROUP_ORDER = ['国际主流', '国产主流', '自定义'];
 
 export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChanged, onBusyChange }: Props) {
+  const { enabled: fxEnabled } = useFxLevel();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [reloadTick, setReloadTick] = useState(0);
@@ -539,7 +542,7 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
               type="button"
               onClick={() => setMode('detail')}
               aria-label="返回供应商列表"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-3 hover:bg-sunken hover:text-fg"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-sm text-fg-3 hover:bg-sunken hover:text-fg"
             >
               <ArrowLeft className="h-4 w-4" />
             </button>
@@ -570,9 +573,7 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
                             {preset.label}
                           </span>
                           {alreadyCount > 0 && preset.key !== 'custom' && (
-                            <span className="inline-flex h-5 shrink-0 items-center rounded-sm bg-accent-soft px-1.5 text-xs font-medium text-accent-fg ring-1 ring-inset ring-accent-border">
-                              已添加
-                            </span>
+                            <Badge tone="accent">已添加</Badge>
                           )}
                         </div>
                       </div>
@@ -631,7 +632,9 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
                       onClick={() => selectProvider(p)}
                       className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left transition ${
                         selected
-                          ? 'text-fg'
+                          ? fxEnabled
+                            ? 'text-fg'
+                            : 'bg-surface text-fg shadow-xs ring-1 ring-inset ring-accent-border'
                           : 'text-fg-2 hover:bg-surface/60 hover:text-fg'
                       }`}
                     >
@@ -646,9 +649,9 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
                           />
                           <span className="truncate text-xs font-semibold leading-none">{p.name}</span>
                           {active && (
-                            <span className="ml-auto inline-flex h-[20px] shrink-0 items-center rounded-sm bg-accent-soft px-1.5 text-caption font-medium leading-none text-accent-fg ring-1 ring-inset ring-accent-border">
+                            <Badge tone="accent" className="ml-auto">
                               默认
-                            </span>
+                            </Badge>
                           )}
                         </div>
                       </div>
@@ -725,7 +728,7 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
                       <span>设为默认</span>
                     </button>
                   ) : (
-                    <span className="inline-flex h-7 items-center rounded-md bg-accent-soft px-2.5 text-xs font-medium leading-none text-accent-fg ring-1 ring-inset ring-accent-border">
+                    <span className="inline-flex h-7 items-center rounded-sm bg-accent-soft px-2.5 text-xs font-medium leading-none text-accent-fg ring-1 ring-inset ring-accent-border">
                       默认供应商
                     </span>
                   )}
@@ -734,9 +737,10 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
                     onClick={() => void handleDeleteProvider()}
                     title="删除该供应商"
                     aria-label={`删除供应商 ${name || '当前供应商'}`}
-                    className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-3 transition hover:bg-danger-soft hover:text-danger-fg"
+                    className="dv-btn-danger h-7 px-2.5 text-xs"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
+                    <span>删除</span>
                   </button>
                 </div>
               </div>
@@ -896,19 +900,11 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
                             <span className="font-mono-code truncate text-xs font-semibold text-fg">
                               {m.id}
                             </span>
-                            {isActiveModel && (
-                              <span className="inline-flex h-[20px] shrink-0 items-center rounded-sm bg-accent-soft px-1.5 text-caption font-medium leading-none text-accent-fg ring-1 ring-inset ring-accent-border">
-                                默认
-                              </span>
-                            )}
+                            {isActiveModel && <Badge tone="accent">默认</Badge>}
                             {testInfo && (
-                              <span
-                                className={`font-mono-code inline-flex h-[20px] shrink-0 items-center rounded-sm px-1.5 text-caption font-medium leading-none ${
-                                  testInfo.ok ? 'bg-success-soft text-success-fg' : 'bg-danger-soft text-danger-fg'
-                                }`}
-                              >
+                              <Badge tone={testInfo.ok ? 'success' : 'danger'} mono>
                                 {testInfo.text}
-                              </span>
+                              </Badge>
                             )}
                           </div>
 
@@ -918,7 +914,7 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
                                 type="button"
                                 disabled={mutatingModels}
                                 onClick={() => void handleSetActive(selectedProvider.id, m.id)}
-                                className="inline-flex h-7 items-center rounded-sm px-2 text-xs font-medium text-fg-2 transition hover:bg-surface-2 hover:text-accent-fg disabled:opacity-40"
+                                className="inline-flex h-7 items-center rounded-sm px-2 text-xs font-medium text-fg-2 transition hover:bg-accent-soft hover:text-accent-fg disabled:opacity-40"
                               >
                                 设为默认
                               </button>
@@ -928,7 +924,7 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
                               disabled={testingModel !== null || mutatingModels}
                               onClick={() => void handleTestModel(m.id)}
                               title={`测试模型 ${m.id}`}
-                              className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-fg-2 transition hover:bg-surface-2 hover:text-fg disabled:opacity-40"
+                              className="inline-flex h-7 items-center gap-1 rounded-sm px-2 text-xs font-medium text-fg-2 transition hover:bg-surface hover:text-fg hover:ring-1 hover:ring-inset hover:ring-line disabled:opacity-40"
                             >
                               {testingThis ? (
                                 <Loader2 className="h-3.5 w-3.5 animate-spin text-accent-fg" />
@@ -943,7 +939,7 @@ export default function AISettingsPanel({ onNotify, onConfirm, onClose, onChange
                               onClick={() => void handleDeleteModel(m)}
                               title="移除模型"
                               aria-label={`移除模型 ${m.id}`}
-                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-3 transition hover:bg-danger-soft hover:text-danger-fg disabled:opacity-40"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-sm text-fg-3 transition hover:bg-danger-soft hover:text-danger-fg disabled:opacity-40"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>

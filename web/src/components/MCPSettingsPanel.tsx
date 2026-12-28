@@ -215,7 +215,7 @@ export default function MCPSettingsPanel({ onNotify, onConfirm, onClose, onBusyC
       </div>
 
       <div className="flex items-start gap-2 rounded-md border border-accent-border bg-accent-soft px-3 py-2 text-xs leading-5 text-fg">
-        <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-fg" />
+        <ShieldCheck className="mt-1 h-3.5 w-3.5 shrink-0 text-accent-fg" />
         <span>所有 MCP 工具均为只读查询且自动二次脱敏，不暴露任何 SSH 或写操作能力。</span>
       </div>
       </div>

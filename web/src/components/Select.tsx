@@ -148,16 +148,17 @@ export default function Select({
 
   const current = options.find((o) => o.value === value);
   const hCls = size === 'md' ? 'h-9 px-3 text-sm' : size === 'xs' ? 'h-7 px-2.5 text-xs' : 'h-8 px-2.5 text-sm';
+  const radiusCls = size === 'xs' ? 'rounded-sm' : 'rounded-md';
   const widthCls = fullWidth ? 'w-full' : size === 'xs' ? 'w-auto' : 'w-auto min-w-[76px]';
   const dark = tone === 'dark';
 
   const triggerCls = dark
-    ? `flex ${fullWidth ? 'w-full' : 'w-auto min-w-[72px]'} items-center justify-between gap-1.5 rounded-md border ${
+    ? `flex ${fullWidth ? 'w-full' : 'w-auto min-w-[72px]'} items-center justify-between gap-1.5 ${radiusCls} border ${
         open
           ? 'border-accent bg-term-surface-2 text-term-fg ring-[3px] ring-accent-ring'
           : 'border-term-line bg-term-surface text-term-fg hover:border-fg-3 hover:bg-term-surface-2'
       } ${hCls} text-left font-medium whitespace-nowrap transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-ring ${mono ? 'font-mono-code' : ''}`
-    : `flex ${widthCls} items-center justify-between gap-1.5 rounded-md border shadow-xs ${
+    : `flex ${widthCls} items-center justify-between gap-1.5 ${radiusCls} border shadow-xs ${
         open
           ? 'border-accent bg-surface text-fg ring-[3px] ring-accent-ring'
           : 'border-line-strong bg-surface text-fg hover:bg-surface-2'
@@ -210,7 +211,7 @@ export default function Select({
         onKeyDown={onKeyDown}
         className={`${triggerCls} disabled:cursor-not-allowed disabled:opacity-50`}
       >
-        <span className="truncate">{current?.label ?? value}</span>
+        <span className="truncate leading-[1.15]">{current?.label ?? value}</span>
         <ChevronDown
           className={`h-3.5 w-3.5 shrink-0 transition-transform duration-150 ${
             dark

@@ -1,10 +1,4 @@
-/**
- * Adapted from React Bits — Dither / Dither Veil (ogl WebGL Shader)
- * Source: https://reactbits.dev/backgrounds/dither
- *         https://reactbits.dev/backgrounds/dither-veil
- * Bayer-matrix dithered gradient header for AboutModal brand banner.
- * Destroys WebGL context immediately when modal closes.
- */
+/** AboutModal 顶栏拜耳抖动渐变 WebGL 背景（关闭即销毁上下文）。 */
 import { useEffect, useRef, useState } from 'react';
 import { Mesh, Program, Renderer, Triangle } from 'ogl';
 import { getFxDpr, useFxFrameLoop } from './useFxFrameLoop';

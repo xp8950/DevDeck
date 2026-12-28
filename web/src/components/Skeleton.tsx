@@ -22,17 +22,3 @@ export function TableSkeleton({ rows = 6, cols = 5, className = '' }: TableSkele
     </div>
   );
 }
-
-export function CardSkeleton({ count = 4 }: { count?: number }) {
-  return (
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4" aria-busy="true" aria-label="加载中">
-      {Array.from({ length: count }).map((_, i) => (
-        <div key={i} className="dv-card p-4">
-          <div className="dv-shimmer h-3 w-20 rounded-sm" />
-          <div className="dv-shimmer mt-3 h-7 w-24 rounded-sm" />
-          <div className="dv-shimmer mt-3 h-1.5 w-full rounded-full" />
-        </div>
-      ))}
-    </div>
-  );
-}

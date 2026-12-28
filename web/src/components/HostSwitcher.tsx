@@ -1,4 +1,4 @@
-import { forwardRef, useCallback, useEffect, useRef, useState } from 'react';
+import { forwardRef, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, Laptop, Plus, Server, ServerCog } from 'lucide-react';
 import { useClickOutside } from '../hooks/useClickOutside';
 import { useEscapeKey } from '../hooks/useEscapeKey';
@@ -26,11 +26,13 @@ interface HostMenuItemProps {
   subtitle: string;
   monoSubtitle?: boolean;
   selected: boolean;
+  fxEnabled: boolean;
+  onHover: () => void;
   onSelect: () => void;
 }
 
 const HostMenuItem = forwardRef<HTMLButtonElement, HostMenuItemProps>(function HostMenuItem(
-  { icon: Icon, title, subtitle, monoSubtitle = false, selected, onSelect },
+  { icon: Icon, title, subtitle, monoSubtitle = false, selected, fxEnabled, onHover, onSelect },
   ref,
 ) {
   return (
@@ -38,9 +40,15 @@ const HostMenuItem = forwardRef<HTMLButtonElement, HostMenuItemProps>(function H
       ref={ref}
       type="button"
       role="menuitem"
+      onMouseEnter={onHover}
+      onFocus={onHover}
       onClick={onSelect}
-      className={`flex w-full items-center justify-between gap-2.5 rounded-sm px-2.5 py-2 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-ring ${
-        selected ? 'bg-accent-soft text-fg' : 'text-fg-2 hover:bg-surface-2 hover:text-fg'
+      className={`relative z-10 flex w-full items-center justify-between gap-2.5 rounded-sm px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-ring ${
+        selected
+          ? 'bg-accent-soft text-fg'
+          : fxEnabled
+            ? 'text-fg-2 hover:text-fg'
+            : 'text-fg-2 hover:bg-surface-2 hover:text-fg'
       }`}
     >
       <div className="flex min-w-0 items-center gap-2.5">
@@ -85,6 +93,18 @@ export default function HostSwitcher({
 }: Props) {
   const { enabled } = useFxLevel();
   const [open, setOpen] = useState(false);
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [glide, setGlide] = useState<{
+    top: number;
+    height: number;
+    visible: boolean;
+    animate: boolean;
+  }>({
+    top: 0,
+    height: 0,
+    visible: false,
+    animate: false,
+  });
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -99,7 +119,10 @@ export default function HostSwitcher({
   useClickOutside(rootRef, open, close);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setHoverIdx(null);
+      return;
+    }
     const raf = requestAnimationFrame(() => {
       const items = itemRefs.current.filter((el): el is HTMLButtonElement => el !== null);
       if (items.length === 0) return;
@@ -108,6 +131,25 @@ export default function HostSwitcher({
     });
     return () => cancelAnimationFrame(raf);
   }, [open]);
+
+  useLayoutEffect(() => {
+    if (!open || !enabled || hoverIdx === null) {
+      setGlide((prev) => (prev.visible ? { ...prev, visible: false, animate: false } : prev));
+      return;
+    }
+    const el = itemRefs.current[hoverIdx];
+    if (!el) {
+      setGlide((prev) => (prev.visible ? { ...prev, visible: false, animate: false } : prev));
+      return;
+    }
+    const top = el.offsetTop;
+    const height = el.offsetHeight;
+    setGlide((prev) =>
+      prev.visible && prev.top === top && prev.height === height
+        ? prev
+        : { top, height, visible: true, animate: prev.visible },
+    );
+  }, [open, enabled, hoverIdx, servers.length]);
 
   const isLocal = activeServerId === localId;
   const activeServer = isLocal ? null : servers.find((s) => s.id === activeServerId) ?? null;
@@ -157,7 +199,7 @@ export default function HostSwitcher({
             setOpen(true);
           }
         }}
-        className={`flex h-9 max-w-[320px] items-center gap-2 rounded-full border px-3.5 text-sm transition ${
+        className={`flex h-9 max-w-[260px] items-center gap-2 rounded-full border px-3.5 text-sm transition lg:max-w-[320px] ${
           open
             ? 'border-line-strong bg-surface text-fg shadow-xs'
             : 'border-line bg-surface-2 text-fg hover:border-line-strong hover:bg-surface'
@@ -206,8 +248,27 @@ export default function HostSwitcher({
           }}
           className="dv-rise-in dv-glass-surface absolute left-0 top-[calc(100%+6px)] z-50 w-[296px] overflow-hidden rounded-lg border border-line shadow-lg"
         >
-          <div className="max-h-[320px] overflow-y-auto p-1">
-            <div className="px-2.5 pb-1 pt-1.5 text-caption font-medium text-fg-3">
+          <div
+            onMouseLeave={() => setHoverIdx(null)}
+            className="relative max-h-[320px] overflow-y-auto p-1"
+          >
+            {/* Glide Select：跟随悬停与焦点平滑滑移的浅色高亮条 */}
+            {enabled && (
+              <span
+                aria-hidden="true"
+                style={{
+                  height: `${glide.height}px`,
+                  transform: `translate3d(0, ${glide.top}px, 0)`,
+                  opacity: glide.visible ? 1 : 0,
+                }}
+                className={`pointer-events-none absolute inset-x-1 top-0 rounded-sm bg-surface-2 ring-1 ring-inset ring-line/60 motion-reduce:transition-none ${
+                  glide.animate
+                    ? 'transition-[transform,height,opacity] duration-150 ease-[var(--ease-out)]'
+                    : 'transition-opacity duration-150 ease-[var(--ease-out)]'
+                }`}
+              />
+            )}
+            <div className="relative z-10 px-2.5 pb-1 pt-1.5 text-caption font-medium text-fg-3">
               本机环境
             </div>
             <HostMenuItem
@@ -218,13 +279,15 @@ export default function HostSwitcher({
               title="本机 Docker"
               subtitle="本机 Docker 引擎"
               selected={isLocal}
+              fxEnabled={enabled}
+              onHover={() => setHoverIdx(0)}
               onSelect={() => {
                 onSelect(localId);
                 setOpen(false);
               }}
             />
 
-            <div className="mt-2 px-2.5 pb-1 text-caption font-medium text-fg-3">
+            <div className="relative z-10 mt-2 px-2.5 pb-1 text-caption font-medium text-fg-3">
               远程 SSH 主机 ({servers.length})
             </div>
 
@@ -245,6 +308,8 @@ export default function HostSwitcher({
                     subtitle={`${srv.user}@${srv.host}:${srv.port}`}
                     monoSubtitle
                     selected={activeServerId === srv.id}
+                    fxEnabled={enabled}
+                    onHover={() => setHoverIdx(idx + 1)}
                     onSelect={() => {
                       onSelect(srv.id);
                       setOpen(false);
@@ -262,6 +327,7 @@ export default function HostSwitcher({
               }}
               type="button"
               role="menuitem"
+              onFocus={() => setHoverIdx(null)}
               onClick={() => {
                 setOpen(false);
                 onAddServer();
@@ -278,6 +344,7 @@ export default function HostSwitcher({
               }}
               type="button"
               role="menuitem"
+              onFocus={() => setHoverIdx(null)}
               onClick={() => {
                 setOpen(false);
                 onManageServers();

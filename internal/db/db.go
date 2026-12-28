@@ -92,8 +92,8 @@ func Open(dataDir string) (*DB, error) {
 }
 
 const (
-	minReadOnlySchemaVersion = 5
-	maxReadOnlySchemaVersion = 7
+	minReadOnlySchemaVersion = 8
+	maxReadOnlySchemaVersion = 8
 )
 
 // OpenReadOnly 以严格只读模式打开已有的 devdeck.db，不执行迁移。
@@ -428,6 +428,10 @@ const migrationV7 = `
 ALTER TABLE ai_analyses ADD COLUMN messages_json TEXT NOT NULL DEFAULT '[]';
 `
 
+const migrationV8 = `
+ALTER TABLE release_snapshots ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}';
+`
+
 func applyMigration(ctx context.Context, conn *sql.DB, version int, sqlText string) error {
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
@@ -477,5 +481,8 @@ func migrate(ctx context.Context, conn *sql.DB) error {
 	if err := applyMigration(ctx, conn, 6, migrationV6); err != nil {
 		return err
 	}
-	return applyMigration(ctx, conn, 7, migrationV7)
+	if err := applyMigration(ctx, conn, 7, migrationV7); err != nil {
+		return err
+	}
+	return applyMigration(ctx, conn, 8, migrationV8)
 }

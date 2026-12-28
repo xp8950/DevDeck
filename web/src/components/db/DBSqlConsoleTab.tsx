@@ -15,7 +15,6 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
-  Copy,
   Download,
   Eraser,
   Loader2,
@@ -45,12 +44,15 @@ import type {
   DBTableSummary,
   NotifyFn,
 } from '../../types';
-import { copyWithNotify, errorMessage } from '../../utils';
+import { errorMessage } from '../../utils';
+import Badge from '../Badge';
+import CopyIconButton from '../CopyIconButton';
 import InlineAlert from '../InlineAlert';
 import Select, { type SelectOption } from '../Select';
 import SimpleMarkdown from '../SimpleMarkdown';
 import LatticeLoader from '../fx/LatticeLoader';
 import GradientText from '../fx/GradientText';
+import TopProgressBar from '../fx/TopProgressBar';
 import DBCellDrawer from './DBCellDrawer';
 
 export interface DBSqlConsoleTabProps {
@@ -165,15 +167,15 @@ const SqlResultGridBody = memo(function SqlResultGridBody({
               >
                 <div className="group/cell font-mono-code flex min-h-[20px] items-center justify-between gap-1.5 text-xs">
                   {preview.isNull ? (
-                    <span className="rounded bg-sunken px-1.5 py-0.5 text-caption italic text-fg-3 select-text">
+                    <Badge tone="neutral" mono className="h-[18px] px-1.5 text-fg-3 select-text">
                       NULL
-                    </span>
+                    </Badge>
                   ) : (
                     <span className="flex min-w-0 items-center gap-1.5 truncate select-text">
                       {preview.isJson && (
-                        <span className="shrink-0 rounded bg-accent-soft px-1 py-0.5 text-caption font-semibold text-accent-fg">
+                        <Badge tone="accent" mono className="h-[18px] px-1">
                           JSON
-                        </span>
+                        </Badge>
                       )}
                       <span
                         title={
@@ -282,7 +284,7 @@ const SqlResultGrid = memo(function SqlResultGrid({
 
   return (
     <table style={tableColVars} className="w-full border-collapse text-left text-xs">
-      <thead className="sticky top-0 z-10 border-b border-line bg-surface-2 text-xs font-semibold text-fg-2">
+      <thead className="dv-thead-sticky sticky top-0 z-10 bg-surface-2 text-xs font-semibold text-fg-2">
         <tr>
           <th className="w-11 border-r border-line px-2.5 py-2 text-center text-fg-3 select-none">
             #
@@ -974,9 +976,9 @@ export default function DBSqlConsoleTab({
                 （自动注入当前库 <code className="font-mono-code">{exportDb || '默认库'}</code> 表结构上下文）
               </span>
               {aiModel && (
-                <span className="font-mono-code rounded bg-accent-soft px-1.5 py-0.5 text-xs font-medium text-accent-fg">
+                <Badge tone="accent" mono>
                   {aiModel}
-                </span>
+                </Badge>
               )}
             </div>
 
@@ -1161,7 +1163,8 @@ export default function DBSqlConsoleTab({
       </div>
 
       {/* 4. 执行报错或结果集多标签区 */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        <TopProgressBar visible={executing && execResult !== null} ariaLabel="正在执行 SQL 语句" />
         {execError && (
           <div className="shrink-0 border-b border-danger-border bg-surface px-4 py-2.5">
             <div className="flex flex-wrap items-start justify-between gap-2">
@@ -1205,8 +1208,8 @@ export default function DBSqlConsoleTab({
                           onClick={() => setActiveResultIdx(idx)}
                           className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-sm border px-2.5 text-xs font-semibold transition ${
                             active
-                              ? 'border-accent-border bg-accent-soft text-accent-fg'
-                              : 'border-transparent text-fg-2 hover:bg-sunken'
+                              ? 'dv-soft-accent-hover border-accent-border bg-accent-soft text-accent-fg'
+                              : 'border-transparent text-fg-2 hover:bg-sunken hover:text-fg'
                           }`}
                         >
                           <span>结果 {idx + 1}</span>
@@ -1238,10 +1241,10 @@ export default function DBSqlConsoleTab({
                 )}
 
                 {activeStmtResult?.truncated && (
-                  <span className="inline-flex shrink-0 items-center gap-1 rounded-sm border border-warning-border bg-warning-soft px-2 py-0.5 text-xs font-semibold text-warning-fg">
-                    <AlertTriangle className="h-3 w-3" />
+                  <Badge tone="warning">
+                    <AlertTriangle className="mr-1 h-3 w-3 shrink-0" />
                     结果超过上限已截断展示，完整数据请使用右侧流式导出
-                  </span>
+                  </Badge>
                 )}
               </div>
 
@@ -1274,9 +1277,7 @@ export default function DBSqlConsoleTab({
                   <div className="p-4">
                     <div className="dv-card max-w-2xl space-y-2.5 p-4">
                       <div className="flex flex-wrap items-center gap-3 text-xs">
-                        <span className="rounded-sm border border-success-border bg-success-soft px-2 py-0.5 font-semibold text-success-fg">
-                          语句执行成功
-                        </span>
+                        <Badge tone="success">语句执行成功</Badge>
                         <span className="font-mono-code text-fg-2">
                           影响行数：<strong>{activeStmtResult.affectedRows ?? 0}</strong>
                         </span>
@@ -1294,16 +1295,14 @@ export default function DBSqlConsoleTab({
                         <pre className="font-mono-code min-w-0 flex-1 overflow-x-auto whitespace-pre-wrap break-words text-xs text-fg-2">
                           {activeStmtResult.statement}
                         </pre>
-                        <button
-                          type="button"
-                          aria-label="复制已执行 SQL"
-                          onClick={() =>
-                            void copyWithNotify(activeStmtResult.statement, '已复制 SQL 语句', onNotify)
-                          }
-                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-fg-3 hover:bg-surface hover:text-accent-fg"
-                        >
-                          <Copy className="h-3.5 w-3.5" />
-                        </button>
+                        <CopyIconButton
+                          value={activeStmtResult.statement}
+                          label="已执行 SQL"
+                          toastText="已复制 SQL 语句"
+                          onNotify={onNotify}
+                          size="xs"
+                          className="hover:bg-surface hover:text-accent-fg"
+                        />
                       </div>
                     </div>
                   </div>
@@ -1327,6 +1326,26 @@ export default function DBSqlConsoleTab({
             </p>
           </div>
         )}
+      </div>
+
+      {/* 底部状态栏（与表数据 / 表结构页严格齐平，切换标签无底边跳动） */}
+      <div className="flex h-[var(--dv-footer-h)] shrink-0 items-center justify-between gap-3 border-t border-line bg-surface-2 px-3 text-xs text-fg-2">
+        <div className="flex min-w-0 items-center gap-2 text-xs">
+          <span className="truncate">
+            当前库 <strong className="font-mono-code text-fg">{exportDb || '未选定'}</strong>
+          </span>
+          {execResult && execResult.results.length > 0 && (
+            <>
+              <span className="text-fg-3">·</span>
+              <span className="font-mono-code whitespace-nowrap text-fg-3">
+                {execResult.results.length} 条结果 · 总耗时 {execResult.totalDurationMs} ms
+              </span>
+            </>
+          )}
+        </div>
+        <span className="font-mono-code shrink-0 whitespace-nowrap text-xs text-fg-3">
+          {conn.readOnly ? '只读保护' : '读写模式'} · Ctrl+Enter 执行
+        </span>
       </div>
 
       {/* 只读单元格完整内容 / JSON 格式化查看弹窗 */}

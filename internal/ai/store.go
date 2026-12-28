@@ -44,10 +44,6 @@ func NewAnalysisID() string {
 	return "ai-" + hex.EncodeToString(buf[:])
 }
 
-func newAnalysisID() string {
-	return NewAnalysisID()
-}
-
 func marshalMessages(msgs []ChatMessage) string {
 	if len(msgs) == 0 {
 		return "[]"
@@ -84,7 +80,7 @@ func SaveAnalysis(ctx context.Context, database *db.DB, rec Analysis) (Analysis,
 		return Analysis{}, db.ErrReadOnly
 	}
 	if rec.ID == "" {
-		rec.ID = newAnalysisID()
+		rec.ID = NewAnalysisID()
 	}
 	if rec.CreatedAt == "" {
 		rec.CreatedAt = time.Now().UTC().Format(utcNanoLayout)

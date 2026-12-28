@@ -1,9 +1,4 @@
-/**
- * Adapted from React Bits — Light Rays (ogl WebGL Shader)
- * Source: https://reactbits.dev/backgrounds/light-rays
- * Top-down volumetric rays colored by DevDeck CSS tokens (--accent / --info).
- * Suspends offscreen/hidden and cleanly releases WebGL context on unmount.
- */
+/** 令牌配色的自顶向下体积光束 WebGL 背景。 */
 import { useEffect, useRef, useState } from 'react';
 import { Mesh, Program, Renderer, Triangle } from 'ogl';
 import { getFxDpr, useFxFrameLoop } from './useFxFrameLoop';

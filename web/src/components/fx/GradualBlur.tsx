@@ -22,12 +22,7 @@ const LAYERS = [
   { blur: 8, start: 58, end: 100 },
 ];
 
-/**
- * React Bits Gradual Blur（滚动容器边缘渐进模糊）：
- * - 分层 backdrop-filter blur 掩膜，消除滚动裁切生硬感
- * - 到达顶部/底部边界时自动淡出隐藏（passive scroll + ResizeObserver）
- * - off 模式下仅渲染极轻微纯底色过渡，无模糊开销
- */
+/** 滚动容器边缘渐进模糊掩膜，触界自动淡出。 */
 export default function GradualBlur({
   scrollRef,
   position = 'both',

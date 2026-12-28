@@ -59,7 +59,7 @@ var excludedRedisSidecarWords = []string{
 	"predixy",
 }
 
-// IsRedisContainer 判断镜像名或端口映射是否属于 Redis / Valkey 服务（优先排除 exporter / insight / commander / sentinel / proxy / ui / admin / metric 等旁路容器）。
+// IsRedisContainer 判断镜像名或端口映射是否属于 Redis / Valkey 服务（排除 exporter、代理与管理 UI 等旁路容器）。
 func IsRedisContainer(image string, ports []string) bool {
 	img := strings.ToLower(strings.TrimSpace(image))
 	repo := img

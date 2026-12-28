@@ -344,9 +344,9 @@ func normalizeSFTPError(err error, action string) error {
 	var statusErr *sftp.StatusError
 	if errors.As(err, &statusErr) {
 		switch statusErr.Code {
-		case 2: // SSH_FX_NO_SUCH_FILE
+		case 2: // 文件不存在（SSH_FX_NO_SUCH_FILE）
 			return fmt.Errorf("%s: %w", action, ErrFileNotFound)
-		case 3: // SSH_FX_PERMISSION_DENIED
+		case 3: // 权限不足（SSH_FX_PERMISSION_DENIED）
 			return fmt.Errorf("%s: %w", action, ErrPermissionDenied)
 		}
 	}
@@ -357,7 +357,7 @@ func validateRemotePath(raw string) (string, error) {
 	if strings.ContainsAny(raw, "\x00\r\n") {
 		return "", &BadInputError{Message: "路径包含非法控制字符"}
 	}
-	// 保留远端 POSIX 路径中的合法尾随空格与反斜杠，仅去除首尾误输入的换行/空字节。
+	// 保留远端 POSIX 路径中的合法尾随空格与反斜杠；换行或空字节已在上一步拒绝。
 	return raw, nil
 }
 
@@ -569,9 +569,7 @@ func looksBinary(data []byte, truncated bool) bool {
 		for trim < 3 && len(check) > trim && (check[len(check)-1-trim]&0xC0) == 0x80 {
 			trim++
 		}
-		if trim < len(check) && !utf8.RuneStart(check[len(check)-1-trim]) {
-			// 保持原样交由 Valid 判断
-		} else if len(check)-trim > 0 && !utf8.Valid(check[len(check)-1-trim:]) {
+		if (trim >= len(check) || utf8.RuneStart(check[len(check)-1-trim])) && len(check)-trim > 0 && !utf8.Valid(check[len(check)-1-trim:]) {
 			check = check[:len(check)-1-trim]
 		}
 	}
@@ -1354,18 +1352,17 @@ func (c *Client) deleteSinglePath(
 	ctx context.Context,
 	rawPath string,
 	recursive bool,
-	seen map[string]struct{},
-) (resolved string, skipped bool, err error) {
+) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	for attempt := 0; attempt < 2; attempt++ {
-		if err = ctx.Err(); err != nil {
-			return "", false, err
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		sc, gErr := c.getSFTP(ctx)
 		if gErr != nil {
-			return rawPath, false, gErr
+			return gErr
 		}
 		target, _, rErr := resolveRemotePath(sc, rawPath)
 		if rErr != nil {
@@ -1375,21 +1372,15 @@ func (c *Client) deleteSinglePath(
 					continue
 				}
 			}
-			return rawPath, false, rErr
-		}
-		resolved = target
-		if seen != nil {
-			if _, dup := seen[target]; dup {
-				return target, true, nil
-			}
+			return rErr
 		}
 		if target == "/" {
-			return target, false, &BadInputError{Message: "禁止删除根目录 /"}
+			return &BadInputError{Message: "禁止删除根目录 /"}
 		}
 		fi, sErr := sc.Lstat(target)
 		if sErr != nil {
 			if ctx.Err() != nil {
-				return target, false, ctx.Err()
+				return ctx.Err()
 			}
 			if isSFTPBrokenErr(sErr) {
 				c.resetSFTP(sc)
@@ -1397,45 +1388,39 @@ func (c *Client) deleteSinglePath(
 					continue
 				}
 			}
-			return target, false, normalizeSFTPError(sErr, "检查目标路径失败")
+			return normalizeSFTPError(sErr, "检查目标路径失败")
 		}
 		if fi.Mode()&fs.ModeSymlink != 0 || !fi.IsDir() {
-			if seen != nil {
-				seen[target] = struct{}{}
-			}
 			if rmErr := sc.Remove(target); rmErr != nil {
 				if ctx.Err() != nil {
-					return target, false, ctx.Err()
+					return ctx.Err()
 				}
 				if isSFTPBrokenErr(rmErr) {
 					c.resetSFTP(sc)
 				}
-				return target, false, rmErr
+				return rmErr
 			}
-			return target, false, nil
+			return nil
 		}
 		if recursive && c.runCmd != nil {
 			handled, fastErr := c.fastDeleteDirSSH(ctx, target)
 			if handled {
-				if seen != nil {
-					seen[target] = struct{}{}
-				}
 				if fastErr != nil {
 					if ctx.Err() != nil {
-						return target, false, ctx.Err()
+						return ctx.Err()
 					}
 					if isSFTPBrokenErr(fastErr) {
 						c.resetSFTP(sc)
 					}
-					return target, false, fastErr
+					return fastErr
 				}
-				return target, false, nil
+				return nil
 			}
 		}
 		items, rdErr := sc.ReadDirContext(ctx, target)
 		if rdErr != nil {
 			if ctx.Err() != nil {
-				return target, false, ctx.Err()
+				return ctx.Err()
 			}
 			if isSFTPBrokenErr(rdErr) {
 				c.resetSFTP(sc)
@@ -1443,88 +1428,35 @@ func (c *Client) deleteSinglePath(
 					continue
 				}
 			}
-			return target, false, normalizeSFTPError(rdErr, "读取目录内容失败")
+			return normalizeSFTPError(rdErr, "读取目录内容失败")
 		}
 		if len(items) > 0 && !recursive {
-			return target, false, &BadInputError{Code: "dir_not_empty", Message: "目录非空，请确认是否递归删除"}
-		}
-		if seen != nil {
-			seen[target] = struct{}{}
+			return &BadInputError{Code: "dir_not_empty", Message: "目录非空，请确认是否递归删除"}
 		}
 		if dErr := deleteDirChildren(ctx, sc, target, items, 1); dErr != nil {
 			if ctx.Err() != nil {
-				return target, false, ctx.Err()
+				return ctx.Err()
 			}
 			if isSFTPBrokenErr(dErr) {
 				c.resetSFTP(sc)
 			}
-			return target, false, dErr
+			return dErr
 		}
 		if rmDirErr := sc.RemoveDirectory(target); rmDirErr != nil {
 			if ctx.Err() != nil {
-				return target, false, ctx.Err()
+				return ctx.Err()
 			}
 			if isSFTPBrokenErr(rmDirErr) {
 				c.resetSFTP(sc)
 			}
-			return target, false, rmDirErr
+			return rmDirErr
 		}
-		return target, false, nil
+		return nil
 	}
-	return rawPath, false, ErrSFTPUnsupported
+	return ErrSFTPUnsupported
 }
 
 // DeleteFile 删除远端文件、软链或目录；拒绝删除根目录，非空目录须显式传入 recursive=true。
 func (c *Client) DeleteFile(ctx context.Context, rawPath string, recursive bool) error {
-	_, _, err := c.deleteSinglePath(ctx, rawPath, recursive, nil)
-	return normalizeSFTPError(err, "删除失败")
-}
-
-// DeleteFiles 批量删除远端文件、软链或目录，按去重后的真实路径逐项处理并返回成功与失败明细。
-func (c *Client) DeleteFiles(ctx context.Context, rawPaths []string, recursive bool) FileDeleteBatchResult {
-	res := FileDeleteBatchResult{
-		Deleted: make([]string, 0, len(rawPaths)),
-		Failed:  make([]FileDeleteFailure, 0),
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	seen := make(map[string]struct{}, len(rawPaths))
-	for _, raw := range rawPaths {
-		if strings.TrimSpace(raw) == "" {
-			continue
-		}
-		if err := ctx.Err(); err != nil {
-			res.Failed = append(res.Failed, FileDeleteFailure{
-				Path:  raw,
-				Error: "操作已取消或超时",
-			})
-			continue
-		}
-		resolved, skipped, err := c.deleteSinglePath(ctx, raw, recursive, seen)
-		if skipped {
-			continue
-		}
-		if err != nil {
-			var badInput *BadInputError
-			code := ""
-			msg := normalizeSFTPError(err, "删除失败").Error()
-			if errors.As(err, &badInput) {
-				code = badInput.Code
-				msg = badInput.Message
-			}
-			target := resolved
-			if target == "" {
-				target = raw
-			}
-			res.Failed = append(res.Failed, FileDeleteFailure{
-				Path:  target,
-				Error: msg,
-				Code:  code,
-			})
-			continue
-		}
-		res.Deleted = append(res.Deleted, resolved)
-	}
-	return res
+	return normalizeSFTPError(c.deleteSinglePath(ctx, rawPath, recursive), "删除失败")
 }

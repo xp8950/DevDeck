@@ -10,10 +10,7 @@ interface Props {
   animateOnHover?: boolean;
 }
 
-/**
- * 借鉴 React Bits 的 DecryptedText：挂载（或悬停）时播放一次短促解码定格动画，
- * 完成后立即停止 rAF 循环（零常驻 CPU 开销，尊重系统减弱动态效果偏好）。
- */
+/** 挂载或悬停时播放一次的字符解码动画（完成后停止 rAF）。 */
 export default function DecryptedText({
   text,
   className = '',

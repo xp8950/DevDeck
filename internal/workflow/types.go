@@ -69,6 +69,7 @@ type EdgeDef struct {
 // Definition 是存储在 workflows.definition_json 中的 DAG JSON 结构。
 type Definition struct {
 	AutoIntervalMin int       `json:"autoIntervalMin,omitempty"`
+	TargetRef       string    `json:"targetRef,omitempty"`
 	Steps           []StepDef `json:"steps"`
 	Edges           []EdgeDef `json:"edges"`
 }
@@ -79,6 +80,7 @@ type Workflow struct {
 	Name                string     `json:"name"`
 	ProjectKind         string     `json:"projectKind"`
 	RepoPath            string     `json:"repoPath"`
+	TargetRef           string     `json:"targetRef,omitempty"`
 	ServerID            string     `json:"serverId"`
 	ContainerName       string     `json:"containerName"`
 	AutoIntervalMin     int        `json:"autoIntervalMin"`
@@ -98,6 +100,7 @@ type WorkflowInput struct {
 	Name            string     `json:"name"`
 	ProjectKind     string     `json:"projectKind"`
 	RepoPath        string     `json:"repoPath"`
+	TargetRef       *string    `json:"targetRef,omitempty"`
 	ServerID        string     `json:"serverId"`
 	ContainerName   string     `json:"containerName"`
 	AutoIntervalMin *int       `json:"autoIntervalMin,omitempty"`
@@ -156,6 +159,7 @@ type SnapshotRecord struct {
 	DirtyCount int                 `json:"dirtyCount"`
 	DiffStat   string              `json:"diffStat"`
 	Commits    []gitops.CommitInfo `json:"commits"`
+	Meta       gitops.SnapshotMeta `json:"meta,omitempty"`
 	CreatedAt  string              `json:"createdAt"`
 }
 

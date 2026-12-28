@@ -46,6 +46,7 @@ import {
 import DisconnectedState from './DisconnectedState';
 import EmptyState from './EmptyState';
 import GradualBlur from './fx/GradualBlur';
+import LatticeLoader from './fx/LatticeLoader';
 import LogFontSizeControl from './LogFontSizeControl';
 import MultiSelectPopover, { type MultiSelectOption } from './MultiSelectPopover';
 import SearchInput from './SearchInput';
@@ -106,20 +107,20 @@ const MergedRow = memo(function MergedRow({
         item.stackTrace,
       )}`}
     >
-      <span className="flex w-[100px] shrink-0 select-none items-start border-r border-line px-2 py-[3px] text-xs tabular-nums text-fg-3">
+      <span className="flex w-[108px] shrink-0 select-none items-center overflow-hidden whitespace-nowrap border-r border-line px-2 py-[3px] text-xs tabular-nums text-fg-3">
         {formatShortTime(item.ts)}
       </span>
-      <span className="flex w-[184px] shrink-0 items-start border-r border-line px-2 py-[2px]">
+      <span className="flex w-[184px] shrink-0 items-center overflow-hidden border-r border-line px-2 py-[2px]">
         <button
           type="button"
           onClick={() => onOpen(item.containerId)}
           title={`跳转到容器 ${item.containerName}`}
-          className={`max-w-full truncate rounded-sm border px-1.5 py-[1px] text-xs font-semibold leading-4 hover:underline ${tagClass}`}
+          className={`block min-w-0 max-w-full truncate rounded-sm border px-1.5 py-[1px] text-xs font-semibold leading-4 hover:underline ${tagClass}`}
         >
           {item.containerName}
         </button>
       </span>
-      <span className="flex w-14 shrink-0 select-none items-start justify-center py-[3px]">
+      <span className="flex w-14 shrink-0 select-none items-center justify-center py-[3px]">
         <span className={`rounded-sm px-1.5 text-xs font-semibold leading-4 ${logLevelBadgeClass(item.level)}`}>
           {item.level}
         </span>
@@ -648,15 +649,16 @@ export default function LogsView({
 
   return (
     <main className="flex h-full min-h-0 flex-col bg-bg">
-      <div className="dv-module-header space-y-1.5 border-b border-line bg-surface px-4 py-2">
-        <div className="flex flex-wrap items-center gap-1.5">
+      <div className="dv-module-header space-y-1.5 px-4 py-2">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
           <SearchInput
             compact
             value={search}
             onChange={setSearch}
             placeholder={useRegex ? '正则过滤日志或容器名…' : '搜索日志或容器名…'}
             ariaLabel="搜索聚合日志"
-            className="min-w-[160px] max-w-xs flex-1"
+            className="min-w-[150px] max-w-xs flex-1"
             inputClassName={invalidRegex ? 'border-danger/60' : ''}
             rightSlot={
               <button
@@ -707,6 +709,7 @@ export default function LogsView({
               onToggle={toggleSub}
             />
           )}
+          </div>
 
           <div className="ml-auto flex shrink-0 items-center gap-1">
             <button
@@ -842,7 +845,7 @@ export default function LogsView({
                   aria-label={`取消订阅 ${c.name}`}
                   title="取消订阅"
                   onClick={() => toggleSub(c.id)}
-                  className="rounded p-0.5 opacity-60 transition hover:bg-black/5 hover:opacity-100"
+                  className="rounded p-0.5 opacity-60 transition hover:bg-fg/10 hover:opacity-100"
                 >
                   <X className="h-3 w-3" />
                 </button>
@@ -930,9 +933,13 @@ export default function LogsView({
           </div>
         ) : filtered.length === 0 ? (
           <div className="dv-grid-bg font-ui-sans flex h-full items-center justify-center px-6 text-center text-xs text-fg-3">
-            {subscribedIds.length === 0
-              ? '请先在上方「选择容器」勾选要聚合的容器'
-              : `暂无匹配日志行（已连接 ${activeCount} 个容器流）`}
+            {subscribedIds.length === 0 ? (
+              '请先在上方「选择容器」勾选要聚合的容器'
+            ) : connecting && activeCount === 0 ? (
+              <LatticeLoader label="正在建立实时日志通道…" />
+            ) : (
+              `暂无匹配日志行（已连接 ${activeCount} 个容器流）`
+            )}
           </div>
         ) : (() => {
           let lastDateKey = '';
@@ -955,10 +962,10 @@ export default function LogsView({
       <GradualBlur scrollRef={scrollRef} position="both" size={24} fadeColor="var(--surface-sunken)" />
       </div>
 
-      <footer className="flex h-[var(--dv-footer-h)] shrink-0 items-center justify-between gap-3 border-t border-line bg-surface-2 px-5 text-xs text-fg-2">
+      <footer className="flex h-[var(--dv-footer-h)] shrink-0 items-center justify-between gap-3 border-t border-line bg-surface-2 px-4 text-xs text-fg-2">
         <span
           title={streamError || undefined}
-          className={`min-w-0 truncate font-medium ${
+          className={`inline-flex min-w-0 items-center gap-1.5 truncate font-medium leading-none ${
             streamError
               ? channelLimitHit || isSSHChannelLimitError(streamError)
                 ? 'text-warning-fg'
@@ -968,16 +975,38 @@ export default function LogsView({
                 : 'text-fg-2'
           }`}
         >
-          {streamError ||
-            (connecting
-              ? '正在连接实时流…'
-              : reconnectingCount > 0
-                ? `已连接 ${activeCount} 条实时流 · ${reconnectingCount} 条正在退避重连…`
-                : activeCount === 0 && endedCount > 0
-                  ? `已读取 ${endedCount} 个已退出容器历史日志`
-                  : endedCount > 0
-                    ? `已连接 ${activeCount} 条实时流 · ${endedCount} 个已退出`
-                    : `已连接 ${activeCount} 条实时流`)}
+          <span
+            aria-hidden="true"
+            className={`h-1.5 w-1.5 shrink-0 self-center rounded-full ${
+              streamError
+                ? channelLimitHit || isSSHChannelLimitError(streamError)
+                  ? 'bg-warning dv-pulse'
+                  : 'bg-danger'
+                : connecting
+                  ? 'bg-accent dv-pulse'
+                  : reconnectingCount > 0
+                    ? 'bg-warning dv-pulse'
+                    : activeCount > 0
+                      ? paused
+                        ? 'bg-warning'
+                        : 'bg-success dv-pulse'
+                      : 'bg-fg-3'
+            }`}
+          />
+          <span className="truncate">
+            {streamError ||
+              (connecting
+                ? '正在连接实时流…'
+                : reconnectingCount > 0
+                  ? `已连接 ${activeCount} 条实时流 · ${reconnectingCount} 条正在退避重连…`
+                  : activeCount === 0 && endedCount > 0
+                    ? `已读取 ${endedCount} 个已退出容器历史日志`
+                    : endedCount > 0
+                      ? `已连接 ${activeCount} 条实时流 · ${endedCount} 个已退出`
+                      : paused && activeCount > 0
+                        ? `已暂停 · ${activeCount} 条实时流`
+                        : `已连接 ${activeCount} 条实时流`)}
+          </span>
         </span>
         <span className="tabular-nums shrink-0 whitespace-nowrap text-fg-3">
           显示 {filtered.length} / {lines.length} 行

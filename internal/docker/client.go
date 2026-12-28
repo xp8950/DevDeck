@@ -156,15 +156,6 @@ func (c *Client) DialRemoteTCP(ctx context.Context, addr string) (net.Conn, erro
 	return wrapSSHDeadlineConn(conn), nil
 }
 
-// SetComposeHooksForTest 注入自定义 Compose 文件读取与下线回调（供 API 单元测试使用）。
-func (c *Client) SetComposeHooksForTest(
-	readFn func(ctx context.Context, remotePath string) (string, error),
-	downFn func(ctx context.Context, project, dir, fileName string) (string, error),
-) {
-	c.readComposeFile = readFn
-	c.downCompose = downFn
-}
-
 // SetCmdStreamOpener 绑定远端流式标准输出命令执行器（如流式 tar 打包下载）。
 func (c *Client) SetCmdStreamOpener(fn func(ctx context.Context, cmd string) (io.ReadCloser, error)) {
 	c.openCmdStream = fn
@@ -395,6 +386,7 @@ func (c *Client) ListContainers(ctx context.Context, all bool) ([]ContainerSumma
 type rawInspectResponse struct {
 	ID           string `json:"Id"`
 	Name         string `json:"Name"`
+	Image        string `json:"Image"`
 	Created      string `json:"Created"`
 	RestartCount int    `json:"RestartCount"`
 	State        struct {
@@ -408,11 +400,12 @@ type rawInspectResponse struct {
 		FinishedAt string `json:"FinishedAt"`
 	} `json:"State"`
 	Config struct {
-		Image      string   `json:"Image"`
-		Cmd        []string `json:"Cmd"`
-		WorkingDir string   `json:"WorkingDir"`
-		Tty        bool     `json:"Tty"`
-		Env        []string `json:"Env"`
+		Image      string            `json:"Image"`
+		Cmd        []string          `json:"Cmd"`
+		WorkingDir string            `json:"WorkingDir"`
+		Tty        bool              `json:"Tty"`
+		Env        []string          `json:"Env"`
+		Labels     map[string]string `json:"Labels"`
 	} `json:"Config"`
 	HostConfig struct {
 		RestartPolicy struct {
@@ -480,6 +473,8 @@ func (c *Client) InspectContainer(ctx context.Context, containerID string) (Cont
 		ShortID:       shortID(raw.ID),
 		Name:          cleanName(raw.Name),
 		Image:         raw.Config.Image,
+		ImageID:       raw.Image,
+		Labels:        raw.Config.Labels,
 		State:         raw.State.Status,
 		Running:       raw.State.Running,
 		Paused:        raw.State.Paused,
@@ -498,6 +493,32 @@ func (c *Client) InspectContainer(ctx context.Context, containerID string) (Cont
 		Ports:         ports,
 		Mounts:        mounts,
 		Networks:      nets,
+	}, nil
+}
+
+type rawImageInspectResponse struct {
+	ID      string `json:"Id"`
+	Created string `json:"Created"`
+	Config  struct {
+		Labels map[string]string `json:"Labels"`
+	} `json:"Config"`
+}
+
+// InspectImageMeta 读取镜像的构建时间与 OCI 标签元信息。
+func (c *Client) InspectImageMeta(ctx context.Context, imageRef string) (ImageInspectMeta, error) {
+	trimmed := strings.TrimSpace(imageRef)
+	if trimmed == "" {
+		return ImageInspectMeta{}, &BadInputError{Message: "镜像引用不能为空"}
+	}
+	var raw rawImageInspectResponse
+	path := fmt.Sprintf("/images/%s/json", url.PathEscape(trimmed))
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &raw); err != nil {
+		return ImageInspectMeta{}, err
+	}
+	return ImageInspectMeta{
+		ID:      raw.ID,
+		Created: raw.Created,
+		Labels:  raw.Config.Labels,
 	}, nil
 }
 

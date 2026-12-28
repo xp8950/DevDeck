@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 
-export interface ContextSegment {
+interface ContextSegment {
   key: string;
   label: string;
   tokens: number;
@@ -13,14 +13,7 @@ interface Props {
   className?: string;
 }
 
-const SEG_BG: Record<ContextSegment['tone'], string> = {
-  accent: 'bg-accent',
-  info: 'bg-info',
-  success: 'bg-success',
-  warning: 'bg-warning',
-};
-
-const SEG_DOT: Record<ContextSegment['tone'], string> = {
+const SEG_TONE: Record<ContextSegment['tone'], string> = {
   accent: 'bg-accent',
   info: 'bg-info',
   success: 'bg-success',
@@ -43,11 +36,7 @@ function fmtTok(n: number): string {
   return String(n);
 }
 
-/**
- * React Bits Context Meter（上下文/Token 预算分段指示条）：
- * - 基于真实日志快照与对话长度估算 Token 占比，无假随机数
- * - 悬停分段显示精确标签与占比，超出预算 85% 自动转预警色调
- */
+/** 上下文 Token 预算分段指示条（超过 85% 自动转预警色调）。 */
 export default function ContextMeter({ segments, budget, className = '' }: Props) {
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const safeBudget = Math.max(1000, budget);
@@ -70,7 +59,7 @@ export default function ContextMeter({ segments, budget, className = '' }: Props
         <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-fg-2">
           {hovered ? (
             <>
-              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${SEG_DOT[hovered.tone]}`} />
+              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${SEG_TONE[hovered.tone]}`} />
               <span className="truncate font-medium text-fg">{hovered.label}</span>
               <span className="font-mono-code tabular-nums text-fg-3">
                 ~{fmtTok(hovered.tokens)} tok
@@ -105,7 +94,7 @@ export default function ContextMeter({ segments, budget, className = '' }: Props
             <span
               key={seg.key}
               onMouseEnter={() => setHoveredKey(seg.key)}
-              className={`h-full rounded-full transition-[width,opacity] duration-300 ${SEG_BG[seg.tone]} ${
+              className={`h-full rounded-full transition-[width,opacity] duration-300 ${SEG_TONE[seg.tone]} ${
                 dimmed ? 'opacity-40' : 'opacity-100'
               }`}
               style={{ width: `${Math.min(100, widthPct)}%` }}
@@ -128,7 +117,7 @@ export default function ContextMeter({ segments, budget, className = '' }: Props
                 hoveredKey === seg.key ? 'text-fg' : 'hover:text-fg-2'
               }`}
             >
-              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${SEG_DOT[seg.tone]}`} />
+              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${SEG_TONE[seg.tone]}`} />
               <span>{seg.label}</span>
               <span className="font-mono-code tabular-nums">{fmtTok(seg.tokens)}</span>
             </button>

@@ -243,16 +243,11 @@ func (tm *TunnelManager) Start(ctx context.Context, serverID string, in TunnelCr
 		return TunnelView{}, errors.New("端口转发服务已关闭")
 	}
 	// 相同主机 + 远端地址端口（且未强制指定另一个不同本机端口）时直接幂等复用已有隧道。
-	for _, existing := range tm.tunnels {
-		if existing.serverID == serverID &&
-			strings.EqualFold(existing.remoteHost, remoteHost) &&
-			existing.remotePort == in.RemotePort &&
-			(in.LocalPort == 0 || existing.localPort == in.LocalPort) {
-			srvName := tm.resolveServerName(serverID)
-			view := existing.toView(srvName)
-			tm.mu.Unlock()
-			return view, nil
-		}
+	if existing := tm.findReusableTunnelLocked(serverID, remoteHost, in.RemotePort, in.LocalPort); existing != nil {
+		srvName := tm.resolveServerName(serverID)
+		view := existing.toView(srvName)
+		tm.mu.Unlock()
+		return view, nil
 	}
 	if len(tm.tunnels) >= maxActiveTunnels {
 		tm.mu.Unlock()
@@ -313,24 +308,31 @@ func (tm *TunnelManager) Start(ctx context.Context, serverID string, in TunnelCr
 		return TunnelView{}, store.ErrNotFound
 	}
 	// 二次检查并发建同一目标隧道的竞态
-	for _, existing := range tm.tunnels {
-		if existing.serverID == serverID &&
-			strings.EqualFold(existing.remoteHost, remoteHost) &&
-			existing.remotePort == in.RemotePort &&
-			(in.LocalPort == 0 || existing.localPort == in.LocalPort) {
-			srvName := tm.resolveServerName(serverID)
-			view := existing.toView(srvName)
-			tm.mu.Unlock()
-			tunCancel()
-			_ = ln.Close()
-			return view, nil
-		}
+	if existing := tm.findReusableTunnelLocked(serverID, remoteHost, in.RemotePort, in.LocalPort); existing != nil {
+		srvName := tm.resolveServerName(serverID)
+		view := existing.toView(srvName)
+		tm.mu.Unlock()
+		tunCancel()
+		_ = ln.Close()
+		return view, nil
 	}
 	tm.tunnels[tun.id] = tun
 	tm.mu.Unlock()
 
 	go tm.acceptLoop(tun)
 	return tun.toView(tm.resolveServerName(serverID)), nil
+}
+
+func (tm *TunnelManager) findReusableTunnelLocked(serverID, remoteHost string, remotePort, localPort int) *activeTunnel {
+	for _, existing := range tm.tunnels {
+		if existing.serverID == serverID &&
+			strings.EqualFold(existing.remoteHost, remoteHost) &&
+			existing.remotePort == remotePort &&
+			(localPort == 0 || existing.localPort == localPort) {
+			return existing
+		}
+	}
+	return nil
 }
 
 func (tm *TunnelManager) acceptLoop(tun *activeTunnel) {

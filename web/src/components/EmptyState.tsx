@@ -12,16 +12,12 @@ interface Props {
   tags?: ReadonlyArray<string>;
   extra?: ReactNode;
   action?: ReactNode;
-  /** stage: 独立居中的旗舰级 React Bits 引导卡（BorderGlow + 网格聚光灯 + 激光顶沿）；embedded: 嵌入表格内部的轻量同源空态。 */
+  /** stage 为居中引导卡，embedded 为表格内轻量空态。 */
   variant?: 'stage' | 'embedded';
   className?: string;
 }
 
-/**
- * 全站统一空状态与引导卡（React Bits 同源视觉 DNA）：
- * BorderGlow 锥形追光边框 + .dv-panel 黑曜石/陶瓷细高光 + .dv-hero-grid-bg 蓝图网格 +
- * .dv-hero-spotlight + .dv-hero-laser-bezel + DotField 悬浮微点阵光环 + BlurText 标题。
- */
+/** 全站统一空状态与引导卡。 */
 export default function EmptyState({
   icon,
   title,
@@ -46,7 +42,7 @@ export default function EmptyState({
   const innerContent = (
     <>
       <DotField className="mb-2">
-        <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-line bg-surface text-accent-fg shadow-xs">
+        <div className="flex h-11 w-11 items-center justify-center rounded-lg border border-line bg-surface text-accent-fg shadow-xs">
           {icon}
         </div>
       </DotField>
@@ -61,7 +57,7 @@ export default function EmptyState({
       {tags && tags.length > 0 && (
         <div className="mt-3.5 flex flex-wrap items-center justify-center gap-1.5">
           {tags.map((tag) => (
-            <Badge key={tag} tone="neutral" className="h-[22px] text-[11px]">
+            <Badge key={tag} tone="neutral">
               {tag}
             </Badge>
           ))}
@@ -78,7 +74,7 @@ export default function EmptyState({
     return (
       <div
         onPointerMove={enabled ? handleMove : undefined}
-        className={`dv-panel-stage group relative flex flex-col items-center justify-center overflow-hidden rounded-lg px-6 py-12 text-center ${className}`}
+        className={`group relative flex flex-col items-center justify-center overflow-hidden rounded-lg bg-surface-2/40 px-6 py-12 text-center ${className}`}
       >
         {enabled && (
           <div
@@ -94,7 +90,7 @@ export default function EmptyState({
   return (
     <BorderGlow
       introSweep
-      radius="var(--r-lg)"
+      radius="14px"
       intensity={0.9}
       className={`w-full max-w-[460px] ${className}`}
     >

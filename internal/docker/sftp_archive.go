@@ -378,7 +378,7 @@ func (c *Client) CreateRemoteArchive(
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				if !shouldFallbackFromSSHDelete(cmdErr, cmdOut) && !shouldFallbackFromSSHTar(cmdErr, cmdOut) {
+				if !shouldFallbackFromSSHTar(cmdErr, cmdOut) {
 					msg := strings.TrimSpace(cmdOut)
 					if msg == "" {
 						msg = cmdErr.Error()
@@ -673,28 +673,8 @@ func (c *Client) extractZipViaSFTP(
 	targetDir string,
 	overwrite bool,
 ) (int, error) {
-	return c.extractZipViaSFTPWithLimits(
-		ctx,
-		sc,
-		archivePath,
-		archiveSize,
-		targetDir,
-		overwrite,
-		maxExtractSingleBytes,
-		maxExtractTotalBytes,
-	)
-}
-
-func (c *Client) extractZipViaSFTPWithLimits(
-	ctx context.Context,
-	sc *sftp.Client,
-	archivePath string,
-	archiveSize int64,
-	targetDir string,
-	overwrite bool,
-	maxSingleBytes int64,
-	maxTotalBytes int64,
-) (int, error) {
+	maxSingleBytes := int64(maxExtractSingleBytes)
+	maxTotalBytes := int64(maxExtractTotalBytes)
 	f, err := sc.Open(archivePath)
 	if err != nil {
 		return 0, normalizeSFTPError(err, "打开 .zip 压缩包失败")
@@ -997,7 +977,7 @@ func (c *Client) extractLargeTarViaSSH(
 		if afterMarker {
 			continue
 		}
-		// GNU tar 在 LC_ALL=C 下会把非 ASCII UTF-8（如中文路径）或控制字符转义为 \xxx，直接回退到纯 Go SFTP 解析原始 tar 头以确保软链与冲突校验绝对精确。
+		// LC_ALL=C 下 GNU tar 会转义非 ASCII/控制字符，含反斜杠时回退纯 Go 解析。
 		if strings.ContainsRune(line, '\\') {
 			_ = rc.Close()
 			return 0, false, nil

@@ -1,9 +1,4 @@
-/**
- * Adapted from React Bits — Activity Ribbon (Micro)
- * Source: https://reactbits.dev/micro/activity-ribbon
- * Monochrome-first SVG scrubbable area chart with Y-axis guide ticks, dashed gridlines,
- * real single-sample baseline (no blank void), and honest sample-to-sample delta tooltip.
- */
+/** 可悬停擦洗的 SVG 面积折线图（含 Y 轴刻度与相邻采样差值）。 */
 import { useId, useMemo, useRef, useState } from 'react';
 import { useFxLevel } from './useFxLevel';
 
@@ -217,13 +212,13 @@ export default function ActivityRibbon({
           aria-hidden="true"
           className="pointer-events-none absolute inset-y-2 right-2 flex flex-col justify-between text-right font-mono-code text-[10px] leading-none tabular-nums text-fg-3"
         >
-          <span className="rounded bg-surface-sunken/75 px-1 py-0.5 backdrop-blur-[2px]">
+          <span className="rounded bg-sunken/75 px-1 py-0.5 backdrop-blur-[2px]">
             {fmtTick(geom.hi, unit)}
           </span>
-          <span className="rounded bg-surface-sunken/75 px-1 py-0.5 backdrop-blur-[2px]">
+          <span className="rounded bg-sunken/75 px-1 py-0.5 backdrop-blur-[2px]">
             {fmtTick(midTick, unit)}
           </span>
-          <span className="rounded bg-surface-sunken/75 px-1 py-0.5 backdrop-blur-[2px]">
+          <span className="rounded bg-sunken/75 px-1 py-0.5 backdrop-blur-[2px]">
             {fmtTick(geom.lo, unit)}
           </span>
         </div>

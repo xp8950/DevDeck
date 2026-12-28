@@ -362,7 +362,7 @@ func (pm *PoolManager) InspectTable(ctx context.Context, serverID, connID, dbNam
 	}
 	ddl, ddlErr := queryShowCreateDDL(ctx, db, qualified)
 	if ddlErr != nil {
-		// Some restricted read-only users may lack SHOW VIEW privilege on views; still return columns & indexes.
+		// 受限只读账号可能缺少视图的 SHOW VIEW 权限，降级为空 DDL 但仍返回列与索引。
 		ddl = ""
 	}
 
@@ -392,8 +392,7 @@ func (pm *PoolManager) BuildCompactSchemaSummary(ctx context.Context, serverID, 
 			TABLE_NAME,
 			COLUMN_NAME,
 			COLUMN_TYPE,
-			IFNULL(COLUMN_KEY, ''),
-			IFNULL(COLUMN_COMMENT, '')
+			IFNULL(COLUMN_KEY, '')
 		FROM information_schema.COLUMNS
 		WHERE TABLE_SCHEMA = ?
 		ORDER BY TABLE_NAME ASC, ORDINAL_POSITION ASC
@@ -411,8 +410,8 @@ func (pm *PoolManager) BuildCompactSchemaSummary(ctx context.Context, serverID, 
 		colInTable int
 	)
 	for rows.Next() {
-		var tbl, col, colType, key, comment string
-		if err := rows.Scan(&tbl, &col, &colType, &key, &comment); err != nil {
+		var tbl, col, colType, key string
+		if err := rows.Scan(&tbl, &col, &colType, &key); err != nil {
 			break
 		}
 		if tbl != curTable {

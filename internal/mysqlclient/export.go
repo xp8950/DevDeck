@@ -169,7 +169,6 @@ func (pm *PoolManager) StreamExport(
 	if err != nil {
 		return err
 	}
-	format := ext
 
 	cfg, db, err := pm.getConnAndPool(ctx, serverID, connID)
 	if err != nil {
@@ -296,9 +295,9 @@ func (pm *PoolManager) StreamExport(
 		dests[i] = &rawVals[i]
 	}
 
-	switch format {
+	switch ext {
 	case ExportCSV:
-		// Write UTF-8 BOM for spreadsheet compatibility on Windows.
+		// 写入 UTF-8 BOM 以兼容 Windows 电子表格软件。
 		if _, err := bw.WriteString("\xEF\xBB\xBF"); err != nil {
 			return err
 		}
@@ -422,7 +421,6 @@ func (pm *PoolManager) StreamExport(
 		insertPrefix := fmt.Sprintf("INSERT INTO %s (%s) VALUES\n", targetTableSQL, strings.Join(quotedCols, ", "))
 
 		inBatch := 0
-		rowCount := 0
 		vals := make([]string, len(cols))
 		for rows.Next() {
 			for i := range rawVals {
@@ -447,7 +445,6 @@ func (pm *PoolManager) StreamExport(
 				}
 			}
 			inBatch++
-			rowCount++
 			if inBatch >= exportSQLInsertBatch {
 				if _, err := bw.WriteString(";\n\n"); err != nil {
 					return err

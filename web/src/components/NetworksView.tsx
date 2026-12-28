@@ -4,6 +4,7 @@ import { api } from '../api';
 import { useServerData } from '../hooks/useServerData';
 import type { ConfirmFn, NetworkSummary, NotifyFn } from '../types';
 import { errorMessage } from '../utils';
+import Badge from './Badge';
 import DisconnectedState from './DisconnectedState';
 import EmptyState from './EmptyState';
 import InlineAlert from './InlineAlert';
@@ -11,6 +12,9 @@ import Modal from './Modal';
 import SearchInput from './SearchInput';
 import Select from './Select';
 import { TableSkeleton } from './Skeleton';
+import ToggleSwitch from './ToggleSwitch';
+import { Counter } from './fx/AnimatedText';
+import TopProgressBar from './fx/TopProgressBar';
 
 interface Props {
   serverId: string;
@@ -45,6 +49,7 @@ export default function NetworksView({
 }: Props) {
   const [query, setQuery] = useState('');
   const [pruning, setPruning] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState('');
   const [driver, setDriver] = useState('bridge');
@@ -60,6 +65,7 @@ export default function NetworksView({
     activeServerRef.current = serverId;
     serverSeqRef.current++;
     setPruning(false);
+    setDeletingId(null);
     setCreating(false);
     setCreateErr('');
     setName('');
@@ -124,6 +130,7 @@ export default function NetworksView({
   };
 
   const handleDelete = async (n: NetworkSummary) => {
+    if (deletingId) return;
     const targetServer = serverId;
     const reqSeq = serverSeqRef.current;
     const ok = await onConfirm('删除网络', `确定删除网络「${n.name}」吗？`, {
@@ -131,6 +138,7 @@ export default function NetworksView({
       danger: true,
     });
     if (!ok || activeServerRef.current !== targetServer || serverSeqRef.current !== reqSeq) return;
+    setDeletingId(n.id);
     try {
       await api.removeNetwork(targetServer, n.id);
       if (activeServerRef.current !== targetServer || serverSeqRef.current !== reqSeq) return;
@@ -138,6 +146,10 @@ export default function NetworksView({
       await reload(targetServer);
     } catch (err) {
       if (activeServerRef.current === targetServer && serverSeqRef.current === reqSeq) onNotify(false, errorMessage(err));
+    } finally {
+      if (activeServerRef.current === targetServer && serverSeqRef.current === reqSeq) {
+        setDeletingId(null);
+      }
     }
   };
 
@@ -173,11 +185,11 @@ export default function NetworksView({
           <div>
             <h2 className="text-base font-semibold leading-tight tracking-tight text-fg">网络管理</h2>
             <div className="mt-1 flex items-center gap-3 text-caption leading-none tabular-nums text-fg-3">
-              <span>总计 <strong className="font-semibold text-fg">{networks.length}</strong></span>
+              <span>总计 <strong className="font-semibold text-fg"><Counter value={networks.length} /></strong></span>
               <span aria-hidden="true">·</span>
-              <span>自定义 <strong className="font-semibold text-fg-2">{customCount}</strong></span>
+              <span>自定义 <strong className="font-semibold text-fg-2"><Counter value={customCount} /></strong></span>
               <span aria-hidden="true">·</span>
-              <span>内置 <strong className="font-semibold text-fg-2">{builtinCount}</strong></span>
+              <span>内置 <strong className="font-semibold text-fg-2"><Counter value={builtinCount} /></strong></span>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -220,28 +232,34 @@ export default function NetworksView({
           />
         </div>
       ) : (
-      <div className="min-h-0 flex-1 overflow-auto p-5">
-        <div className="dv-panel">
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden p-5">
+        <TopProgressBar visible={loading && networks.length > 0} ariaLabel="正在刷新网络列表" />
+        <div className="dv-panel flex max-h-full min-h-0 flex-col">
           {loading && networks.length === 0 ? (
             <TableSkeleton rows={6} cols={6} />
           ) : (
-          <div className="overflow-x-auto">
+          <div className="min-h-0 flex-initial overflow-auto">
           <table className="w-full table-fixed text-left">
-            <thead className="sticky top-0 z-10 border-b border-line bg-surface-2/90 text-xs text-fg-3 backdrop-blur-sm">
+            <thead className="dv-thead-sticky sticky top-0 z-10 bg-surface-2/95 text-xs text-fg-3 backdrop-blur-sm">
               <tr className="h-9">
                 <th className="px-3 font-medium xl:px-4">名称</th>
                 <th className="hidden w-[104px] whitespace-nowrap px-2.5 font-medium xl:table-cell">ID</th>
                 <th className="w-[62px] whitespace-nowrap px-2 font-medium xl:w-[82px] xl:px-3">驱动</th>
                 <th className="w-[138px] whitespace-nowrap px-2 font-medium xl:w-[156px] xl:px-3">子网</th>
                 <th className="w-[112px] whitespace-nowrap px-2 font-medium xl:w-[126px] xl:px-3">网关</th>
-                <th className="w-[46px] whitespace-nowrap px-1.5 text-center font-medium xl:w-[64px] xl:px-3">容器</th>
-                <th className="w-[70px] whitespace-nowrap px-2.5 text-right font-medium xl:w-[82px] xl:px-4">操作</th>
+                <th className="w-[54px] whitespace-nowrap px-1.5 text-center font-medium xl:w-[68px] xl:px-3">容器</th>
+                <th className="w-[74px] whitespace-nowrap px-2.5 text-right font-medium xl:w-[82px] xl:px-4">操作</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line text-sm">
               {filtered.map((n) => {
                 const builtin = BUILTIN_NETS.has(n.name);
-                const disabled = builtin || n.containerCount > 0;
+                const disabled = builtin || n.containerCount > 0 || deletingId !== null;
+                const deleteReason = builtin
+                  ? 'Docker 内置网络不可删除'
+                  : n.containerCount > 0
+                    ? `仍有 ${n.containerCount} 个容器连接该网络，请先断开容器`
+                    : '删除网络';
                 return (
                   <tr key={n.id} className="group h-11 transition-colors hover:bg-surface-2/70">
                     <td className="px-3 py-2 xl:px-4">
@@ -249,16 +267,8 @@ export default function NetworksView({
                         <span className="truncate text-sm font-medium text-fg" title={n.name}>
                           {n.name}
                         </span>
-                        {builtin && (
-                          <span className="inline-flex h-[18px] shrink-0 items-center rounded-sm bg-sunken px-1.5 text-[11px] font-medium leading-none text-fg-2 ring-1 ring-inset ring-line">
-                            内置
-                          </span>
-                        )}
-                        {n.internal && (
-                          <span className="inline-flex h-[18px] shrink-0 items-center rounded-sm bg-info-soft px-1.5 text-[11px] font-medium leading-none text-info-fg ring-1 ring-inset ring-info-border">
-                            隔离
-                          </span>
-                        )}
+                        {builtin && <Badge tone="neutral">内置</Badge>}
+                        {n.internal && <Badge tone="info">隔离</Badge>}
                       </div>
                     </td>
                     <td className="font-mono-code hidden whitespace-nowrap px-2.5 py-2 text-xs text-fg-3 xl:table-cell">
@@ -274,25 +284,23 @@ export default function NetworksView({
                       {n.gateway || '-'}
                     </td>
                     <td className="whitespace-nowrap px-1.5 py-2 text-center xl:px-3">
-                      <span
-                        className={`font-mono-code inline-flex h-5 min-w-[22px] items-center justify-center rounded-sm px-1.5 text-caption font-medium tabular-nums ring-1 ring-inset ${
-                          n.containerCount > 0
-                            ? 'bg-success-soft text-success-fg ring-success-border'
-                            : 'bg-sunken text-fg-3 ring-line'
-                        }`}
-                      >
+                      <Badge tone={n.containerCount > 0 ? 'success' : 'neutral'} mono>
                         {n.containerCount}
-                      </span>
+                      </Badge>
                     </td>
                     <td className="whitespace-nowrap px-2.5 py-2 text-right xl:px-4">
                       <button
                         type="button"
                         disabled={disabled}
-                        title={builtin ? 'Docker 内置网络不可删除' : n.containerCount > 0 ? '仍有容器连接该网络' : '删除网络'}
+                        title={deleteReason}
                         onClick={() => void handleDelete(n)}
-                        className="dv-btn-row-danger opacity-80 transition-opacity hover:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 disabled:border-line disabled:bg-transparent disabled:text-fg-3 disabled:opacity-55"
+                        className="dv-btn-row-danger opacity-80 transition-opacity hover:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 disabled:border-transparent disabled:bg-transparent disabled:text-fg-3 disabled:opacity-40"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        {deletingId === n.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-3.5 w-3.5" />
+                        )}
                         <span>删除</span>
                       </button>
                     </td>
@@ -315,7 +323,7 @@ export default function NetworksView({
           </table>
           </div>
           )}
-          <div className="flex items-center justify-between border-t border-line bg-surface-2/60 px-4 py-2 text-xs text-fg-3">
+          <div className="flex shrink-0 items-center justify-between border-t border-line bg-surface-2/60 px-4 py-2 text-xs text-fg-3">
             <span>共 {filtered.length} 个网络</span>
             <span className="font-mono-code tabular-nums">自定义 {customCount} 个</span>
           </div>
@@ -388,14 +396,13 @@ export default function NetworksView({
               />
             </div>
           </div>
-          <label className="inline-flex cursor-pointer items-center gap-2 text-fg-2">
-            <input
-              type="checkbox"
+          <label className="flex cursor-pointer items-center justify-between gap-2 rounded-md border border-line bg-surface px-3 py-2 text-fg-2">
+            <span className="text-xs font-medium">仅内部通信（隔离外网）</span>
+            <ToggleSwitch
               checked={internal}
-              onChange={(e) => setInternal(e.target.checked)}
-              className="h-3.5 w-3.5 rounded accent-accent"
+              onChange={setInternal}
+              ariaLabel="仅内部通信（隔离外网）"
             />
-            <span>仅内部通信（隔离外网）</span>
           </label>
 
           {createErr && <InlineAlert message={createErr} />}

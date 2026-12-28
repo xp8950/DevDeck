@@ -16,6 +16,8 @@ import Modal from './Modal';
 import SecretInput from './SecretInput';
 import SegmentedControl from './SegmentedControl';
 import Select from './Select';
+import { AnimatedList, AnimatedListItem } from './fx/AnimatedList';
+import { useFxLevel } from './fx/useFxLevel';
 
 interface Props {
   open: boolean;
@@ -58,6 +60,7 @@ export default function ServerModal({
   const [resettingKey, setResettingKey] = useState(false);
   const [error, setError] = useState('');
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const { enabled: fxEnabled } = useFxLevel();
   const autoSelectedRef = useRef(false);
   const wasOpenRef = useRef(false);
   const formEpochRef = useRef(0);
@@ -277,6 +280,10 @@ export default function ServerModal({
   };
 
   const editingServer = editingId ? servers.find((s) => s.id === editingId) : undefined;
+  const selectedServerIdx = useMemo(
+    () => (editingId ? servers.findIndex((s) => s.id === editingId) : -1),
+    [servers, editingId],
+  );
   const serverById = useMemo(() => new Map(servers.map((s) => [s.id, s])), [servers]);
   const usedAsProxyBy = useMemo(() => findProxyDependents(servers, editingId), [servers, editingId]);
   const proxyOptions = useMemo(
@@ -311,50 +318,69 @@ export default function ServerModal({
             新增 SSH 主机
           </button>
 
-          <div className="space-y-1.5">
-            {servers.length === 0 ? (
-              <div className="rounded-md border border-line bg-surface p-4 text-center text-xs text-fg-3">
-                暂无已保存的远程主机
-              </div>
-            ) : (
-              servers.map((srv) => {
+          {servers.length === 0 ? (
+            <div className="rounded-md border border-line bg-surface p-4 text-center text-xs text-fg-3">
+              暂无已保存的远程主机
+            </div>
+          ) : (
+            <AnimatedList
+              activeIndex={selectedServerIdx}
+              indicatorClassName="rounded-md bg-surface shadow-xs ring-1 ring-inset ring-accent-border"
+              className="space-y-1.5"
+            >
+              {servers.map((srv, idx) => {
                 const selected = editingId === srv.id;
                 const proxySrv = srv.proxyServerId ? serverById.get(srv.proxyServerId) : undefined;
                 return (
-                  <div
-                    key={srv.id}
-                    className={`group relative rounded-md border p-2.5 transition ${
-                      selected
-                        ? 'border-accent-border bg-surface shadow-xs'
-                        : 'border-line bg-surface/70 hover:border-line-strong hover:bg-surface'
-                    }`}
-                  >
-                    {selected && (
-                      <span className="absolute bottom-1 left-0 top-1 w-[3px] rounded-r bg-accent" />
-                    )}
-                    <div className="flex items-start justify-between gap-1.5 pl-1">
+                  <AnimatedListItem key={srv.id} index={idx}>
+                    <div
+                      className={`group relative rounded-md border p-2.5 transition ${
+                        selected
+                          ? fxEnabled
+                            ? 'border-transparent bg-transparent'
+                            : 'border-accent-border bg-surface shadow-xs'
+                          : 'border-line bg-surface/70 hover:border-line-strong hover:bg-surface'
+                      }`}
+                    >
+                      {selected && (
+                        <span className="absolute bottom-1.5 left-0 top-1.5 w-[3px] rounded-r bg-accent" />
+                      )}
                       <button
                         type="button"
                         disabled={busy}
                         aria-current={selected ? 'true' : undefined}
                         onClick={() => resetForm(srv)}
-                        className="min-w-0 flex-1 text-left disabled:cursor-not-allowed disabled:opacity-60"
+                        className="block w-full pl-1 text-left disabled:cursor-not-allowed disabled:opacity-60"
                       >
-                        <div className="truncate text-xs font-semibold text-fg">
+                        <div className={`truncate text-xs font-semibold text-fg ${selected ? 'pr-14' : ''}`}>
                           {srv.name}
                         </div>
                         <div
                           title={`${srv.user}@${srv.host}:${srv.port}`}
-                          className="font-mono-code mt-0.5 truncate text-xs text-fg-3"
+                          className={`font-mono-code mt-0.5 truncate text-xs text-fg-3 ${selected ? 'pr-14' : ''}`}
                         >
                           {srv.user}@{srv.host}:{srv.port}
                         </div>
+                        <div className="mt-1.5 flex items-center gap-1 text-xs text-fg-3">
+                          {srv.authType === 'key' ? (
+                            <KeyRound className="h-3 w-3 shrink-0 text-accent-fg" />
+                          ) : (
+                            <Lock className="h-3 w-3 shrink-0 text-accent-fg" />
+                          )}
+                          <span className="shrink-0">{srv.authType === 'key' ? '私钥登录' : '密码登录'}</span>
+                          {srv.proxyServerId && (
+                            <span className="truncate text-accent-fg" title={`经由跳板机: ${proxySrv?.name ?? srv.proxyServerId}`}>
+                              · 跳板: {proxySrv?.name ?? '已移除'}
+                            </span>
+                          )}
+                        </div>
                       </button>
+                      {/* 绝对定位浮层操作组：悬停显现时不改变标题宽度，避免列表重排抖动 */}
                       <div
-                        className={`flex shrink-0 items-center gap-0.5 transition-opacity ${
+                        className={`absolute right-2 top-2 z-10 flex items-center gap-0.5 rounded-md bg-surface/95 p-0.5 shadow-xs ring-1 ring-line/70 backdrop-blur-[2px] transition-opacity ${
                           selected
                             ? 'opacity-100'
-                            : 'pointer-events-none w-0 overflow-hidden opacity-0 group-hover:pointer-events-auto group-hover:w-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:w-auto group-focus-within:opacity-100'
+                            : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100'
                         }`}
                       >
                         <button
@@ -363,7 +389,7 @@ export default function ServerModal({
                           onClick={() => handleClone(srv)}
                           title="克隆连接配置"
                           aria-label={`克隆主机 ${srv.name} 配置`}
-                          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-3 transition hover:bg-accent-soft hover:text-accent-fg disabled:cursor-not-allowed disabled:opacity-40"
+                          className="inline-flex h-6 w-6 items-center justify-center rounded-sm text-fg-3 transition hover:bg-accent-soft hover:text-accent-fg disabled:cursor-not-allowed disabled:opacity-40"
                         >
                           <Copy className="h-3.5 w-3.5" />
                         </button>
@@ -373,30 +399,17 @@ export default function ServerModal({
                           onClick={() => void handleDelete(srv)}
                           title="删除"
                           aria-label={`删除主机 ${srv.name}`}
-                          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-3 transition hover:bg-danger-soft hover:text-danger-fg disabled:cursor-not-allowed disabled:opacity-40"
+                          className="inline-flex h-6 w-6 items-center justify-center rounded-sm text-fg-3 transition hover:bg-danger-soft hover:text-danger-fg disabled:cursor-not-allowed disabled:opacity-40"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
                       </div>
                     </div>
-                    <div className="mt-1.5 flex items-center gap-1 pl-1 text-xs text-fg-3">
-                      {srv.authType === 'key' ? (
-                        <KeyRound className="h-3 w-3 shrink-0 text-accent-fg" />
-                      ) : (
-                        <Lock className="h-3 w-3 shrink-0 text-accent-fg" />
-                      )}
-                      <span className="shrink-0">{srv.authType === 'key' ? '私钥登录' : '密码登录'}</span>
-                      {srv.proxyServerId && (
-                        <span className="truncate text-accent-fg" title={`经由跳板机: ${proxySrv?.name ?? srv.proxyServerId}`}>
-                          · 跳板: {proxySrv?.name ?? '已移除'}
-                        </span>
-                      )}
-                    </div>
-                  </div>
+                  </AnimatedListItem>
                 );
-              })
-            )}
-          </div>
+              })}
+            </AnimatedList>
+          )}
         </div>
 
         {/* 右侧表单编辑栏（顶部表单滚动，底部操作栏固定） */}
@@ -573,12 +586,20 @@ export default function ServerModal({
           )}
 
           {error && <InlineAlert message={error} />}
-          {testResult && (
-            <div className="space-y-2">
-              <InlineAlert tone={testResult.ok ? 'success' : 'error'} message={testResult.text} />
-              {!testResult.ok && isHostKeyMismatchError(testResult.text) && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-danger-border bg-danger-soft px-3 py-2 text-xs text-danger-fg">
-                  <span>服务器重装或更换 SSH 密钥后，可清除本地旧指纹记录并重新验证。</span>
+          {testResult &&
+            (!testResult.ok && isHostKeyMismatchError(testResult.text) ? (
+              <div
+                role="alert"
+                className="rounded-lg border border-danger-border bg-danger-soft px-3.5 py-2.5 text-xs text-danger-fg"
+              >
+                <div className="flex items-start gap-2">
+                  <ShieldAlert className="mt-[3px] h-4 w-4 shrink-0" />
+                  <span className="min-w-0 break-words leading-5">{testResult.text}</span>
+                </div>
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-danger-border/50 pt-2">
+                  <span className="text-danger-fg/90">
+                    服务器重装或更换 SSH 密钥后，可清除本地旧指纹记录并重新验证。
+                  </span>
                   <button
                     type="button"
                     disabled={busy}
@@ -590,12 +611,13 @@ export default function ServerModal({
                     ) : (
                       <ShieldAlert className="h-3.5 w-3.5" />
                     )}
-                    重置指纹并重试
+                    <span>重置指纹并重试</span>
                   </button>
                 </div>
-              )}
-            </div>
-          )}
+              </div>
+            ) : (
+              <InlineAlert tone={testResult.ok ? 'success' : 'error'} message={testResult.text} />
+            ))}
           </div>
 
           <div className="flex shrink-0 items-center justify-between border-t border-line bg-surface-2 px-5 py-3">

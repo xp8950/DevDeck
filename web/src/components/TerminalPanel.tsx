@@ -150,7 +150,7 @@ export default function TerminalPanel({
             type="button"
             onClick={() => setSnippetModalOpen(true)}
             title="管理自定义快捷命令片段"
-            className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-line bg-surface px-2.5 text-xs font-medium text-fg-2 transition hover:border-line-strong hover:text-fg"
+            className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-sm border border-line bg-surface px-2.5 text-xs font-medium text-fg-2 transition hover:border-line-strong hover:text-fg"
           >
             <BookmarkPlus className="h-3.5 w-3.5 text-fg-3" />
             快捷命令
@@ -165,7 +165,7 @@ export default function TerminalPanel({
             disabled={connState !== 'connected'}
             onClick={() => sendSnippet(s.command, s.autoRun)}
             title={`${s.autoRun ? '点击立即执行' : '点击填充命令（不自动回车）'}：${s.command}`}
-            className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-accent-border bg-accent-soft px-2.5 text-xs font-medium text-accent-fg transition hover:border-accent/45 disabled:cursor-not-allowed disabled:opacity-40"
+            className="dv-soft-accent-hover inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-sm border border-accent-border bg-accent-soft px-2.5 text-xs font-medium text-accent-fg transition disabled:cursor-not-allowed disabled:opacity-40"
           >
             {s.autoRun ? (
               <CornerDownLeft className="h-3 w-3 shrink-0" />
@@ -182,7 +182,7 @@ export default function TerminalPanel({
             disabled={connState !== 'connected'}
             onClick={() => sendSnippet(q.cmd, true)}
             title={q.cmd}
-            className="font-mono-code inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-line bg-surface px-2.5 text-xs text-fg-2 transition hover:border-line-strong hover:bg-surface-2 hover:text-fg disabled:cursor-not-allowed disabled:opacity-40"
+            className="font-mono-code inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-sm border border-line bg-surface px-2.5 text-xs text-fg-2 transition hover:border-line-strong hover:bg-surface-2 hover:text-fg disabled:cursor-not-allowed disabled:opacity-40"
           >
             <CornerDownLeft className="h-3 w-3 text-fg-3" />
             {q.label}

@@ -37,6 +37,7 @@ import SegmentedControl from './SegmentedControl';
 import Select from './Select';
 import GradientText from './fx/GradientText';
 import GradualBlur from './fx/GradualBlur';
+import LatticeLoader from './fx/LatticeLoader';
 import { useFxLevel } from './fx/useFxLevel';
 
 interface Props {
@@ -506,9 +507,9 @@ export default function LogsPanel({
           title={`跳转到最近错误（共 ${errorIds.length} 条）`}
           onClick={jumpToLatestError}
           disabled={errorIds.length === 0}
-          className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
+          className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-sm border px-2 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
             errorIds.length > 0
-              ? 'border-danger-border bg-danger-soft font-semibold text-danger-fg hover:bg-danger-soft'
+              ? 'dv-soft-danger-hover border-danger-border bg-danger-soft font-semibold text-danger-fg'
               : 'border-line bg-surface text-fg-3'
           }`}
         >
@@ -683,12 +684,12 @@ export default function LogsPanel({
               });
             }}
             title="对当前容器实时日志发起脱敏 AI 流式诊断"
-            className={`group inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2.5 text-xs font-semibold transition ${
+            className={`group inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-sm border px-2.5 text-xs font-semibold transition ${
               aiOpen
                 ? 'border-accent-solid bg-accent-solid text-white shadow-xs'
                 : errorIds.length > 0
-                  ? 'border-accent-border bg-accent-soft text-accent-fg'
-                  : 'border-line bg-surface text-fg-2 hover:border-accent-border hover:text-fg'
+                  ? 'dv-soft-accent-hover border-accent-border bg-accent-soft text-accent-fg'
+                  : 'border-line bg-surface text-fg-2 hover:border-accent-border hover:bg-surface-2 hover:text-fg'
             }`}
           >
             <Sparkles className={`h-3.5 w-3.5 transition-transform duration-200 group-hover:rotate-12 ${aiOpen ? 'text-white' : 'text-accent-fg'}`} />
@@ -720,7 +721,7 @@ export default function LogsPanel({
               {filtered.length === 0 ? (
                 <div className="dv-grid-bg font-ui-sans flex h-full items-center justify-center px-6 text-center text-xs text-fg-3">
                   {status === 'connecting' ? (
-                    '正在建立实时日志通道…'
+                    <LatticeLoader label="正在建立实时日志通道…" />
                   ) : status === 'error' ? (
                     <span className="text-danger-fg">{errorMsg || '日志流连接异常'}</span>
                   ) : (

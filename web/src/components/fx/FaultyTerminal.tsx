@@ -1,9 +1,4 @@
-/**
- * Adapted from React Bits — Faulty Terminal / Letter Glitch (Canvas 2D lightweight)
- * Source: https://reactbits.dev/backgrounds/faulty-terminal
- *         https://reactbits.dev/backgrounds/letter-glitch
- * Ultra-subtle monospace matrix backdrop for the empty SSH terminal drawer state.
- */
+/** 空终端抽屉背景的轻量字符矩阵 Canvas 层。 */
 import { useEffect, useRef } from 'react';
 import { getFxDpr, useFxFrameLoop } from './useFxFrameLoop';
 import { useFxLevel } from './useFxLevel';

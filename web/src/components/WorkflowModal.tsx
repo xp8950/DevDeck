@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ChevronDown, ChevronRight, Loader2, Workflow } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ChevronRight, GitBranch, Loader2, Workflow } from 'lucide-react';
 import { api } from '../api';
 import type {
   ContainerSummary,
+  GitRepoRefsResult,
   ServerView,
   WorkflowDefinition,
   WorkflowInput,
@@ -53,8 +54,13 @@ function parseDefSafe(text: string): WorkflowDefinition | null {
       typeof parsed.autoIntervalMin === 'number' && parsed.autoIntervalMin >= 5
         ? Math.round(parsed.autoIntervalMin)
         : undefined;
+    const targetRef =
+      typeof parsed.targetRef === 'string' && parsed.targetRef.trim()
+        ? parsed.targetRef.trim()
+        : undefined;
     return {
       ...(autoIntervalMin ? { autoIntervalMin } : {}),
+      ...(targetRef ? { targetRef } : {}),
       steps: parsed.steps,
       edges: Array.isArray(parsed.edges) ? parsed.edges : [],
     };
@@ -85,6 +91,10 @@ export default function WorkflowModal({
   const [loadingContainers, setLoadingContainers] = useState(false);
   const [containerFetchFailed, setContainerFetchFailed] = useState(false);
   const [manualContainerMode, setManualContainerMode] = useState(false);
+  const [gitRefs, setGitRefs] = useState<GitRepoRefsResult | null>(null);
+  const [loadingRefs, setLoadingRefs] = useState(false);
+  const [refsError, setRefsError] = useState('');
+  const [manualRefMode, setManualRefMode] = useState(false);
   const wasOpenRef = useRef(false);
   const lastEditIdRef = useRef<string | null>(null);
   const ctrReqSeqRef = useRef(0);
@@ -104,6 +114,7 @@ export default function WorkflowModal({
     setError('');
     setShowAdvancedJson(false);
     setManualContainerMode(false);
+    setManualRefMode(false);
     if (editing) {
       setName(editing.name);
       setProjectKind(editing.projectKind);
@@ -153,6 +164,41 @@ export default function WorkflowModal({
     };
   }, [open, serverId]);
 
+  // 填写本地 Git 仓库路径后防抖探测可选分支与当前检出状态，辅助绑定线上对应分支。
+  useEffect(() => {
+    const trimmed = repoPath.trim();
+    if (!open || !trimmed) {
+      setGitRefs(null);
+      setRefsError('');
+      setLoadingRefs(false);
+      return;
+    }
+    const ctrl = new AbortController();
+    setLoadingRefs(true);
+    setRefsError('');
+    const timer = window.setTimeout(() => {
+      api
+        .listGitRefs(trimmed, ctrl.signal)
+        .then((res) => {
+          if (ctrl.signal.aborted) return;
+          setGitRefs(res);
+          setRefsError('');
+        })
+        .catch((e) => {
+          if (ctrl.signal.aborted) return;
+          setGitRefs(null);
+          setRefsError(errorMessage(e, '无法读取 Git 仓库分支'));
+        })
+        .finally(() => {
+          if (!ctrl.signal.aborted) setLoadingRefs(false);
+        });
+    }, 320);
+    return () => {
+      window.clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [open, repoPath]);
+
   const parsedCurrentDef = parseDefSafe(defText);
   const hasCollectStep = parsedCurrentDef?.steps.some((s) => s.type === 'docker_log_collect') ?? false;
   const hasCleanStep = parsedCurrentDef?.steps.some((s) => s.type === 'log_clean_cluster') ?? false;
@@ -197,6 +243,7 @@ export default function WorkflowModal({
       name: name.trim(),
       projectKind,
       repoPath: repoPath.trim(),
+      targetRef: parsed.targetRef ?? '',
       serverId,
       containerName: containerName.trim(),
       definition: parsed,
@@ -358,7 +405,7 @@ export default function WorkflowModal({
             </div>
             <div className="sm:col-span-2">
               <label htmlFor="wf-repo" className="mb-1 block text-xs font-semibold text-fg-2">
-                本地 Git 仓库路径（可选，用于关联代码快照）
+                本地 Git 仓库路径（可选，用于关联代码快照与堆栈源码）
               </label>
               <input
                 id="wf-repo"
@@ -369,9 +416,112 @@ export default function WorkflowModal({
                 className="dv-input font-mono-code h-9 w-full px-3"
               />
             </div>
+            {(repoPath.trim() !== '' || formState.targetRef !== '') && (
+              <div className="sm:col-span-2">
+                <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                  <label htmlFor="wf-target-ref" className="inline-flex items-center gap-1.5 text-xs font-semibold text-fg-2">
+                    <GitBranch className="h-3.5 w-3.5 text-accent-fg" />
+                    <span>线上对应代码分支 / Tag（环境锚定，防本地分支错位）</span>
+                  </label>
+                  {loadingRefs ? (
+                    <span className="inline-flex items-center gap-1 text-xs text-fg-3">
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      读取仓库分支…
+                    </span>
+                  ) : gitRefs && (gitRefs.branches.length > 0 || gitRefs.tags.length > 0) ? (
+                    <button
+                      type="button"
+                      onClick={() => setManualRefMode((v) => !v)}
+                      className="text-xs font-medium text-accent-fg hover:underline"
+                    >
+                      {manualRefMode ? '从分支列表选择' : '手动输入引用'}
+                    </button>
+                  ) : refsError ? (
+                    <span className="text-xs text-warning-fg">{refsError}</span>
+                  ) : null}
+                </div>
+                {gitRefs && (gitRefs.branches.length > 0 || gitRefs.tags.length > 0) && !manualRefMode ? (
+                  <Select
+                    id="wf-target-ref"
+                    size="md"
+                    fullWidth
+                    disabled={!parsedCurrentDef}
+                    value={formState.targetRef}
+                    onChange={(v) => updateFormPatch({ targetRef: v })}
+                    options={[
+                      { value: '', label: '自动锚定（优先容器构建 SHA，否则回退本地 HEAD）' },
+                      ...(formState.targetRef &&
+                      !gitRefs.branches.some((b) => b.name === formState.targetRef) &&
+                      !gitRefs.tags.some((t) => t.name === formState.targetRef)
+                        ? [{ value: formState.targetRef, label: `${formState.targetRef}（当前配置）` }]
+                        : []),
+                      ...gitRefs.branches.map((b) => ({
+                        value: b.name,
+                        label: `${b.name} (${b.shortSha}) · ${b.kind === 'remote' ? '远端跟踪' : '本地分支'}`,
+                      })),
+                      ...gitRefs.tags.map((t) => ({
+                        value: t.name,
+                        label: `Tag: ${t.name} (${t.shortSha})`,
+                      })),
+                    ]}
+                  />
+                ) : (
+                  <input
+                    id="wf-target-ref"
+                    type="text"
+                    disabled={!parsedCurrentDef}
+                    placeholder="例如：origin/master 或 origin/main（留空则优先读取容器 SHA）"
+                    value={formState.targetRef}
+                    onChange={(e) => updateFormPatch({ targetRef: e.target.value })}
+                    className="dv-input font-mono-code h-9 w-full px-3"
+                  />
+                )}
+                {gitRefs && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-fg-3">
+                    <span>
+                      本地当前检出：
+                      <code className="font-mono-code text-fg-2">
+                        {gitRefs.currentBranch || 'HEAD'}
+                        {gitRefs.headSha ? ` @ ${gitRefs.headSha.slice(0, 7)}` : ''}
+                      </code>
+                    </span>
+                    <span>·</span>
+                    <span>
+                      {gitRefs.dirtyCount > 0
+                        ? `本地未提交 ${gitRefs.dirtyCount} 处（快照源码与 AI 工具仅读取已提交 Git 对象，不会混入脏文件）`
+                        : '工作区干净'}
+                    </span>
+                  </div>
+                )}
+                {gitRefs &&
+                  !formState.targetRef.trim() &&
+                  /(^|[-_.:/])(prod|production|online|live|prd)($|[-_.:/])/i.test(containerName) &&
+                  /^(dev|develop|development|test|testing|qa|sit|uat|staging|feat\/|feature\/|fix\/|wt\/)/i.test(
+                    gitRefs.currentBranch,
+                  ) && (
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning-border bg-warning-soft px-3 py-2 text-xs text-warning-fg">
+                      <span className="inline-flex min-w-0 flex-1 items-start gap-2 leading-5">
+                        <AlertTriangle className="mt-1 h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          目标容器疑似生产环境，而本地正处于「{gitRefs.currentBranch}」分支，建议绑定线上生产分支防错位。
+                        </span>
+                      </span>
+                      {gitRefs.suggestedRef && (
+                        <button
+                          type="button"
+                          onClick={() => updateFormPatch({ targetRef: gitRefs.suggestedRef! })}
+                          className="inline-flex h-6 shrink-0 items-center rounded-sm border border-warning-border bg-surface px-2 text-xs font-semibold text-fg transition hover:border-accent-border hover:text-accent-fg"
+                        >
+                          一键绑定 {gitRefs.suggestedRef}
+                        </button>
+                      )}
+                    </div>
+                  )}
+              </div>
+            )}
           </div>
 
-          <section className="space-y-3 rounded-md border border-line bg-surface-2 p-3.5">
+          <section className="space-y-3 rounded-lg border border-line bg-surface-2 p-3.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-fg">采集与清洗参数</span>
               {!parsedCurrentDef && (
@@ -467,13 +617,13 @@ export default function WorkflowModal({
                   placeholder="例如：^.*(health|heartbeat).*$"
                   value={formState.noisePatternsText}
                   onChange={(e) => updateFormPatch({ noisePatternsText: e.target.value })}
-                  className="font-mono-code w-full resize-y rounded-md border border-line bg-surface px-3 py-2 text-xs text-fg focus:border-accent focus:outline-none focus:ring-2 ring-accent-ring disabled:opacity-60"
+                  className="dv-input font-mono-code h-auto w-full resize-y px-3 py-2 text-xs"
                 />
               </div>
             )}
           </section>
 
-          <div className="rounded-md border border-line bg-surface">
+          <div className="rounded-lg border border-line bg-surface">
             <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
               <button
                 type="button"
@@ -508,7 +658,7 @@ export default function WorkflowModal({
                   spellCheck={false}
                   value={defText}
                   onChange={(e) => handleDefTextChange(e.target.value)}
-                  className="font-mono-code max-h-[34vh] min-h-[160px] w-full resize-y rounded-md border border-line bg-bg px-3.5 py-2.5 text-xs leading-relaxed text-fg focus:border-accent focus:bg-surface focus:outline-none focus:ring-2 ring-accent-ring"
+                  className="dv-input font-mono-code h-auto max-h-[34vh] min-h-[160px] w-full resize-y bg-bg px-3.5 py-2.5 text-xs leading-relaxed focus:bg-surface"
                 />
                 <p className="mt-1.5 text-xs text-fg-3">
                   如需自定义 local_cmd 或 ssh_cmd 步骤，请在此显式设置 allowWrite: true。

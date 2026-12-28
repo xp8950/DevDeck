@@ -6,11 +6,7 @@ interface Props extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: 'primary' | 'secondary';
 }
 
-/**
- * React Bits Specular Button（玻璃边缘高光追随按钮）：
- * - 直接写入 CSS 变量 --sp-x / --sp-y，鼠标扫过时顶部与边缘呈现玻璃反光高光
- * - 完整继承 .dv-btn-primary / .dv-btn-secondary 高度、字号与行高规范，零尺寸跳变
- */
+/** 带指针跟随边缘高光的按钮。 */
 export default function SpecularButton({
   children,
   variant = 'primary',

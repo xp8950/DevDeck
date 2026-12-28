@@ -4,18 +4,20 @@ import { api } from '../../api';
 import { normalizeDBEngineType } from '../../redisHelpers';
 import type { DBConnInput, DBConnView, DBEngineType, DBTLSMode, NotifyFn } from '../../types';
 import { errorMessage } from '../../utils';
+import Badge from '../Badge';
 import InlineAlert from '../InlineAlert';
 import Modal from '../Modal';
 import SecretInput from '../SecretInput';
 import SegmentedControl from '../SegmentedControl';
 import Select, { type SelectOption } from '../Select';
+import ToggleSwitch from '../ToggleSwitch';
+import SpringCheck from '../fx/SpringCheck';
 
-export interface DBConnModalProps {
+interface DBConnModalProps {
   open: boolean;
   serverId: string;
   isLocal: boolean;
   editingConn?: DBConnView | null;
-  defaultType?: DBEngineType;
   onClose: () => void;
   onSaved: (conn: DBConnView) => void;
   onNotify: NotifyFn;
@@ -63,12 +65,11 @@ export default function DBConnModal({
   serverId,
   isLocal,
   editingConn,
-  defaultType = 'mysql',
   onClose,
   onSaved,
   onNotify,
 }: DBConnModalProps) {
-  const [dbType, setDbType] = useState<DBEngineType>(defaultType);
+  const [dbType, setDbType] = useState<DBEngineType>('mysql');
   const [name, setName] = useState('');
   const [host, setHost] = useState('127.0.0.1');
   const [portInput, setPortInput] = useState('3306');
@@ -121,20 +122,20 @@ export default function DBConnModal({
       );
       setReadOnly(editingConn.readOnly);
     } else {
-      const initType = normalizeDBEngineType(defaultType);
+      const initType: DBEngineType = 'mysql';
       setDbType(initType);
       setName('');
       setHost('127.0.0.1');
-      setPortInput(initType === 'redis' ? '6379' : '3306');
-      setUser(initType === 'redis' ? '' : 'root');
+      setPortInput('3306');
+      setUser('root');
       setPassword('');
       setClearPassword(false);
-      setDefaultDatabase(initType === 'redis' ? '0' : '');
+      setDefaultDatabase('');
       setCharset('utf8mb4');
       setTlsMode('false');
       setReadOnly(true);
     }
-  }, [open, serverId, editingConn, defaultType]);
+  }, [open, serverId, editingConn]);
 
   const invalidateTest = () => {
     testSeqRef.current++;
@@ -324,15 +325,9 @@ export default function DBConnModal({
             </div>
             {editingConn ? (
               <div className="flex h-9 items-center gap-2 rounded-md border border-line bg-surface-2 px-3">
-                <span
-                  className={`font-mono-code rounded-sm border px-2 py-0.5 text-xs font-semibold ${
-                    isRedis
-                      ? 'border-danger-border bg-danger-soft text-danger-fg'
-                      : 'border-accent-border bg-accent-soft text-accent-fg'
-                  }`}
-                >
+                <Badge tone={isRedis ? 'danger' : 'accent'} mono>
                   {isRedis ? 'Redis' : 'MySQL'}
-                </span>
+                </Badge>
                 <span className="text-xs text-fg-3">
                   {isRedis ? '键值与命令控制台引擎' : '关系型 SQL 数据引擎'}
                 </span>
@@ -396,7 +391,7 @@ export default function DBConnModal({
                   invalidateTest();
                   setPortInput(e.target.value);
                 }}
-                className="dv-input font-mono-code h-9 w-full px-3"
+                className="dv-input dv-no-spinner font-mono-code h-9 w-full px-3"
               />
             </div>
           </div>
@@ -474,18 +469,25 @@ export default function DBConnModal({
                 )}
               </label>
               {editingConn?.hasPassword && password.length === 0 && (
-                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-fg-3 select-none">
-                  <input
-                    type="checkbox"
+                <div className="inline-flex items-center gap-1.5 text-xs text-fg-3 select-none">
+                  <SpringCheck
+                    ariaLabel="清空已保存密码"
                     checked={clearPassword}
-                    onChange={(e) => {
+                    onChange={() => {
                       invalidateTest();
-                      setClearPassword(e.target.checked);
+                      setClearPassword((v) => !v);
                     }}
-                    className="h-3.5 w-3.5 rounded accent-accent"
                   />
-                  清空已保存密码
-                </label>
+                  <span
+                    onClick={() => {
+                      invalidateTest();
+                      setClearPassword((v) => !v);
+                    }}
+                    className="cursor-pointer hover:text-fg-2"
+                  >
+                    清空已保存密码
+                  </span>
+                </div>
               )}
             </div>
             <SecretInput
@@ -558,19 +560,14 @@ export default function DBConnModal({
             </div>
           </div>
 
-          <label
-            className={`flex cursor-pointer items-start gap-2.5 rounded-md border p-3 transition select-none ${
+          <div
+            onClick={() => setReadOnly((v) => !v)}
+            className={`flex cursor-pointer items-start justify-between gap-3 rounded-md border p-3 transition select-none ${
               readOnly
-                ? 'border-success-border bg-success-soft'
-                : 'border-warning-border bg-warning-soft'
+                ? 'dv-soft-success-hover border-success-border bg-success-soft'
+                : 'dv-soft-warning-hover border-warning-border bg-warning-soft'
             }`}
           >
-            <input
-              type="checkbox"
-              checked={readOnly}
-              onChange={(e) => setReadOnly(e.target.checked)}
-              className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded accent-accent"
-            />
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-fg">
                 {readOnly ? (
@@ -586,7 +583,14 @@ export default function DBConnModal({
                   : '开启后后端强制拦截一切表数据修改与非只读 SQL 语句，防止误改生产库；连接建立后也可在顶部工具栏临时解锁。'}
               </p>
             </div>
-          </label>
+            <div className="pt-0.5" onClick={(e) => e.stopPropagation()}>
+              <ToggleSwitch
+                checked={readOnly}
+                onChange={setReadOnly}
+                ariaLabel="默认开启只读安全锁"
+              />
+            </div>
+          </div>
 
           {error && <InlineAlert tone="error" mono={false} message={error} />}
           {testResult && (

@@ -129,7 +129,7 @@ func (pm *PoolManager) ExecuteSQL(
 		return DBSqlExecuteResult{}, err
 	}
 
-	// Pre-flight check ALL statements before running any statement.
+	// 执行前统一预检所有语句。
 	classes := make([]SQLClassification, len(stmts))
 	taintsSession := false
 	for i, stmt := range stmts {
@@ -142,8 +142,7 @@ func (pm *PoolManager) ExecuteSQL(
 		}
 		if cls.IsDangerous && !in.ConfirmDangerous {
 			return DBSqlExecuteResult{}, &DangerousSQLError{
-				Message:   cls.DangerReason,
-				Statement: stmt,
+				Message: cls.DangerReason,
 			}
 		}
 		if cls.TaintsSession {

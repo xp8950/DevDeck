@@ -130,13 +130,13 @@ func (l *sshChannelLimiter) canGrantLocked(prio sshChannelPriority) bool {
 	}
 }
 
-func (l *sshChannelLimiter) TriggerPressure() {
+func (l *sshChannelLimiter) triggerPressure() {
 	if l != nil && l.onPressure != nil {
 		l.onPressure()
 	}
 }
 
-func (l *sshChannelLimiter) Acquire(ctx context.Context, prio sshChannelPriority) (func(), error) {
+func (l *sshChannelLimiter) acquire(ctx context.Context, prio sshChannelPriority) (func(), error) {
 	if l == nil {
 		return func() {}, nil
 	}
@@ -175,7 +175,7 @@ func (l *sshChannelLimiter) Acquire(ctx context.Context, prio sshChannelPriority
 	l.mu.Unlock()
 
 	// 发生竞争时通知释放空闲 HTTP Keep-Alive 连接以立即回收 SSH 通道。
-	l.TriggerPressure()
+	l.triggerPressure()
 
 	var lowTimer *time.Timer
 	var lowTimeoutCh <-chan time.Time
@@ -271,7 +271,7 @@ func acquireAndOpenSSH[T any](
 	}
 	maxAttempts := len(delays) + 1
 	for attempt := 0; attempt < maxAttempts; attempt++ {
-		rel, err := l.Acquire(ctx, prio)
+		rel, err := l.acquire(ctx, prio)
 		if err != nil {
 			return zero, nil, err
 		}
@@ -283,7 +283,7 @@ func acquireAndOpenSSH[T any](
 		if !IsSSHChannelRejected(openErr) || attempt == maxAttempts-1 {
 			return zero, nil, openErr
 		}
-		l.TriggerPressure()
+		l.triggerPressure()
 		timer := time.NewTimer(delays[attempt])
 		select {
 		case <-timer.C:

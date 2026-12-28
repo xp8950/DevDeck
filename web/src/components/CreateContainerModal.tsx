@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { m } from 'motion/react';
 import { Container, Loader2 } from 'lucide-react';
 import { api } from '../api';
 import type { NetworkSummary } from '../types';
@@ -6,7 +7,9 @@ import { errorMessage } from '../utils';
 import InlineAlert from './InlineAlert';
 import Modal from './Modal';
 import Select from './Select';
+import ToggleSwitch from './ToggleSwitch';
 import Stepper, { type StepItem } from './fx/Stepper';
+import { useFxLevel } from './fx/useFxLevel';
 
 const CREATE_STEPS: readonly StepItem[] = [
   { id: 'base', label: '基础镜像' },
@@ -28,6 +31,8 @@ const parseLines = (text: string) =>
     .filter(Boolean);
 
 export default function CreateContainerModal({ open, serverId, onClose, onCreated }: Props) {
+  const { enabled: fxEnabled, reducedMotion } = useFxLevel();
+  const animateSteps = fxEnabled && !reducedMotion;
   const [name, setName] = useState('');
   const [image, setImage] = useState('');
   const [portsText, setPortsText] = useState('');
@@ -41,9 +46,26 @@ export default function CreateContainerModal({ open, serverId, onClose, onCreate
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [step, setStep] = useState(0);
+  const [direction, setDirection] = useState<1 | -1>(1);
   const mountedRef = useRef(true);
   const activeServerRef = useRef(serverId);
   const serverSeqRef = useRef(0);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const focusImagePendingRef = useRef(false);
+
+  const goToStep = (next: number) => {
+    const clamped = Math.max(0, Math.min(CREATE_STEPS.length - 1, next));
+    if (clamped === step) return;
+    setDirection(clamped > step ? 1 : -1);
+    setStep(clamped);
+  };
+
+  useEffect(() => {
+    if (step === 0 && focusImagePendingRef.current) {
+      focusImagePendingRef.current = false;
+      requestAnimationFrame(() => imageInputRef.current?.focus());
+    }
+  }, [step, error]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -91,6 +113,12 @@ export default function CreateContainerModal({ open, serverId, onClose, onCreate
     const trimmedImage = image.trim();
     if (!trimmedImage) {
       setError('请填写镜像名称');
+      if (step !== 0) {
+        focusImagePendingRef.current = true;
+        goToStep(0);
+      } else {
+        imageInputRef.current?.focus();
+      }
       return;
     }
     const targetServer = serverId;
@@ -136,11 +164,18 @@ export default function CreateContainerModal({ open, serverId, onClose, onCreate
         if (!submitting) onClose();
       }}
     >
-      <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col text-xs">
+      <form onSubmit={handleSubmit} noValidate className="flex min-h-0 flex-1 flex-col text-xs">
         <div className="shrink-0 border-b border-line bg-surface-2/60 px-6 py-3">
-          <Stepper steps={CREATE_STEPS} activeIndex={step} onSelect={setStep} />
+          <Stepper steps={CREATE_STEPS} activeIndex={step} onSelect={goToStep} />
         </div>
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-5">
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden p-5">
+        <m.div
+          key={step}
+          initial={animateSteps ? { opacity: 0, x: direction * 12 } : false}
+          animate={{ opacity: 1, x: 0 }}
+          transition={{ duration: animateSteps ? 0.16 : 0, ease: [0.22, 1, 0.36, 1] }}
+          className="space-y-3"
+        >
         {step === 0 && (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
@@ -158,12 +193,15 @@ export default function CreateContainerModal({ open, serverId, onClose, onCreate
           <div>
             <label htmlFor="ctr-image" className="mb-1 block text-xs font-semibold text-fg-2">镜像 *</label>
             <input
+              ref={imageInputRef}
               id="ctr-image"
               type="text"
-              required
               placeholder="nginx:alpine"
               value={image}
-              onChange={(e) => setImage(e.target.value)}
+              onChange={(e) => {
+                setImage(e.target.value);
+                if (error && e.target.value.trim()) setError('');
+              }}
               className="dv-input font-mono-code h-9 w-full px-3"
             />
           </div>
@@ -250,28 +288,27 @@ export default function CreateContainerModal({ open, serverId, onClose, onCreate
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-6 text-fg-2">
-          <label className="inline-flex cursor-pointer items-center gap-2">
-            <input
-              type="checkbox"
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <label className="flex cursor-pointer items-center justify-between gap-2 rounded-md border border-line bg-surface px-3 py-2">
+            <span className="text-xs font-medium text-fg-2">创建后立即启动</span>
+            <ToggleSwitch
               checked={autoStart}
-              onChange={(e) => setAutoStart(e.target.checked)}
-              className="h-3.5 w-3.5 rounded accent-accent"
+              onChange={setAutoStart}
+              ariaLabel="创建后立即启动"
             />
-            <span>创建后立即启动</span>
           </label>
-          <label className="inline-flex cursor-pointer items-center gap-2">
-            <input
-              type="checkbox"
+          <label className="flex cursor-pointer items-center justify-between gap-2 rounded-md border border-line bg-surface px-3 py-2">
+            <span className="text-xs font-medium text-fg-2">强制重新拉取最新镜像</span>
+            <ToggleSwitch
               checked={pullAlways}
-              onChange={(e) => setPullAlways(e.target.checked)}
-              className="h-3.5 w-3.5 rounded accent-accent"
+              onChange={setPullAlways}
+              ariaLabel="强制重新拉取最新镜像"
             />
-            <span>强制重新拉取最新镜像</span>
           </label>
         </div>
         </>
         )}
+        </m.div>
 
         {error && <InlineAlert message={error} />}
         </div>
@@ -279,7 +316,7 @@ export default function CreateContainerModal({ open, serverId, onClose, onCreate
         <div className="flex shrink-0 items-center justify-between gap-2 border-t border-line bg-surface-2 px-5 py-3">
           <div className="flex items-center gap-2">
             {step > 0 && (
-              <button type="button" disabled={submitting} onClick={() => setStep((s) => Math.max(0, s - 1))} className="dv-btn-secondary">
+              <button type="button" disabled={submitting} onClick={() => goToStep(step - 1)} className="dv-btn-secondary">
                 上一步
               </button>
             )}
@@ -289,7 +326,7 @@ export default function CreateContainerModal({ open, serverId, onClose, onCreate
               取消
             </button>
             {step < CREATE_STEPS.length - 1 && (
-              <button type="button" disabled={submitting} onClick={() => setStep((s) => Math.min(CREATE_STEPS.length - 1, s + 1))} className="dv-btn-secondary">
+              <button type="button" disabled={submitting} onClick={() => goToStep(step + 1)} className="dv-btn-secondary">
                 下一步
               </button>
             )}

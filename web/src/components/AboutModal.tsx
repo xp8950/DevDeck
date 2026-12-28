@@ -1,6 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import {
-  Copy,
   FolderCog,
   Gauge,
   Loader2,
@@ -14,11 +13,14 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type { FxLevel } from '../fxLevel';
+import { useSlidingTabIndicator } from '../hooks/useSlidingTabIndicator';
+import { PET_ROSTER, type PetPrefs, type PetSelection } from '../petConfig';
 import type { ThemePreference } from '../theme';
 import type { ConfirmFn, HealthInfo, NotifyFn, SettingsTab } from '../types';
-import { copyWithNotify, errorMessage } from '../utils';
+import { errorMessage } from '../utils';
 import AISettingsPanel from './AISettingsPanel';
 import Badge from './Badge';
+import CopyIconButton from './CopyIconButton';
 import DevDeckLogo from './DevDeckLogo';
 import DecryptedText from './fx/DecryptedText';
 import { useFxLevel } from './fx/useFxLevel';
@@ -26,6 +28,7 @@ import InlineAlert from './InlineAlert';
 import MCPSettingsPanel from './MCPSettingsPanel';
 import Modal from './Modal';
 import SegmentedControl from './SegmentedControl';
+import Select from './Select';
 import ToggleSwitch from './ToggleSwitch';
 
 const DitherVeil = lazy(() => import('./fx/DitherVeil'));
@@ -39,6 +42,8 @@ interface Props {
   onChangeThemePreference?: (next: ThemePreference, origin?: { x: number; y: number }) => void;
   fxLevel?: FxLevel;
   onChangeFxLevel?: (next: FxLevel) => void;
+  petPrefs?: PetPrefs;
+  onChangePetPrefs?: (next: PetPrefs) => void;
   onClose: () => void;
   onNotify: NotifyFn;
   onConfirm: ConfirmFn;
@@ -54,6 +59,8 @@ export default function AboutModal({
   onChangeThemePreference,
   fxLevel = 'calm',
   onChangeFxLevel,
+  petPrefs,
+  onChangePetPrefs,
   onClose,
   onNotify,
   onConfirm,
@@ -66,6 +73,12 @@ export default function AboutModal({
   const [exiting, setExiting] = useState(false);
   const [exited, setExited] = useState(false);
   const [panelBusy, setPanelBusy] = useState(false);
+  const {
+    containerRef: tabsRef,
+    setTabRef,
+    indicator: tabIndicator,
+    animate: animateTabs,
+  } = useSlidingTabIndicator<SettingsTab>(tab, [open]);
 
   useEffect(() => {
     if (open) {
@@ -97,10 +110,6 @@ export default function AboutModal({
       cancelled = true;
     };
   }, [open, tab, onNotify]);
-
-  const handleCopy = async (label: string, value: string) => {
-    await copyWithNotify(value, `已复制${label}`, onNotify);
-  };
 
   const lastThemeClickRef = useRef<{ x: number; y: number } | undefined>(undefined);
 
@@ -144,9 +153,10 @@ export default function AboutModal({
       }}
     >
       <div
+        ref={tabsRef}
         role="tablist"
         aria-label="设置分页"
-        className="dv-no-scrollbar flex shrink-0 items-center gap-6 overflow-x-auto border-b border-line bg-surface-2 px-5 pt-2"
+        className="dv-no-scrollbar relative flex shrink-0 items-center gap-6 overflow-x-auto border-b border-line bg-surface-2 px-5 pt-2"
       >
         {([
           ['about', '运行信息与外观'],
@@ -157,6 +167,7 @@ export default function AboutModal({
           return (
             <button
               key={key}
+              ref={setTabRef(key)}
               type="button"
               role="tab"
               disabled={modalBusy}
@@ -165,27 +176,38 @@ export default function AboutModal({
                 if (!modalBusy) setTab(key);
               }}
               className={`relative shrink-0 whitespace-nowrap pb-2.5 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
-                active ? 'font-semibold text-fg' : 'text-fg-2 hover:text-fg'
+                active ? 'font-semibold text-accent-fg' : 'text-fg-2 hover:text-fg'
               }`}
             >
               {label}
-              {active && <span className="absolute bottom-0 left-0 right-0 h-0.5 rounded-full bg-accent" />}
             </button>
           );
         })}
+        {tabIndicator.ready && (
+          <span
+            aria-hidden="true"
+            className={`pointer-events-none absolute bottom-0 left-0 h-[2px] rounded-full bg-accent ${
+              animateTabs ? 'transition-[transform,width] duration-200 ease-[var(--ease-out)]' : ''
+            }`}
+            style={{
+              width: `${tabIndicator.width}px`,
+              transform: `translate3d(${tabIndicator.left}px, 0, 0)`,
+            }}
+          />
+        )}
       </div>
 
       <div className="flex h-[min(620px,82vh)] min-h-0 flex-col overflow-hidden text-sm">
         {tab === 'about' && (
           <div className="flex min-h-0 flex-1 flex-col">
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
-              {/* React Bits 风格品牌头图卡（DitherVeil 仅在弹窗打开时挂载，关闭即销毁 WebGL 上下文） */}
-              <div className="overflow-hidden rounded-xl border border-line bg-surface">
+              {/* 品牌头图卡（仅弹窗打开时挂载 DitherVeil） */}
+              <div className="overflow-hidden rounded-lg border border-line bg-surface">
                 <div className="relative flex h-[144px] items-center justify-center overflow-hidden border-b border-line bg-sunken">
                   <Suspense fallback={null}>
                     <DitherVeil active={open && tab === 'about'} />
                   </Suspense>
-                  <div className="relative z-10 flex items-center gap-3 rounded-xl border border-line/70 bg-surface/75 px-4 py-2.5 shadow-sm backdrop-blur-md">
+                  <div className="relative z-10 flex items-center gap-3 rounded-md border border-line/70 bg-surface/75 px-4 py-2.5 shadow-sm backdrop-blur-md">
                     <DevDeckLogo size={38} decorative />
                     <div>
                       <div className="flex items-center gap-2">
@@ -295,6 +317,47 @@ export default function AboutModal({
                     />
                   </div>
                 )}
+
+                {petPrefs && onChangePetPrefs && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-sm font-medium text-fg">
+                          桌面宠物
+                        </span>
+                        <Badge tone="neutral">8 位 AI 娘</Badge>
+                      </div>
+                      <div className="mt-0.5 text-xs text-fg-3">
+                        默认跟随当前 AI 供应商切换，支持 10 帧眨眼/四步交替散步、操作防打扰避让、拎起互动与异常容器提醒
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {petPrefs.enabled && (
+                        <Select
+                          size="xs"
+                          align="right"
+                          ariaLabel="选择桌面宠物角色"
+                          value={petPrefs.selection}
+                          onChange={(v) =>
+                            onChangePetPrefs({ ...petPrefs, selection: v as PetSelection })
+                          }
+                          options={[
+                            { value: 'auto', label: '跟随当前 AI' },
+                            ...PET_ROSTER.map((p) => ({
+                              value: p.id,
+                              label: `${p.id} · ${p.alias}`,
+                            })),
+                          ]}
+                        />
+                      )}
+                      <ToggleSwitch
+                        checked={petPrefs.enabled}
+                        onChange={(enabled) => onChangePetPrefs({ ...petPrefs, enabled })}
+                        ariaLabel="开启桌面宠物"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="divide-y divide-line rounded-lg border border-line bg-surface">
@@ -310,15 +373,12 @@ export default function AboutModal({
                     <span className="font-mono-code truncate text-fg-2">
                       {info?.listenAddr || window.location.origin}
                     </span>
-                    <button
-                      type="button"
-                      title="复制监听地址"
-                      aria-label="复制监听地址"
-                      onClick={() => void handleCopy('监听地址', info?.listenAddr || window.location.origin)}
-                      className="-m-1 shrink-0 rounded-sm p-1 text-fg-3 transition hover:bg-surface-2 hover:text-fg"
-                    >
-                      <Copy className="h-3.5 w-3.5" />
-                    </button>
+                    <CopyIconButton
+                      value={info?.listenAddr || window.location.origin}
+                      label="监听地址"
+                      onNotify={onNotify}
+                      size="xs"
+                    />
                   </div>
                 </div>
                 <div className="flex items-start justify-between gap-3 px-4 py-2.5 text-xs">
@@ -331,15 +391,12 @@ export default function AboutModal({
                       {info?.dataDir || '-'}
                     </span>
                     {info?.dataDir && (
-                      <button
-                        type="button"
-                        title="复制配置目录"
-                        aria-label="复制配置目录"
-                        onClick={() => void handleCopy('配置目录', info.dataDir)}
-                        className="-m-0.5 shrink-0 rounded-sm p-1 text-fg-3 transition hover:bg-surface-2 hover:text-fg"
-                      >
-                        <Copy className="h-3.5 w-3.5" />
-                      </button>
+                      <CopyIconButton
+                        value={info.dataDir}
+                        label="配置目录"
+                        onNotify={onNotify}
+                        size="xs"
+                      />
                     )}
                   </div>
                 </div>
@@ -359,7 +416,7 @@ export default function AboutModal({
               </div>
 
               <div className="flex items-start gap-2 rounded-lg border border-line bg-surface-2 px-3.5 py-2.5 text-xs leading-5 text-fg-2">
-                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-success-fg" />
+                <ShieldCheck className="mt-[3px] h-4 w-4 shrink-0 text-success-fg" />
                 <span>SSH 凭据与 AI Key 均以 AES-256-GCM 加密保存在本机，卸载默认保留。</span>
               </div>
 

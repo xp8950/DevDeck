@@ -21,10 +21,10 @@ import (
 )
 
 const (
-	defaultRedisPort   = 6379
-	defaultDialTimeout = 15 * time.Second
-	defaultReadTimeout = 15 * time.Second
-	defaultWriteTimout = 15 * time.Second
+	defaultRedisPort    = 6379
+	defaultDialTimeout  = 15 * time.Second
+	defaultReadTimeout  = 15 * time.Second
+	defaultWriteTimeout = 15 * time.Second
 
 	poolSize            = 4
 	pipelinePoolSize    = 2
@@ -75,7 +75,6 @@ func IsReadOnly(err error) bool {
 // DangerousCommandError 表示高危 Redis 命令需二次确认（映射为 HTTP 409 dangerous_sql）。
 type DangerousCommandError struct {
 	Message string
-	Command string
 }
 
 func (e *DangerousCommandError) Error() string { return e.Message }
@@ -133,9 +132,6 @@ type RedisServerSummary struct {
 	Databases        []RedisDBSlot `json:"databases"`
 }
 
-// CustomDialFunc 允许单元测试注入自定义传输拨号器（替代本机或 SSH 远程拨号）。
-type CustomDialFunc func(ctx context.Context, serverID, addr string) (net.Conn, error)
-
 type poolKey struct {
 	serverID string
 	connID   string
@@ -161,10 +157,8 @@ type poolGenSnapshot struct {
 
 // PoolManager 按 (serverID, connID, db) 缓存有界 *redis.Client 连接池，并通过 SSH 隧道透明转发远端流量。
 type PoolManager struct {
-	mgr                  *docker.Manager
-	store                *store.Store
-	customDial           CustomDialFunc
-	afterOpenHookForTest func()
+	mgr   *docker.Manager
+	store *store.Store
 
 	mu         sync.Mutex
 	closed     bool
@@ -191,13 +185,6 @@ func (pm *PoolManager) snapshotGenLocked(key poolKey) poolGenSnapshot {
 		serverGen: pm.serverGens[key.serverID],
 		connGen:   pm.connGens[key],
 	}
-}
-
-// SetCustomDialForTest 在单元测试中覆盖底层 TCP/SSH 拨号逻辑。
-func (pm *PoolManager) SetCustomDialForTest(fn CustomDialFunc) {
-	pm.mu.Lock()
-	pm.customDial = fn
-	pm.mu.Unlock()
 }
 
 func baseConnFingerprint(cfg store.DBConnConfig) string {
@@ -239,12 +226,6 @@ func validateRedisDB(db int) error {
 }
 
 func (pm *PoolManager) dialEndpoint(ctx context.Context, serverID, addr string) (net.Conn, error) {
-	pm.mu.Lock()
-	custom := pm.customDial
-	pm.mu.Unlock()
-	if custom != nil {
-		return custom(ctx, serverID, addr)
-	}
 	if serverID == "" || serverID == docker.LocalServerID {
 		d := net.Dialer{Timeout: defaultDialTimeout}
 		return d.DialContext(ctx, "tcp", addr)
@@ -265,6 +246,7 @@ func (pm *PoolManager) dialEndpoint(ctx context.Context, serverID, addr string) 
 }
 
 func (pm *PoolManager) buildRedisOptions(serverID string, cfg store.DBConnConfig) (*redis.Options, error) {
+	db := 0
 	if defDB := strings.TrimSpace(cfg.DefaultDatabase); defDB != "" {
 		if strings.HasPrefix(defDB, "+") {
 			return nil, &BadInputError{Code: "invalid_db", Message: "Redis 默认逻辑库须为 0-15 之间的整数"}
@@ -273,8 +255,9 @@ func (pm *PoolManager) buildRedisOptions(serverID string, cfg store.DBConnConfig
 		if err != nil || n < 0 || n > maxRedisDBIndex {
 			return nil, &BadInputError{Code: "invalid_db", Message: "Redis 默认逻辑库须为 0-15 之间的整数"}
 		}
+		db = n
 	}
-	return pm.buildRedisOptionsForDB(serverID, cfg, parseRedisDB(cfg.DefaultDatabase))
+	return pm.buildRedisOptionsForDB(serverID, cfg, db)
 }
 
 func (pm *PoolManager) buildRedisOptionsForDB(serverID string, cfg store.DBConnConfig, db int) (*redis.Options, error) {
@@ -317,7 +300,7 @@ func (pm *PoolManager) buildRedisOptionsForDB(serverID string, cfg store.DBConnC
 		DB:               db,
 		DialTimeout:      defaultDialTimeout,
 		ReadTimeout:      defaultReadTimeout,
-		WriteTimeout:     defaultWriteTimout,
+		WriteTimeout:     defaultWriteTimeout,
 		DialerRetries:    1,
 		MaxRetries:       -1,
 		PoolSize:         poolSize,
@@ -452,7 +435,6 @@ func (pm *PoolManager) getConnAndClientInternal(
 			pm.connGens[connKey]++
 			snap = pm.snapshotGenLocked(connKey)
 		}
-		hook := pm.afterOpenHookForTest
 		pm.mu.Unlock()
 		for _, oldCli := range stale {
 			_ = oldCli.Close()
@@ -461,9 +443,6 @@ func (pm *PoolManager) getConnAndClientInternal(
 		cli, err := pm.openRedisClientForDB(serverID, cfg, targetDB)
 		if err != nil {
 			return store.DBConnConfig{}, nil, err
-		}
-		if hook != nil {
-			hook()
 		}
 
 		var replaced *redis.Client
@@ -527,7 +506,7 @@ func (pm *PoolManager) TestConnection(ctx context.Context, serverID string, cfg 
 		DBType:          store.DBTypeRedis,
 	}
 
-	// Best-effort INFO sections; never fail connection test when INFO is restricted by ACL.
+	// 按需尽力采集 INFO 摘要；ACL 限制 INFO 时不影响连通性测试结果。
 	infoMap := make(map[string]string)
 	for _, section := range []string{"server", "memory", "keyspace"} {
 		if raw, iErr := cli.Info(ctx, section).Result(); iErr == nil {

@@ -4,11 +4,14 @@ import { api } from '../api';
 import { useServerData } from '../hooks/useServerData';
 import type { ConfirmFn, NotifyFn, VolumeSummary } from '../types';
 import { errorMessage, formatBytes, formatDateTime } from '../utils';
+import Badge from './Badge';
 import DisconnectedState from './DisconnectedState';
 import EmptyState from './EmptyState';
 import SearchInput from './SearchInput';
 import SegmentedControl from './SegmentedControl';
 import { TableSkeleton } from './Skeleton';
+import { Counter } from './fx/AnimatedText';
+import TopProgressBar from './fx/TopProgressBar';
 
 interface Props {
   serverId: string;
@@ -162,14 +165,14 @@ export default function VolumesView({
           <div>
             <h2 className="text-base font-semibold leading-tight tracking-tight text-fg">数据卷管理</h2>
             <div className="mt-1 flex items-center gap-3 text-caption leading-none tabular-nums text-fg-3">
-              <span>总计 <strong className="font-semibold text-fg">{volumes.length}</strong></span>
+              <span>总计 <strong className="font-semibold text-fg"><Counter value={volumes.length} /></strong></span>
               <span aria-hidden="true">·</span>
-              <span>挂载中 <strong className="font-semibold text-fg-2">{inUseCount}</strong></span>
+              <span>挂载中 <strong className="font-semibold text-fg-2"><Counter value={inUseCount} /></strong></span>
               <span aria-hidden="true">·</span>
               <span>
                 未使用{' '}
                 <strong className={`font-semibold ${unusedCount > 0 ? 'text-warning-fg' : 'text-fg-2'}`}>
-                  {unusedCount}
+                  <Counter value={unusedCount} />
                 </strong>
               </span>
             </div>
@@ -191,6 +194,10 @@ export default function VolumesView({
               placeholder="过滤卷名或路径…"
               inputClassName="w-40 bg-surface-2 focus:bg-surface"
             />
+            <button type="button" onClick={() => void handlePrune()} disabled={!connected || pruning} className="dv-btn-secondary h-8 px-3 text-xs">
+              {pruning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Eraser className="h-3.5 w-3.5 text-fg-3" />}
+              <span>清理未用</span>
+            </button>
             <form onSubmit={handleCreate} className="flex items-center gap-2">
               <input
                 type="text"
@@ -205,10 +212,6 @@ export default function VolumesView({
                 <span>创建</span>
               </button>
             </form>
-            <button type="button" onClick={() => void handlePrune()} disabled={!connected || pruning} className="dv-btn-secondary h-8 px-3 text-xs">
-              {pruning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Eraser className="h-3.5 w-3.5 text-fg-3" />}
-              <span>清理未用</span>
-            </button>
           </div>
         </div>
       </div>
@@ -226,21 +229,22 @@ export default function VolumesView({
           />
         </div>
       ) : (
-      <div className="min-h-0 flex-1 overflow-auto p-5">
-        <div className="dv-panel">
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden p-5">
+        <TopProgressBar visible={loading && volumes.length > 0} ariaLabel="正在刷新数据卷列表" />
+        <div className="dv-panel flex max-h-full min-h-0 flex-col">
           {loading && volumes.length === 0 ? (
             <TableSkeleton rows={6} cols={5} />
           ) : (
-          <div className="overflow-x-auto">
+          <div className="min-h-0 flex-initial overflow-auto">
           <table className="w-full table-fixed text-left">
-            <thead className="sticky top-0 z-10 border-b border-line bg-surface-2/90 text-xs text-fg-3 backdrop-blur-sm">
+            <thead className="dv-thead-sticky sticky top-0 z-10 bg-surface-2/95 text-xs text-fg-3 backdrop-blur-sm">
               <tr className="h-9">
                 <th className="w-[24%] px-4 font-medium">名称</th>
                 <th className="w-[68px] whitespace-nowrap px-3 font-medium">驱动</th>
-                <th className="w-[88px] whitespace-nowrap px-3 font-medium">状态</th>
+                <th className="w-[96px] whitespace-nowrap px-3 font-medium">状态</th>
                 <th className="px-3 font-medium">宿主机挂载点</th>
                 <th className="hidden w-[138px] whitespace-nowrap px-3 font-medium xl:table-cell">创建时间</th>
-                <th className="w-[106px] whitespace-nowrap px-3 text-center font-medium">操作</th>
+                <th className="w-[144px] whitespace-nowrap px-4 text-right font-medium">操作</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line text-sm">
@@ -252,15 +256,9 @@ export default function VolumesView({
                   <td className="whitespace-nowrap px-3 py-2 text-xs text-fg-2">{v.driver}</td>
                   <td className="whitespace-nowrap px-3 py-2">
                     {v.inUse ? (
-                      <span className="inline-flex h-[22px] items-center gap-1.5 whitespace-nowrap rounded-sm bg-success-soft px-2 text-caption font-medium leading-none text-success-fg ring-1 ring-inset ring-success-border">
-                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-success" />
-                        <span className="leading-none">挂载中</span>
-                      </span>
+                      <Badge tone="success" dot>挂载中</Badge>
                     ) : (
-                      <span className="inline-flex h-[22px] items-center gap-1.5 whitespace-nowrap rounded-sm bg-sunken px-2 text-caption font-medium leading-none text-fg-2 ring-1 ring-inset ring-line">
-                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-fg-3" />
-                        <span className="leading-none">未使用</span>
-                      </span>
+                      <Badge tone="neutral" dot>未使用</Badge>
                     )}
                   </td>
                   <td className="font-mono-code truncate px-3 py-2 text-xs text-fg-3" title={v.mountpoint}>
@@ -269,16 +267,17 @@ export default function VolumesView({
                   <td className="font-mono-code tabular-nums hidden whitespace-nowrap px-3 py-2 text-xs text-fg-3 xl:table-cell">
                     {formatDateTime(v.createdAt)}
                   </td>
-                  <td className="whitespace-nowrap px-3 py-2 text-right">
+                  <td className="whitespace-nowrap px-4 py-2 text-right">
                     <div className="inline-flex items-center justify-end gap-1">
                       {!isLocal && onOpenFilePath && v.mountpoint.startsWith('/') && (
                         <button
                           type="button"
                           onClick={() => onOpenFilePath(v.mountpoint)}
                           title={`在文件管理中打开 ${v.mountpoint}`}
-                          className="dv-btn-ghost h-7 w-7 p-0 text-fg-2 hover:text-fg"
+                          className="dv-btn-ghost h-7 px-2 text-xs text-fg-2 hover:text-fg"
                         >
-                          <FolderSearch className="h-3.5 w-3.5" />
+                          <FolderSearch className="h-3.5 w-3.5 text-fg-3" />
+                          <span>浏览</span>
                         </button>
                       )}
                       <button
@@ -286,7 +285,7 @@ export default function VolumesView({
                         disabled={v.inUse || deletingName !== null}
                         onClick={() => void handleDelete(v)}
                         title={v.inUse ? '使用中的卷无法直接删除' : '删除数据卷'}
-                        className="dv-btn-row-danger opacity-80 transition-opacity hover:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 disabled:border-line disabled:bg-transparent disabled:text-fg-3 disabled:opacity-55"
+                        className="dv-btn-row-danger opacity-80 transition-opacity hover:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 disabled:border-transparent disabled:bg-transparent disabled:text-fg-3 disabled:opacity-40"
                       >
                         {deletingName === v.name ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -321,7 +320,7 @@ export default function VolumesView({
           </table>
           </div>
           )}
-          <div className="flex items-center justify-between border-t border-line bg-surface-2/60 px-4 py-2 text-xs text-fg-3">
+          <div className="flex shrink-0 items-center justify-between border-t border-line bg-surface-2/60 px-4 py-2 text-xs text-fg-3">
             <span>共 {filtered.length} 个数据卷</span>
             <span className="font-mono-code tabular-nums">未使用 {unusedCount} 个</span>
           </div>

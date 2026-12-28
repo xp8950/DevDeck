@@ -1,11 +1,10 @@
 import type { ReactNode } from 'react';
 
-export type BadgeTone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger' | 'info';
+type BadgeTone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger' | 'info';
 
 interface Props {
   tone?: BadgeTone;
   dot?: boolean;
-  pulse?: boolean;
   mono?: boolean;
   className?: string;
   children: ReactNode;
@@ -33,7 +32,6 @@ const DOT_CLASS: Record<BadgeTone, string> = {
 export default function Badge({
   tone = 'neutral',
   dot = false,
-  pulse = false,
   mono = false,
   className = '',
   children,
@@ -47,7 +45,7 @@ export default function Badge({
       {dot && (
         <span
           aria-hidden="true"
-          className={`h-1.5 w-1.5 shrink-0 self-center rounded-full ${DOT_CLASS[tone]} ${pulse ? 'dv-pulse' : ''}`}
+          className={`h-1.5 w-1.5 shrink-0 self-center rounded-full ${DOT_CLASS[tone]}`}
         />
       )}
       <span className="inline-flex items-center leading-none">{children}</span>

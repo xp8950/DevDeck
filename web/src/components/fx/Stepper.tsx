@@ -13,10 +13,7 @@ interface Props {
   className?: string;
 }
 
-/**
- * React Bits Stepper（弹性进度条步骤指示器）：
- * - 平滑填充连接轨道，支持点击任意步骤快速跳转分区
- */
+/** 支持点击跳转分区的进度步骤条。 */
 export default function Stepper({ steps, activeIndex, onSelect, className = '' }: Props) {
   const { enabled } = useFxLevel();
   const maxIdx = Math.max(1, steps.length - 1);

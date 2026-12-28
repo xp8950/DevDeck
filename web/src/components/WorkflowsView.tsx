@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Code2,
   Copy,
   FolderGit2,
   GitBranch,
@@ -23,6 +24,7 @@ import {
 } from 'lucide-react';
 import { isAbortError } from '../aiStream';
 import { ApiError, api } from '../api';
+import { useSlidingTabIndicator } from '../hooks/useSlidingTabIndicator';
 import type {
   AIAnalysis,
   ConfirmFn,
@@ -39,6 +41,8 @@ import { copyWithNotify, errorMessage, formatDateTime } from '../utils';
 import {
   DEFAULT_TAIL_LINES,
   SINCE_LABELS,
+  describeSnapshotAlignment,
+  extractClusterSourceRefs,
   filterClustersForView,
   formatAutoIntervalShort,
   formatRunParamsLabel,
@@ -47,14 +51,21 @@ import {
 } from '../workflowDef';
 import AIAnalysisPanel from './AIAnalysisPanel';
 import BackdropLayer from './BackdropLayer';
+import Badge from './Badge';
+import CopyIconButton from './CopyIconButton';
 import EmptyState from './EmptyState';
 import InlineAlert from './InlineAlert';
 import SearchInput from './SearchInput';
 import SegmentedControl from './SegmentedControl';
 import Select from './Select';
+import SourcePreviewModal, { type SourcePreviewTarget } from './SourcePreviewModal';
 import WorkflowModal from './WorkflowModal';
+import { AnimatedList, AnimatedListItem } from './fx/AnimatedList';
 import LatticeLoader from './fx/LatticeLoader';
 import SpecularButton from './fx/SpecularButton';
+import StatusMark, { type StatusMarkStatus } from './fx/StatusMark';
+import TopProgressBar from './fx/TopProgressBar';
+import { useFxLevel } from './fx/useFxLevel';
 
 interface Props {
   servers: ServerView[];
@@ -74,31 +85,69 @@ function normalizeWinPath(p: string): string {
   return p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 }
 
-function statusStyle(status?: string): { label: string; cls: string; dot: string } {
+function statusBadgeTone(
+  status?: string,
+): 'accent' | 'success' | 'danger' | 'warning' | 'neutral' {
   switch (status) {
     case 'running':
-      return { label: '运行中', cls: 'bg-accent-soft text-accent-fg', dot: 'bg-accent dv-pulse' };
+      return 'accent';
     case 'succeeded':
-      return { label: '成功', cls: 'bg-success-soft text-success-fg', dot: 'bg-success' };
+      return 'success';
     case 'failed':
-      return { label: '失败', cls: 'bg-danger-soft text-danger-fg', dot: 'bg-danger' };
+      return 'danger';
     case 'canceled':
-      return { label: '已取消', cls: 'bg-warning-soft text-warning-fg', dot: 'bg-warning' };
     case 'interrupted':
-      return { label: '已中断', cls: 'bg-warning-soft text-warning-fg', dot: 'bg-warning' };
+      return 'warning';
+    case 'skipped':
     default:
-      return { label: '未运行', cls: 'bg-sunken text-fg-3', dot: 'bg-line-strong' };
+      return 'neutral';
   }
 }
 
-function diffBadge(diff?: string): { label: string; cls: string } | null {
+function stepStatusToMark(status?: string): StatusMarkStatus {
+  switch (status) {
+    case 'running':
+      return 'running';
+    case 'succeeded':
+      return 'done';
+    case 'canceled':
+    case 'interrupted':
+    case 'skipped':
+      return 'cancelled';
+    case 'failed':
+      return 'failed';
+    default:
+      return 'pending';
+  }
+}
+
+function statusStyle(status?: string): { label: string; dot: string } {
+  switch (status) {
+    case 'running':
+      return { label: '运行中', dot: 'bg-accent dv-pulse' };
+    case 'succeeded':
+      return { label: '成功', dot: 'bg-success' };
+    case 'failed':
+      return { label: '失败', dot: 'bg-danger' };
+    case 'canceled':
+      return { label: '已取消', dot: 'bg-warning' };
+    case 'interrupted':
+      return { label: '已中断', dot: 'bg-warning' };
+    case 'skipped':
+      return { label: '已跳过', dot: 'bg-line-strong' };
+    default:
+      return { label: '未运行', dot: 'bg-line-strong' };
+  }
+}
+
+function diffBadge(diff?: string): { label: string; tone: 'danger' | 'warning' | 'success' } | null {
   switch (diff) {
     case 'new':
-      return { label: '新增', cls: 'bg-danger-soft text-danger-fg border-danger-border' };
+      return { label: '新增', tone: 'danger' };
     case 'continuing':
-      return { label: '持续', cls: 'bg-warning-soft text-warning-fg border-warning-border' };
+      return { label: '持续', tone: 'warning' };
     case 'resolved':
-      return { label: '已恢复', cls: 'bg-success-soft text-success-fg border-success-border' };
+      return { label: '已恢复', tone: 'success' };
     default:
       return null;
   }
@@ -119,14 +168,14 @@ function severityLabel(sev: string): string {
   }
 }
 
-function severityBadgeCls(sev: string): string {
+function severityBadgeTone(sev: string): 'danger' | 'warning' | 'neutral' {
   switch (sev) {
     case 'ERR':
-      return 'bg-danger-soft text-danger-fg';
+      return 'danger';
     case 'WARN':
-      return 'bg-warning-soft text-warning-fg';
+      return 'warning';
     default:
-      return 'bg-sunken text-fg-2';
+      return 'neutral';
   }
 }
 
@@ -175,6 +224,7 @@ export default function WorkflowsView({
   onConfirm,
   onOpenAISettings,
 }: Props) {
+  const { enabled: fxEnabled } = useFxLevel();
   const [workflows, setWorkflows] = useState<WorkflowItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [listQuery, setListQuery] = useState('');
@@ -186,6 +236,7 @@ export default function WorkflowsView({
   const [runs, setRuns] = useState<WorkflowRun[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [runDetail, setRunDetail] = useState<WorkflowRunDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState('');
   const [tailOverride, setTailOverride] = useState('');
   const [sinceOverride, setSinceOverride] = useState('');
@@ -253,6 +304,7 @@ export default function WorkflowsView({
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<WorkflowItem | null>(null);
+  const [sourceTarget, setSourceTarget] = useState<SourcePreviewTarget | null>(null);
   const [triggering, setTriggering] = useState(false);
   const [canceling, setCanceling] = useState(false);
 
@@ -263,6 +315,7 @@ export default function WorkflowsView({
   const analysesReqRef = useRef(0);
   const analyzeReqRef = useRef(0);
   const aiAbortRef = useRef<AbortController | null>(null);
+  const lastAIActionRef = useRef<(() => void) | null>(null);
   const streamBufRef = useRef('');
   const streamingAnalysisIdRef = useRef('');
   const streamRafRef = useRef(0);
@@ -366,6 +419,10 @@ export default function WorkflowsView({
     () => workflows.find((w) => w.id === selectedId) ?? null,
     [workflows, selectedId],
   );
+  const selectedWfIdx = useMemo(
+    () => visibleWorkflows.findIndex((w) => w.id === selectedId),
+    [visibleWorkflows, selectedId],
+  );
 
   const loadWorkflows = useCallback(
     async (opts?: { silent?: boolean }) => {
@@ -424,6 +481,7 @@ export default function WorkflowsView({
     searchReqRef.current++;
     analysesReqRef.current++;
     analyzeReqRef.current++;
+    lastAIActionRef.current = null;
     abortInFlightAI();
     wtReqRef.current++;
     loadedRunIdRef.current = null;
@@ -458,6 +516,7 @@ export default function WorkflowsView({
     setTriggering(false);
     setCanceling(false);
     setWtMutating(false);
+    setSourceTarget(null);
     if (!selectedId) return;
     void loadRunsAndSnapshots(selectedId);
   }, [selectedId, loadRunsAndSnapshots]);
@@ -468,6 +527,7 @@ export default function WorkflowsView({
 
   const loadRunDetail = useCallback(async (runId: string) => {
     const reqId = ++detailReqRef.current;
+    setDetailLoading(true);
     try {
       const detail = await api.getWorkflowRun(runId);
       if (reqId === detailReqRef.current && selectedRunIdRef.current === runId) {
@@ -478,8 +538,11 @@ export default function WorkflowsView({
     } catch (e) {
       if (reqId === detailReqRef.current && selectedRunIdRef.current === runId) {
         loadedRunIdRef.current = null;
-        setRunDetail(null);
         setDetailError(errorMessage(e, '加载运行详情失败'));
+      }
+    } finally {
+      if (reqId === detailReqRef.current) {
+        setDetailLoading(false);
       }
     }
   }, []);
@@ -505,6 +568,7 @@ export default function WorkflowsView({
 
   useEffect(() => {
     analyzeReqRef.current++;
+    lastAIActionRef.current = null;
     abortInFlightAI();
     detailReqRef.current++;
     analysesReqRef.current++;
@@ -519,10 +583,11 @@ export default function WorkflowsView({
     setAnalysesError('');
     setExpandedDiffIds({});
     setClusterDiffMode('active');
-    setRunDetail(null);
     setAnalyses([]);
     setActiveAnalysisId(null);
     if (!selectedRunId) {
+      setRunDetail(null);
+      setDetailLoading(false);
       return;
     }
     void loadRunDetail(selectedRunId);
@@ -1052,6 +1117,7 @@ export default function WorkflowsView({
       onOpenAISettings();
       return;
     }
+    lastAIActionRef.current = () => void handleAnalyze(clusterId, forceNew);
     if (clusterId && !forceNew) {
       const existingForCluster = analyses.find((a) => a.clusterId === clusterId);
       if (existingForCluster) {
@@ -1136,6 +1202,7 @@ export default function WorkflowsView({
       onOpenAISettings();
       return;
     }
+    lastAIActionRef.current = () => void handleSendChatQuestion(trimmed);
 
     abortInFlightAI();
     const ctrl = new AbortController();
@@ -1158,7 +1225,6 @@ export default function WorkflowsView({
           signal: ctrl.signal,
           onMeta: (m) => {
             if (reqId !== analyzeReqRef.current) return;
-            if (m.analysisId) streamingAnalysisIdRef.current = m.analysisId;
             if (m.model) setStreamingModel(m.model);
           },
           onToolStep: (steps) => {
@@ -1178,7 +1244,6 @@ export default function WorkflowsView({
           signal: ctrl.signal,
           onMeta: (m) => {
             if (reqId !== analyzeReqRef.current) return;
-            if (m.analysisId) streamingAnalysisIdRef.current = m.analysisId;
             if (m.model) setStreamingModel(m.model);
           },
           onToolStep: (steps) => {
@@ -1221,12 +1286,15 @@ export default function WorkflowsView({
   const copyClusterReport = async (list?: ErrorCluster[]) => {
     const targetList = list ?? filteredClusters;
     const snap = !isCrossRunSearch ? runDetail?.snapshot : undefined;
+    const snapAlign = describeSnapshotAlignment(snap);
     const scopeLine = isCrossRunSearch && !list
       ? `检索范围：跨历史运行 · 关键词「${deferredQuery.trim()}」`
       : `容器：${selectedWf?.containerName || '-'} | 采集：${formatRunParamsLabel(runDetail?.run.paramsJson)} | 状态：${statusStyle(runDetail?.run.status).label}`;
     const header = [
       `# DevDeck 排查报告：${selectedWf?.name ?? ''}`,
-      snap ? `代码快照：${snap.branch} @ ${snap.headSha.slice(0, 7)}（未提交 ${snap.dirtyCount} 处）` : '',
+      snap
+        ? `代码快照：${snap.branch} @ ${snap.headSha.slice(0, 7)}（${snapAlign.label} · 本地未提交 ${snap.dirtyCount} 处）`
+        : '',
       scopeLine,
       '',
       '## 重点日志与报错聚类（已脱敏）',
@@ -1289,6 +1357,36 @@ export default function WorkflowsView({
   }, [runDetail?.steps]);
 
   const previewClusters = useMemo(() => activeRunClusters.slice(0, 3), [activeRunClusters]);
+  const currentSnapAlign = useMemo(
+    () => describeSnapshotAlignment(runDetail?.snapshot),
+    [runDetail?.snapshot],
+  );
+
+  const {
+    containerRef: listTabsRef,
+    setTabRef: setListTabRef,
+    indicator: listTabIndicator,
+    animate: animateListTabs,
+  } = useSlidingTabIndicator<ListFilter>(listFilter, [
+    showListFilters,
+    listCounts.all,
+    listCounts.unbound,
+    listCounts.write,
+  ]);
+
+  const {
+    containerRef: detailTabsRef,
+    setTabRef: setDetailTabRef,
+    indicator: detailTabIndicator,
+    animate: animateDetailTabs,
+  } = useSlidingTabIndicator<SubTab>(subTab, [
+    selectedId,
+    runs.length,
+    clusterTabCount,
+    snapshots.length,
+    analyses.length,
+    isCrossRunSearch,
+  ]);
 
   return (
     <div className="flex h-full overflow-hidden">
@@ -1297,6 +1395,7 @@ export default function WorkflowsView({
         <div className="flex h-11 shrink-0 items-center justify-between gap-1.5 border-b border-line bg-surface px-3">
           {showListSearch ? (
             <SearchInput
+              compact
               value={listQuery}
               onChange={setListQuery}
               placeholder="搜索工作流或容器…"
@@ -1318,9 +1417,9 @@ export default function WorkflowsView({
                 ? `当前仅显示「${resolveHost(activeServerId).label}」的工作流，点击显示全部主机`
                 : `仅显示当前主机「${resolveHost(activeServerId).label}」绑定的工作流`
             }
-            className={`inline-flex h-7 shrink-0 items-center rounded-md border px-2 text-xs font-medium transition ${
+            className={`inline-flex h-7 shrink-0 items-center rounded-sm border px-2 text-xs font-medium transition ${
               onlyCurrentHost
-                ? 'border-accent-border bg-accent-soft text-accent-fg'
+                ? 'border-accent-border bg-accent-soft text-accent-fg dv-soft-accent-hover'
                 : 'border-line bg-surface-2 text-fg-2 hover:border-accent-border hover:bg-surface hover:text-accent-fg'
             }`}
           >
@@ -1341,36 +1440,53 @@ export default function WorkflowsView({
         </div>
 
         {showListFilters && (
-          <div role="tablist" aria-label="工作流筛选" className="flex items-center gap-4 border-b border-line bg-surface px-3 pt-1.5 text-xs font-semibold">
+          <div
+            ref={listTabsRef}
+            role="tablist"
+            aria-label="工作流筛选"
+            className="relative flex items-center gap-4 border-b border-line bg-surface px-3 pt-1.5 text-xs font-semibold"
+          >
             {filterTabs.map(([key, label, n]) => {
               const active = listFilter === key;
               return (
                 <button
                   key={key}
+                  ref={setListTabRef(key)}
                   type="button"
                   role="tab"
                   aria-selected={active}
                   onClick={() => setListFilter(key)}
-                  className={`relative pb-2 transition ${
+                  className={`relative inline-flex items-center pb-2 transition ${
                     active ? 'text-accent-fg' : 'text-fg-3 hover:text-fg'
                   }`}
                 >
                   <span>{label}</span>
                   <span
-                    className={`tabular-nums ml-1 inline-flex h-[18px] items-center rounded px-1.5 text-xs ${
+                    className={`tabular-nums ml-1 inline-flex h-[18px] items-center rounded-sm px-1.5 text-caption leading-none ${
                       active ? 'bg-accent-soft text-accent-fg' : 'bg-sunken text-fg-3'
                     }`}
                   >
                     {n}
                   </span>
-                  {active && <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-accent" />}
                 </button>
               );
             })}
+            {listTabIndicator.ready && (
+              <span
+                aria-hidden="true"
+                className={`pointer-events-none absolute bottom-0 left-0 h-[2px] rounded-full bg-accent ${
+                  animateListTabs ? 'transition-[transform,width] duration-200 ease-[var(--ease-out)]' : ''
+                }`}
+                style={{
+                  width: `${listTabIndicator.width}px`,
+                  transform: `translate3d(${listTabIndicator.left}px, 0, 0)`,
+                }}
+              />
+            )}
           </div>
         )}
 
-        <div className="min-h-0 flex-1 divide-y divide-line overflow-y-auto">
+        <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
           {loadingList && workflows.length === 0 ? (
             <div className="flex h-36 items-center justify-center gap-2 text-xs text-fg-3">
               <LatticeLoader />
@@ -1385,85 +1501,91 @@ export default function WorkflowsView({
                   : '无匹配工作流'}
             </div>
           ) : (
-            visibleWorkflows.map((wf) => {
-              const selected = wf.id === selectedId;
-              const st = statusStyle(wf.lastRunStatus);
-              const host = resolveHost(wf.serverId);
-              const hasRun = Boolean(wf.lastRunAt);
-              const errCnt = wf.lastRunErrCount ?? 0;
-              const warnCnt = wf.lastRunWarnCount ?? 0;
-              const clusterCnt = wf.lastRunClusterCount ?? 0;
-              const autoShort = formatAutoIntervalShort(wf.autoIntervalMin ?? wf.definition.autoIntervalMin);
-              return (
-                <button
-                  key={wf.id}
-                  type="button"
-                  aria-current={selected ? 'true' : undefined}
-                  onClick={() => setSelectedId(wf.id)}
-                  className={`relative block w-full px-3.5 py-3 text-left transition ${
-                    selected ? 'bg-surface' : 'hover:bg-surface/75'
-                  }`}
-                >
-                  {selected && <span className="absolute bottom-0 left-0 top-0 w-[3px] bg-accent" />}
-                  <div className="flex items-center gap-2">
-                    <span className={`h-2 w-2 shrink-0 rounded-full ${st.dot}`} />
-                    <span className={`min-w-0 flex-1 truncate text-sm font-semibold ${selected ? 'text-fg' : 'text-fg'}`}>
-                      {wf.name}
-                    </span>
-                    {autoShort && !wf.hasWriteSteps && (
-                      <span
-                        title={`已开启后台自动巡检（每 ${autoShort}）`}
-                        className="font-mono-code inline-flex h-[18px] shrink-0 items-center rounded-sm bg-accent-soft px-1.5 text-caption font-semibold text-accent-fg"
-                      >
-                        自动 {autoShort}
-                      </span>
-                    )}
-                    {wf.hasWriteSteps && (
-                      <span className="inline-flex h-[18px] shrink-0 items-center rounded-sm bg-danger-soft px-1.5 text-caption font-semibold text-danger-fg">
-                        写
-                      </span>
-                    )}
-                  </div>
-                  <div className="mt-1 truncate pl-4 text-xs text-fg-3">
-                    <span className={host.tone === 'missing' ? 'text-danger-fg' : host.tone === 'unbound' ? 'text-warning-fg' : ''}>
-                      {host.label}
-                    </span>
-                    {wf.containerName && (
-                      <>
-                        <span className="mx-1 text-fg-3">·</span>
-                        <span className="font-mono-code">{wf.containerName}</span>
-                      </>
-                    )}
-                  </div>
-                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 pl-4 text-xs">
-                    {!hasRun ? (
-                      <span className="text-fg-3">尚未运行</span>
-                    ) : (
-                      <>
-                        {errCnt > 0 && (
-                          <span className="font-mono-code rounded bg-danger-soft px-1.5 py-0.5 font-semibold leading-none text-danger-fg">
-                            ERR {errCnt}
-                          </span>
-                        )}
-                        {warnCnt > 0 && (
-                          <span className="font-mono-code rounded bg-warning-soft px-1.5 py-0.5 font-semibold leading-none text-warning-fg">
-                            WARN {warnCnt}
-                          </span>
-                        )}
-                        {errCnt === 0 && warnCnt === 0 && (
-                          <span className="font-mono-code rounded bg-sunken px-1.5 py-0.5 leading-none text-fg-2">
-                            {clusterCnt > 0 ? `簇 ${clusterCnt}` : '无聚类'}
-                          </span>
-                        )}
-                        <span className="font-mono-code text-fg-3">
-                          {formatDateTime(wf.lastRunAt!).slice(5, 16)}
+            <AnimatedList
+              activeIndex={selectedWfIdx}
+              indicatorClassName="rounded-md bg-surface shadow-xs ring-1 ring-inset ring-accent-border"
+              className="space-y-1"
+            >
+              {visibleWorkflows.map((wf, wfIdx) => {
+                const selected = wf.id === selectedId;
+                const st = statusStyle(wf.lastRunStatus);
+                const host = resolveHost(wf.serverId);
+                const hasRun = Boolean(wf.lastRunAt);
+                const errCnt = wf.lastRunErrCount ?? 0;
+                const warnCnt = wf.lastRunWarnCount ?? 0;
+                const clusterCnt = wf.lastRunClusterCount ?? 0;
+                const autoShort = formatAutoIntervalShort(wf.autoIntervalMin ?? wf.definition.autoIntervalMin);
+                return (
+                  <AnimatedListItem key={wf.id} index={wfIdx}>
+                    <button
+                      type="button"
+                      aria-current={selected ? 'true' : undefined}
+                      onClick={() => setSelectedId(wf.id)}
+                      className={`relative block w-full rounded-md px-3 py-2.5 text-left transition ${
+                        selected
+                          ? fxEnabled
+                            ? 'bg-transparent'
+                            : 'bg-surface shadow-xs ring-1 ring-inset ring-accent-border'
+                          : 'hover:bg-surface/75'
+                      }`}
+                    >
+                      {selected && <span className="absolute bottom-1.5 left-0 top-1.5 w-[3px] rounded-r bg-accent" />}
+                      <div className="flex items-center gap-2">
+                        <span className={`h-2 w-2 shrink-0 rounded-full ${st.dot}`} />
+                        <span className="min-w-0 flex-1 truncate text-sm font-semibold text-fg">
+                          {wf.name}
                         </span>
-                      </>
-                    )}
-                  </div>
-                </button>
-              );
-            })
+                        {autoShort && !wf.hasWriteSteps && (
+                          <span title={`已开启后台自动巡检（每 ${autoShort}）`} className="shrink-0">
+                            <Badge tone="accent" mono>
+                              自动 {autoShort}
+                            </Badge>
+                          </span>
+                        )}
+                        {wf.hasWriteSteps && <Badge tone="danger">写</Badge>}
+                      </div>
+                      <div className="mt-1 truncate pl-4 text-xs text-fg-3">
+                        <span className={host.tone === 'missing' ? 'text-danger-fg' : host.tone === 'unbound' ? 'text-warning-fg' : ''}>
+                          {host.label}
+                        </span>
+                        {wf.containerName && (
+                          <>
+                            <span className="mx-1 text-fg-3">·</span>
+                            <span className="font-mono-code">{wf.containerName}</span>
+                          </>
+                        )}
+                      </div>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 pl-4 text-xs">
+                        {!hasRun ? (
+                          <span className="text-fg-3">尚未运行</span>
+                        ) : (
+                          <>
+                            {errCnt > 0 && (
+                              <Badge tone="danger" mono>
+                                ERR {errCnt}
+                              </Badge>
+                            )}
+                            {warnCnt > 0 && (
+                              <Badge tone="warning" mono>
+                                WARN {warnCnt}
+                              </Badge>
+                            )}
+                            {errCnt === 0 && warnCnt === 0 && (
+                              <Badge tone="neutral" mono>
+                                {clusterCnt > 0 ? `簇 ${clusterCnt}` : '无聚类'}
+                              </Badge>
+                            )}
+                            <span className="font-mono-code text-fg-3">
+                              {formatDateTime(wf.lastRunAt!).slice(5, 16)}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </button>
+                  </AnimatedListItem>
+                );
+              })}
+            </AnimatedList>
           )}
         </div>
       </aside>
@@ -1472,7 +1594,7 @@ export default function WorkflowsView({
       <main className="flex min-w-0 flex-1 flex-col bg-surface">
         {!selectedWf ? (
           <div className="relative flex h-full items-center justify-center overflow-hidden bg-bg p-8">
-            <BackdropLayer dotsOpacity={0.7} scanOpacity={0.4} />
+            <BackdropLayer />
             <div className="relative z-10 flex w-full justify-center">
               <EmptyState
                 variant="stage"
@@ -1499,7 +1621,7 @@ export default function WorkflowsView({
         ) : (
           <>
             <div className="dv-module-header shrink-0 border-b border-line bg-surface px-5 pt-3">
-              <div className="flex flex-col gap-2.5 pb-2.5">
+              <div className="flex flex-col gap-2.5 pb-2.5 2xl:flex-row 2xl:items-center 2xl:justify-between 2xl:gap-4">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <h1 className="truncate text-base font-semibold tracking-tight text-fg">
@@ -1510,17 +1632,13 @@ export default function WorkflowsView({
                         type="button"
                         onClick={openEditSelected}
                         title="点击调整自动巡检周期"
-                        className="inline-flex h-5 items-center gap-1 rounded-sm border border-accent-border bg-accent-soft px-2 text-xs font-semibold text-accent-fg transition hover:bg-accent-soft"
+                        className="inline-flex h-[22px] items-center gap-1 rounded-sm border border-accent-border bg-accent-soft px-2 text-caption font-semibold leading-none text-accent-fg transition dv-soft-accent-hover"
                       >
                         <Clock className="h-3 w-3" />
-                        自动巡检 {selectedAutoLabel}
+                        <span>自动巡检 {selectedAutoLabel}</span>
                       </button>
                     )}
-                    {selectedWf.hasWriteSteps && (
-                      <span className="inline-flex h-5 items-center rounded-sm border border-danger-border bg-danger-soft px-2 text-xs font-semibold text-danger-fg">
-                        含写操作
-                      </span>
-                    )}
+                    {selectedWf.hasWriteSteps && <Badge tone="danger">含写操作</Badge>}
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-3">
                     <span className="shrink-0">
@@ -1560,6 +1678,17 @@ export default function WorkflowsView({
                           {selectedWf.repoPath}
                         </span>
                       </span>
+                    )}
+                    {(selectedWf.targetRef || selectedWf.definition.targetRef) && (
+                      <button
+                        type="button"
+                        onClick={openEditSelected}
+                        title="当前工作流绑定的线上目标代码分支/Tag，点击可调整"
+                        className="font-mono-code inline-flex h-5 items-center gap-1 rounded-sm border border-accent-border bg-accent-soft px-1.5 text-caption font-medium text-accent-fg transition dv-soft-accent-hover"
+                      >
+                        <GitBranch className="h-3 w-3" />
+                        <span>{selectedWf.targetRef || selectedWf.definition.targetRef}</span>
+                      </button>
                     )}
                   </div>
                 </div>
@@ -1623,16 +1752,21 @@ export default function WorkflowsView({
                   <button
                     type="button"
                     onClick={() => void handleDelete()}
-                    className="dv-btn-danger h-7 w-7 p-0"
+                    className="dv-btn-danger h-7 px-2.5 text-xs"
                     title="删除工作流"
-                    aria-label="删除工作流"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
+                    <span>删除</span>
                   </button>
                 </div>
               </div>
 
-              <div role="tablist" aria-label="工作流详情标签页" className="dv-no-scrollbar flex items-center gap-4 overflow-x-auto pr-1">
+              <div
+                ref={detailTabsRef}
+                role="tablist"
+                aria-label="工作流详情标签页"
+                className="dv-no-scrollbar relative flex items-center gap-4 overflow-x-auto pr-1"
+              >
                 {([
                   ['runs', '执行与步骤', Activity, runs.length > 0 ? `${runs.length}` : null],
                   [
@@ -1652,6 +1786,7 @@ export default function WorkflowsView({
                   return (
                     <button
                       key={key}
+                      ref={setDetailTabRef(key)}
                       type="button"
                       role="tab"
                       aria-selected={active}
@@ -1664,17 +1799,28 @@ export default function WorkflowsView({
                       <span>{label}</span>
                       {badgeText && (
                         <span
-                          className={`tabular-nums inline-flex h-[18px] items-center rounded px-1.5 text-caption leading-none ${
+                          className={`tabular-nums inline-flex h-[18px] items-center rounded-sm px-1.5 text-caption leading-none ${
                             active ? 'bg-accent-soft text-accent-fg ring-1 ring-inset ring-accent-border' : 'bg-sunken text-fg-3'
                           }`}
                         >
                           {badgeText}
                         </span>
                       )}
-                      {active && <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-accent shadow-[0_0_6px_var(--accent)]" />}
                     </button>
                   );
                 })}
+                {detailTabIndicator.ready && (
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute bottom-0 left-0 h-[2px] rounded-full bg-accent ${
+                      animateDetailTabs ? 'transition-[transform,width] duration-200 ease-[var(--ease-out)]' : ''
+                    }`}
+                    style={{
+                      width: `${detailTabIndicator.width}px`,
+                      transform: `translate3d(${detailTabIndicator.left}px, 0, 0)`,
+                    }}
+                  />
+                )}
               </div>
             </div>
 
@@ -1708,6 +1854,23 @@ export default function WorkflowsView({
                   onClearAnalyses={() => void handleClearAnalyses()}
                   onOpenAISettings={onOpenAISettings}
                   onBackToClusters={() => setSubTab('clusters')}
+                  onRetry={
+                    aiChatError
+                      ? () => {
+                          if (lastAIActionRef.current) {
+                            lastAIActionRef.current();
+                          } else if (activeRunClusters.length > 0) {
+                            void handleAnalyze(undefined, true);
+                          }
+                        }
+                      : analysesError && selectedRunId
+                        ? () => void loadRunAnalyses(selectedRunId)
+                        : undefined
+                  }
+                  onDismissError={() => {
+                    setAiChatError('');
+                    setAnalysesError('');
+                  }}
                   onNotify={onNotify}
                 />
               </div>
@@ -1751,11 +1914,31 @@ export default function WorkflowsView({
                 ) : (
                   <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[276px_1fr]">
                     <div className="dv-card overflow-hidden">
-                      <div className="border-b border-line bg-surface-2 px-3.5 py-2.5 text-xs font-semibold text-fg-2">
-                        运行历史（{runs.length}）
+                      <div className="flex items-center justify-between border-b border-line bg-surface-2/70 px-3.5 py-2.5 text-xs font-semibold text-fg-2">
+                        <span>运行历史（{runs.length}）</span>
+                        <span className="font-mono-code text-caption font-normal text-fg-3">↑↓ 切换</span>
                       </div>
-                      <div className="max-h-[540px] divide-y divide-line overflow-y-auto">
-                        {runs.map((r) => {
+                      <div
+                        className="max-h-[540px] overflow-y-auto p-1.5"
+                        onKeyDown={(e) => {
+                          if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+                          if (runs.length < 2) return;
+                          e.preventDefault();
+                          const curIdx = runs.findIndex((item) => item.id === selectedRunId);
+                          const delta = e.key === 'ArrowDown' ? 1 : -1;
+                          const nextIdx =
+                            curIdx < 0
+                              ? 0
+                              : (curIdx + delta + runs.length) % runs.length;
+                          setSelectedRunId(runs[nextIdx].id);
+                        }}
+                      >
+                        <AnimatedList
+                          activeIndex={runs.findIndex((item) => item.id === selectedRunId)}
+                          indicatorClassName="rounded-md bg-accent-soft ring-1 ring-inset ring-accent-border"
+                          className="space-y-0.5"
+                        >
+                        {runs.map((r, runIdx) => {
                           const st = statusStyle(r.status);
                           const active = r.id === selectedRunId;
                           const dur = formatDuration(r.startedAt, r.finishedAt);
@@ -1765,26 +1948,26 @@ export default function WorkflowsView({
                           const clusterCnt = r.clusterCount ?? 0;
                           const canDeleteRun = r.status !== 'running';
                           return (
-                            <div key={r.id} className="group relative">
+                            <AnimatedListItem key={r.id} index={runIdx} className="group relative">
                               <button
                                 type="button"
                                 aria-current={active ? 'true' : undefined}
                                 onClick={() => setSelectedRunId(r.id)}
-                                className={`relative block w-full px-3.5 py-2.5 text-left transition ${
-                                  active ? 'bg-accent-soft' : 'hover:bg-surface-2'
+                                className={`relative block w-full rounded-md px-3 py-2.5 text-left transition ${
+                                  active
+                                    ? fxEnabled
+                                      ? ''
+                                      : 'bg-accent-soft ring-1 ring-inset ring-accent-border'
+                                    : 'hover:bg-surface-2'
                                 }`}
                               >
-                                {active && <span className="absolute bottom-0 left-0 top-0 w-[3px] bg-accent" />}
                                 <div className="flex items-center justify-between gap-2">
                                   <div className="flex items-center gap-1.5">
-                                    <span className={`inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-xs font-semibold leading-none ${st.cls}`}>
-                                      <span className={`h-1.5 w-1.5 rounded-full ${st.dot}`} />
+                                    <Badge tone={statusBadgeTone(r.status)} dot>
                                       {st.label}
-                                    </span>
+                                    </Badge>
                                     {r.trigger === 'schedule' && (
-                                      <span className="rounded-sm bg-accent-soft px-1.5 py-0.5 text-caption font-semibold leading-none text-accent-fg">
-                                        自动
-                                      </span>
+                                      <Badge tone="accent">自动</Badge>
                                     )}
                                   </div>
                                   <span
@@ -1802,19 +1985,19 @@ export default function WorkflowsView({
                                 <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
                                   <span className="text-fg-3">{paramText}</span>
                                   {errCnt > 0 && (
-                                    <span className="font-mono-code rounded bg-danger-soft px-1.5 py-0.5 font-semibold leading-none text-danger-fg">
+                                    <Badge tone="danger" mono>
                                       ERR {errCnt}
-                                    </span>
+                                    </Badge>
                                   )}
                                   {warnCnt > 0 && (
-                                    <span className="font-mono-code rounded bg-warning-soft px-1.5 py-0.5 font-semibold leading-none text-warning-fg">
+                                    <Badge tone="warning" mono>
                                       WARN {warnCnt}
-                                    </span>
+                                    </Badge>
                                   )}
                                   {r.status === 'succeeded' && (
-                                    <span className="font-mono-code rounded bg-sunken px-1.5 py-0.5 leading-none text-fg-2">
+                                    <Badge tone="neutral" mono>
                                       {clusterCnt > 0 ? `簇 ${clusterCnt}` : '无聚类'}
-                                    </span>
+                                    </Badge>
                                   )}
                                 </div>
                               </button>
@@ -1825,7 +2008,7 @@ export default function WorkflowsView({
                                   title="删除此条运行记录"
                                   aria-label={`删除 ${formatDateTime(r.startedAt)} 的运行记录`}
                                   onClick={() => void handleDeleteRun(r)}
-                                  className="pointer-events-none absolute right-2.5 top-2 inline-flex h-6 w-6 items-center justify-center rounded-sm border border-transparent text-fg-3 opacity-0 transition hover:border-danger-border hover:bg-danger-soft hover:text-danger-fg group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 disabled:opacity-40"
+                                  className="pointer-events-none absolute right-2 top-2 inline-flex h-6 w-6 items-center justify-center rounded-sm border border-transparent text-fg-3 opacity-0 transition hover:border-danger-border hover:bg-danger-soft hover:text-danger-fg group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 disabled:opacity-40"
                                 >
                                   {deletingRunId === r.id ? (
                                     <Loader2 className="h-3 w-3 animate-spin" />
@@ -1834,18 +2017,45 @@ export default function WorkflowsView({
                                   )}
                                 </button>
                               )}
-                            </div>
+                            </AnimatedListItem>
                           );
                         })}
+                        </AnimatedList>
                       </div>
                     </div>
 
-                    <div className="space-y-3">
+                    <div className="relative space-y-3">
+                      <TopProgressBar
+                        visible={detailLoading && Boolean(runDetail)}
+                        ariaLabel="正在加载运行详情"
+                        className="rounded-full"
+                      />
+                      {detailError && runDetail && (
+                        <InlineAlert tone="error" message={detailError} />
+                      )}
                       {runDetail?.run.error && (
                         <InlineAlert
                           tone={runDetail.run.status === 'succeeded' ? 'warning' : 'error'}
                           message={runDetail.run.error}
                         />
+                      )}
+                      {runDetail?.snapshot?.meta?.mismatch && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning-border bg-warning-soft px-3.5 py-2.5 text-xs text-warning-fg">
+                          <span className="inline-flex min-w-0 flex-1 items-start gap-2 leading-5">
+                            <AlertTriangle className="mt-1 h-3.5 w-3.5 shrink-0" />
+                            <span>
+                              {runDetail.snapshot.meta.warnings?.[0] ||
+                                '检测到当前代码快照分支与目标容器运行环境疑似不一致，建议绑定线上对应分支。'}
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={openEditSelected}
+                            className="inline-flex h-6 shrink-0 items-center rounded-sm border border-warning-border bg-surface px-2.5 text-xs font-semibold text-fg transition hover:border-accent-border hover:text-accent-fg"
+                          >
+                            绑定线上分支
+                          </button>
+                        </div>
                       )}
                       {!runDetail ? (
                         detailError ? (
@@ -1863,8 +2073,7 @@ export default function WorkflowsView({
                           </div>
                         ) : (
                           <div className="dv-card flex min-h-[140px] items-center justify-center gap-2 p-8 text-xs text-fg-3">
-                            <LatticeLoader />
-                            <span>正在加载运行详情…</span>
+                            <LatticeLoader showTimer label="正在加载运行详情…" />
                           </div>
                         )
                       ) : groupedSteps.length === 0 ? (
@@ -1872,7 +2081,13 @@ export default function WorkflowsView({
                           本次运行暂无步骤明细，可切换到「日志聚类」或「Git 快照」查看结果
                         </div>
                       ) : (
-                        <div className="relative space-y-3 before:pointer-events-none before:absolute before:bottom-6 before:left-[23px] before:top-6 before:hidden before:w-px before:bg-line md:before:block">
+                        <div
+                          className={`relative space-y-3 transition-opacity duration-150 before:pointer-events-none before:absolute before:bottom-6 before:left-[24px] before:top-6 before:hidden before:w-[1.5px] md:before:block ${
+                            runDetail.run.status === 'running'
+                              ? 'before:bg-accent/45'
+                              : 'before:bg-line'
+                          } ${detailLoading ? 'opacity-75' : ''}`}
+                        >
                           {groupedSteps.map((grp) => {
                             const latest = grp.attempts[grp.attempts.length - 1];
                             const gst = statusStyle(latest.status);
@@ -1885,22 +2100,21 @@ export default function WorkflowsView({
 
                             return (
                               <div key={grp.stepId} className="dv-card relative overflow-hidden">
-                                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface px-4 py-2.5">
-                                  <div className="flex min-w-0 flex-wrap items-center gap-2">
-                                    {latest.status === 'running' ? (
-                                      <Loader2 className="h-4 w-4 shrink-0 animate-spin text-accent-fg" />
-                                    ) : latest.status === 'succeeded' ? (
-                                      <CheckCircle2 className="h-4 w-4 shrink-0 text-success-fg" />
-                                    ) : (
-                                      <AlertTriangle className="h-4 w-4 shrink-0 text-danger-fg" />
-                                    )}
+                                <div className="flex flex-wrap items-center justify-between gap-2 bg-surface px-4 py-3">
+                                  <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+                                    <StatusMark status={stepStatusToMark(latest.status)} size={18} />
                                     <span className="text-sm font-semibold text-fg">
                                       {grp.stepName}
                                     </span>
+                                    {isGit && runDetail.snapshot && (
+                                      <Badge tone={currentSnapAlign.tone}>
+                                        {currentSnapAlign.label}
+                                      </Badge>
+                                    )}
                                     {hasRetries && (
-                                      <span className="rounded bg-warning-soft px-1.5 py-0.5 text-xs font-medium text-warning-fg">
+                                      <Badge tone="warning">
                                         共 {grp.attempts.length} 次尝试
-                                      </span>
+                                      </Badge>
                                     )}
                                   </div>
                                   <div className="flex shrink-0 items-center gap-2">
@@ -1908,15 +2122,15 @@ export default function WorkflowsView({
                                       <span className="font-mono-code text-xs text-fg-3">{grpDur}</span>
                                     )}
                                     {latest.status !== 'succeeded' && (
-                                      <span className={`inline-flex h-5 items-center rounded-sm px-2 text-xs font-semibold ${gst.cls}`}>
+                                      <Badge tone={statusBadgeTone(latest.status)}>
                                         {gst.label}
-                                      </span>
+                                      </Badge>
                                     )}
                                   </div>
                                 </div>
 
                                 {isGit && !hasRetries && !latest.error ? (
-                                  <div className="flex flex-wrap items-center justify-between gap-2 bg-surface-2 px-4 py-2.5 text-xs">
+                                  <div className="flex flex-wrap items-center justify-between gap-2 bg-surface-2/60 px-4 py-2.5 text-xs">
                                     <span className="font-mono-code min-w-0 flex-1 truncate text-fg-2">
                                       {outputHead || '已完成只读快照'}
                                     </span>
@@ -1944,13 +2158,13 @@ export default function WorkflowsView({
                                       </button>
                                     </div>
                                     {diffOpen && outputRest && (
-                                      <pre className="font-mono-code mt-1 max-h-60 w-full overflow-auto whitespace-pre-wrap break-words rounded-md border border-line bg-bg px-3 py-2.5 text-xs leading-relaxed text-fg">
+                                      <pre className="font-mono-code mt-1 max-h-60 w-full overflow-auto whitespace-pre-wrap break-words rounded-md bg-bg px-3 py-2.5 text-xs leading-relaxed text-fg">
                                         {outputRest}
                                       </pre>
                                     )}
                                   </div>
                                 ) : isClean && !hasRetries ? (
-                                  <div className="space-y-3 bg-surface-2 px-4 py-3">
+                                  <div className="space-y-3 bg-surface-2/60 px-4 py-3">
                                     {(latest.outputRedacted || latest.error) && (
                                       <p className="font-mono-code whitespace-pre-wrap break-words text-xs leading-relaxed text-fg">
                                         {latest.error ? `错误：${latest.error}\n` : ''}
@@ -1958,7 +2172,7 @@ export default function WorkflowsView({
                                       </p>
                                     )}
                                     {previewClusters.length > 0 && (
-                                      <div className="divide-y divide-line rounded-md border border-line bg-surface">
+                                      <div className="divide-y divide-line/70 overflow-hidden rounded-md bg-surface">
                                         {previewClusters.map((c) => (
                                           <button
                                             key={c.id}
@@ -1966,9 +2180,9 @@ export default function WorkflowsView({
                                             onClick={() => setSubTab('clusters')}
                                             className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition hover:bg-bg"
                                           >
-                                            <span className={`inline-flex h-5 shrink-0 items-center rounded px-1.5 text-caption font-semibold ${severityBadgeCls(c.severity)}`}>
+                                            <Badge tone={severityBadgeTone(c.severity)}>
                                               {severityLabel(c.severity)}
-                                            </span>
+                                            </Badge>
                                             <span className="font-mono-code shrink-0 text-xs font-semibold text-accent-fg">
                                               ×{c.count}
                                             </span>
@@ -2026,9 +2240,9 @@ export default function WorkflowsView({
                                                 <span className="font-semibold text-fg-2">
                                                   {sr.attempt === 1 ? '第 1 次尝试' : `第 ${sr.attempt - 1} 次重试`}
                                                 </span>
-                                                <span className={`inline-flex h-5 items-center rounded px-1.5 font-semibold ${ast.cls}`}>
+                                                <Badge tone={statusBadgeTone(sr.status)}>
                                                   {ast.label}
-                                                </span>
+                                                </Badge>
                                               </div>
                                               <span className="font-mono-code text-fg-3">
                                                 {formatDateTime(sr.startedAt)}
@@ -2094,11 +2308,11 @@ export default function WorkflowsView({
                             className={`inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2.5 text-xs font-semibold transition ${
                               clusterDiffMode === 'spikes'
                                 ? 'border-warning-solid bg-warning-solid text-white'
-                                : 'border-warning-border bg-warning-soft text-warning-fg hover:bg-warning-soft'
+                                : 'border-warning-border bg-warning-soft text-warning-fg dv-soft-warning-hover'
                             }`}
                           >
                             <TrendingUp className="h-3.5 w-3.5" />
-                            激增 {spikeCount} 条
+                            <span>激增 {spikeCount} 条</span>
                           </button>
                         )}
                         {resolvedCount > 0 && (
@@ -2112,11 +2326,11 @@ export default function WorkflowsView({
                             className={`inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2.5 text-xs font-semibold transition ${
                               clusterDiffMode === 'resolved'
                                 ? 'border-success-solid bg-success-solid text-white'
-                                : 'border-success-border bg-success-soft text-success-fg hover:bg-success-soft'
+                                : 'border-success-border bg-success-soft text-success-fg dv-soft-success-hover'
                             }`}
                           >
                             <CheckCircle2 className="h-3.5 w-3.5" />
-                            已恢复 {resolvedCount} 条
+                            <span>已恢复 {resolvedCount} 条</span>
                           </button>
                         )}
                       </>
@@ -2127,19 +2341,19 @@ export default function WorkflowsView({
                           type="button"
                           disabled={analyzingTarget !== null}
                           onClick={() => void handleAnalyze()}
-                          className="dv-btn-tint"
+                          className="dv-btn-tint h-8"
                         >
                           {analyzingTarget === '__run__' ? (
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
                           ) : (
                             <Sparkles className="h-3.5 w-3.5" />
                           )}
-                          {analyzingTarget === '__run__' ? 'AI 解读中…' : 'AI 解读'}
+                          <span>{analyzingTarget === '__run__' ? 'AI 解读中…' : 'AI 解读'}</span>
                         </button>
                       )}
-                      <button type="button" onClick={() => void copyClusterReport()} className="dv-btn-secondary">
+                      <button type="button" onClick={() => void copyClusterReport()} className="dv-btn-secondary h-8">
                         <Copy className="h-3.5 w-3.5 text-accent-fg" />
-                        复制脱敏报告
+                        <span>复制脱敏报告</span>
                       </button>
                     </div>
                   </div>
@@ -2149,11 +2363,19 @@ export default function WorkflowsView({
                       <span className="font-mono-code text-fg-2">
                         {formatDateTime(runDetail.run.startedAt)} · {formatRunParamsLabel(runDetail.run.paramsJson)}
                       </span>
+                      {runDetail.snapshot && (
+                        <span className="inline-flex items-center gap-1.5">
+                          <Badge tone={currentSnapAlign.tone}>
+                            {currentSnapAlign.label}
+                          </Badge>
+                          <span className="font-mono-code text-fg-2">
+                            {runDetail.snapshot.branch} @ {runDetail.snapshot.headSha.slice(0, 7)}
+                          </span>
+                        </span>
+                      )}
                       {runs.length > 0 && runDetail.run.id !== runs[0].id && (
                         <span className="inline-flex items-center gap-2">
-                          <span className="rounded bg-warning-soft px-1.5 py-0.5 text-caption font-semibold text-warning-fg">
-                            历史运行
-                          </span>
+                          <Badge tone="warning">历史运行</Badge>
                           <button
                             type="button"
                             onClick={() => setSelectedRunId(runs[0].id)}
@@ -2165,9 +2387,27 @@ export default function WorkflowsView({
                       )}
                       {activeIssueCount === 0 && activeRunClusters.length > 0 && (
                         <span className="text-fg-3">
-                          本次未命中 ERR/WARN（仅 INFO 模板）；如需追溯更早报错，可调大右上角行数或时间窗重跑。
+                          本次未命中 ERR/WARN（仅 INFO 模板）；如需追溯更早报错，可调大上方行数或时间窗重跑。
                         </span>
                       )}
+                    </div>
+                  )}
+                  {!isCrossRunSearch && runDetail?.snapshot?.meta?.mismatch && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning-border bg-warning-soft px-3.5 py-2 text-xs text-warning-fg">
+                      <span className="inline-flex min-w-0 flex-1 items-start gap-2 leading-5">
+                        <AlertTriangle className="mt-1 h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          {runDetail.snapshot.meta.warnings?.[0] ||
+                            '当前代码快照分支与目标容器环境可能不一致，排查堆栈源码前建议先绑定线上生产分支。'}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={openEditSelected}
+                        className="inline-flex h-6 shrink-0 items-center rounded-sm border border-warning-border bg-surface px-2.5 text-xs font-semibold text-fg transition hover:border-accent-border hover:text-accent-fg"
+                      >
+                        绑定线上分支
+                      </button>
                     </div>
                   )}
 
@@ -2236,38 +2476,37 @@ export default function WorkflowsView({
                             key={c.id}
                             className={`dv-card p-4 ${isResolved ? 'border-success-border bg-surface-2' : ''}`}
                           >
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className={`inline-flex h-5 items-center rounded px-1.5 text-xs font-semibold ${severityBadgeCls(c.severity)}`}>
-                                {severityLabel(c.severity)}
-                              </span>
-                              {db && (
-                                <span className={`inline-flex h-5 items-center rounded border px-1.5 text-xs font-semibold ${db.cls}`}>
-                                  {db.label}
-                                </span>
-                              )}
-                              {c.isSpike && typeof c.spikeRatio === 'number' && c.spikeRatio > 0 && (
-                                <span
-                                  title={`基线均值 ${c.baselineCount ?? '-'} 次 · 上次 ${c.prevCount ?? '-'} 次 · 当前 ${c.count} 次`}
-                                  className="inline-flex h-5 items-center gap-1 rounded border border-warning-border bg-warning-soft px-1.5 text-xs font-semibold text-warning-fg"
-                                >
-                                  <TrendingUp className="h-3 w-3 shrink-0" />
-                                  激增 {c.spikeRatio}×
-                                </span>
-                              )}
-                              <span className="font-mono-code inline-flex h-5 items-center rounded bg-accent-soft px-1.5 text-xs font-semibold text-accent-fg">
-                                {isResolved ? `上次 ×${c.count}` : `×${c.count}`}
-                              </span>
-                              {isCrossRunSearch && (
-                                <span className="font-mono-code inline-flex h-5 items-center rounded bg-sunken px-1.5 text-xs text-fg-2">
-                                  运行 {c.runId.length > 10 ? c.runId.slice(-6) : c.runId} · {formatDateTime(c.lastSeen || c.firstSeen)}
-                                </span>
-                              )}
-                              {c.logger && (
-                                <span title={c.logger} className="font-mono-code max-w-[260px] truncate text-xs text-fg-3">
-                                  {c.logger}
-                                </span>
-                              )}
-                              <div className="ml-auto flex items-center gap-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                                <Badge tone={severityBadgeTone(c.severity)}>
+                                  {severityLabel(c.severity)}
+                                </Badge>
+                                {db && <Badge tone={db.tone}>{db.label}</Badge>}
+                                {c.isSpike && typeof c.spikeRatio === 'number' && c.spikeRatio > 0 && (
+                                  <span
+                                    title={`基线均值 ${c.baselineCount ?? '-'} 次 · 上次 ${c.prevCount ?? '-'} 次 · 当前 ${c.count} 次`}
+                                  >
+                                    <Badge tone="warning" mono>
+                                      <TrendingUp className="mr-1 h-3 w-3 shrink-0" />
+                                      激增 {c.spikeRatio}×
+                                    </Badge>
+                                  </span>
+                                )}
+                                <Badge tone="accent" mono>
+                                  {isResolved ? `上次 ×${c.count}` : `×${c.count}`}
+                                </Badge>
+                                {isCrossRunSearch && (
+                                  <Badge tone="neutral" mono>
+                                    运行 {c.runId.length > 10 ? c.runId.slice(-6) : c.runId} · {formatDateTime(c.lastSeen || c.firstSeen)}
+                                  </Badge>
+                                )}
+                                {c.logger && (
+                                  <span title={c.logger} className="font-mono-code min-w-[140px] flex-1 truncate text-xs text-fg-3">
+                                    {c.logger}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1.5">
                                 {!isCrossRunSearch && isResolved && c.runId && (
                                   <button
                                     type="button"
@@ -2277,7 +2516,7 @@ export default function WorkflowsView({
                                       setSelectedRunId(c.runId);
                                     }}
                                     title="跳转到出现该告警的上次运行记录"
-                                    className="inline-flex h-6 items-center gap-1 rounded-sm border border-success-border bg-success-soft px-2 text-xs font-medium text-success-fg transition hover:bg-success-soft"
+                                    className="inline-flex h-6 items-center gap-1 rounded-sm border border-success-border bg-success-soft px-2 text-xs font-medium text-success-fg transition dv-soft-success-hover"
                                   >
                                     <span>查看原运行</span>
                                     <ArrowRight className="h-3 w-3" />
@@ -2288,14 +2527,14 @@ export default function WorkflowsView({
                                     type="button"
                                     disabled={analyzingTarget !== null}
                                     onClick={() => void handleAnalyze(c.id)}
-                                    className="inline-flex h-6 items-center gap-1 rounded-sm border border-accent-border bg-accent-soft px-2 text-xs font-medium text-accent-fg transition hover:bg-accent-soft disabled:opacity-50"
+                                    className="inline-flex h-6 items-center gap-1 rounded-sm border border-accent-border bg-accent-soft px-2 text-xs font-medium text-accent-fg transition dv-soft-accent-hover disabled:opacity-50"
                                   >
                                     {analyzingTarget === c.id ? (
                                       <Loader2 className="h-3 w-3 animate-spin" />
                                     ) : (
                                       <Sparkles className="h-3 w-3" />
                                     )}
-                                    {analyses.some((a) => a.clusterId === c.id) ? '查看对话' : 'AI 分析'}
+                                    <span>{analyses.some((a) => a.clusterId === c.id) ? '查看对话' : 'AI 分析'}</span>
                                   </button>
                                 )}
                                 {c.traceId && (
@@ -2314,6 +2553,35 @@ export default function WorkflowsView({
                             <div className="font-mono-code mt-2 break-words text-sm font-semibold text-fg">
                               {clusterHeadline(c)}
                             </div>
+                            {selectedWf.repoPath && (() => {
+                              const sourceRefs = extractClusterSourceRefs(c);
+                              if (sourceRefs.length === 0) return null;
+                              const targetRunId = isCrossRunSearch ? c.runId : runDetail?.run.id;
+                              return (
+                                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                                  {sourceRefs.map((sr) => (
+                                    <button
+                                      key={sr.key}
+                                      type="button"
+                                      title="从快照锚定的精确 Git Commit 只读预览源码，并支持一键打开 IDEA / VS Code"
+                                      onClick={() =>
+                                        setSourceTarget({
+                                          workflowId: selectedWf.id,
+                                          runId: targetRunId,
+                                          hint: sr.hint,
+                                          line: sr.line,
+                                          title: sr.label,
+                                        })
+                                      }
+                                      className="font-mono-code inline-flex h-6 items-center gap-1 rounded-sm border border-line bg-surface-2 px-2 text-xs text-fg-2 transition hover:border-accent-border hover:bg-accent-soft hover:text-accent-fg"
+                                    >
+                                      <Code2 className="h-3 w-3 shrink-0 text-accent-fg" />
+                                      <span>{sr.kind === 'stack' ? sr.label : `源码 · ${sr.label}`}</span>
+                                    </button>
+                                  ))}
+                                </div>
+                              );
+                            })()}
                             <pre className="font-mono-code mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md border border-line bg-bg p-2.5 text-xs text-fg-2">
                               {c.sampleRedacted}
                             </pre>
@@ -2339,9 +2607,9 @@ export default function WorkflowsView({
                           <FolderGit2 className="h-3.5 w-3.5 text-accent-fg" />
                           <span>Worktree 隔离管理（按需展开）</span>
                           {worktrees.length > 0 && (
-                            <span className="font-mono-code rounded bg-sunken px-1.5 py-0.5 text-xs text-fg-3">
+                            <Badge tone="neutral" mono>
                               {worktrees.length}
-                            </span>
+                            </Badge>
                           )}
                         </span>
                         {worktreesOpen ? <ChevronDown className="h-3.5 w-3.5 text-fg-3" /> : <ChevronRight className="h-3.5 w-3.5 text-fg-3" />}
@@ -2367,19 +2635,19 @@ export default function WorkflowsView({
                             <button
                               type="submit"
                               disabled={wtMutating}
-                              className="dv-btn-primary shrink-0"
+                              className="dv-btn-primary h-8 shrink-0"
                             >
                               {wtMutating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
-                              创建 Worktree
+                              <span>创建 Worktree</span>
                             </button>
                             <button
                               type="button"
                               disabled={wtLoading}
                               onClick={() => void loadWorktrees()}
-                              className="dv-btn-secondary shrink-0"
+                              className="dv-btn-secondary h-8 shrink-0"
                             >
                               <RefreshCw className={`h-3.5 w-3.5 ${wtLoading ? 'animate-spin' : ''}`} />
-                              刷新
+                              <span>刷新</span>
                             </button>
                           </form>
                           {wtError && <InlineAlert message={wtError} />}
@@ -2417,32 +2685,22 @@ export default function WorkflowsView({
                                         <span className="font-mono-code shrink-0 text-xs text-fg-3">
                                           {wt.headSha.slice(0, 7)}
                                         </span>
-                                        {isPrimary && (
-                                          <span className="inline-flex h-5 shrink-0 items-center rounded-sm bg-accent-soft px-1.5 text-xs font-semibold leading-none text-accent-fg">
-                                            主仓库
-                                          </span>
-                                        )}
-                                        <span
-                                          className={`inline-flex h-5 shrink-0 items-center rounded px-1.5 text-xs font-semibold ${
-                                            wt.dirty ? 'bg-warning-soft text-warning-fg' : 'bg-success-soft text-success-fg'
-                                          }`}
-                                        >
+                                        {isPrimary && <Badge tone="accent">主仓库</Badge>}
+                                        <Badge tone={wt.dirty ? 'warning' : 'success'}>
                                           {wt.dirty ? '有未提交改动' : '干净'}
-                                        </span>
+                                        </Badge>
                                       </div>
                                       <div className="mt-0.5 flex items-center gap-1.5">
                                         <span className="font-mono-code truncate text-xs text-fg-3">
                                           {wt.path}
                                         </span>
-                                        <button
-                                          type="button"
-                                          title="复制路径"
-                                          aria-label={`复制路径 ${wt.path}`}
-                                          onClick={() => void copyWithNotify(wt.path, '已复制 Worktree 路径', onNotify)}
-                                          className="rounded p-0.5 text-fg-3 transition hover:bg-accent-soft hover:text-accent-fg"
-                                        >
-                                          <Copy className="h-3 w-3" />
-                                        </button>
+                                        <CopyIconButton
+                                          value={wt.path}
+                                          label="Worktree 路径"
+                                          toastText="已复制 Worktree 路径"
+                                          onNotify={onNotify}
+                                          size="xs"
+                                        />
                                       </div>
                                     </div>
                                     <button
@@ -2470,10 +2728,12 @@ export default function WorkflowsView({
                       暂无代码快照，请确认已填写本地仓库路径并运行一次工作流
                     </div>
                   ) : (
-                    snapshots.map((sn) => (
+                    snapshots.map((sn) => {
+                      const snAlign = describeSnapshotAlignment(sn);
+                      return (
                       <div key={sn.id} className="dv-card p-4">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex min-w-0 flex-1 items-center gap-2">
+                          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                             <GitBranch className="h-4 w-4 shrink-0 text-accent-fg" />
                             <span
                               title={`${sn.branch} @ ${sn.headSha}`}
@@ -2481,18 +2741,57 @@ export default function WorkflowsView({
                             >
                               {sn.branch} @ {sn.headSha.slice(0, 7)}
                             </span>
-                            <span
-                              className={`inline-flex h-5 shrink-0 items-center rounded px-1.5 text-xs font-semibold ${
-                                sn.dirtyCount > 0 ? 'bg-warning-soft text-warning-fg' : 'bg-success-soft text-success-fg'
-                              }`}
-                            >
-                              未提交 {sn.dirtyCount}
-                            </span>
+                            <Badge tone={snAlign.tone}>{snAlign.label}</Badge>
+                            <Badge tone={sn.dirtyCount > 0 ? 'warning' : 'success'}>
+                              {sn.dirtyCount > 0 ? `本地未提交 ${sn.dirtyCount}` : '工作区干净'}
+                            </Badge>
                           </div>
                           <span className="font-mono-code text-xs text-fg-3">
                             {formatDateTime(sn.createdAt)}
                           </span>
                         </div>
+                        {(sn.meta?.containerEnv ||
+                          sn.meta?.imageCreatedAt ||
+                          (sn.meta?.localBranch && sn.meta.localBranch !== sn.branch)) && (
+                          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-fg-3">
+                            {sn.meta?.containerEnv && (
+                              <span>
+                                容器环境：<code className="font-mono-code text-fg-2">{sn.meta.containerEnv}</code>
+                              </span>
+                            )}
+                            {sn.meta?.imageCreatedAt && (
+                              <span>
+                                镜像构建：<code className="font-mono-code text-fg-2">{formatDateTime(sn.meta.imageCreatedAt)}</code>
+                              </span>
+                            )}
+                            {sn.meta?.commitCreatedAt && (
+                              <span>
+                                快照提交：<code className="font-mono-code text-fg-2">{formatDateTime(sn.meta.commitCreatedAt)}</code>
+                              </span>
+                            )}
+                            {sn.meta?.localBranch && sn.meta.localBranch !== sn.branch && (
+                              <span>
+                                本地检出：<code className="font-mono-code text-fg-2">{sn.meta.localBranch}</code>
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        {sn.meta?.warnings && sn.meta.warnings.length > 0 && (
+                          <div
+                            className={`mt-2.5 space-y-1 rounded-md border px-3 py-2 text-xs ${
+                              sn.meta.mismatch
+                                ? 'border-warning-border bg-warning-soft text-warning-fg'
+                                : 'border-line bg-surface-2 text-fg-2'
+                            }`}
+                          >
+                            {sn.meta.warnings.map((w, wIdx) => (
+                              <div key={wIdx} className="flex items-start gap-1.5 leading-5">
+                                {sn.meta?.mismatch && <AlertTriangle className="mt-1 h-3.5 w-3.5 shrink-0" />}
+                                <span>{w}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                         {sn.commits.length > 0 && (
                           <div className="mt-2.5 divide-y divide-line rounded-md border border-line">
                             {sn.commits.map((cm) => (
@@ -2515,7 +2814,8 @@ export default function WorkflowsView({
                           </pre>
                         )}
                       </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               )}
@@ -2524,6 +2824,13 @@ export default function WorkflowsView({
           </>
         )}
       </main>
+
+      <SourcePreviewModal
+        target={sourceTarget}
+        snapshot={runDetail?.snapshot}
+        onClose={() => setSourceTarget(null)}
+        onNotify={onNotify}
+      />
 
       <WorkflowModal
         open={modalOpen}

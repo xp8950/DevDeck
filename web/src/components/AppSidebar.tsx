@@ -184,7 +184,7 @@ export default function AppSidebar({
             onClick={onToggleTerminal}
             className={`group relative flex h-8 w-full items-center justify-center rounded-md transition ${
               terminalOpen
-                ? 'bg-surface text-fg shadow-xs ring-1 ring-inset ring-line'
+                ? 'dv-sidebar-active text-fg'
                 : 'text-fg-2 hover:bg-surface-2 hover:text-fg'
             }`}
           >
@@ -215,15 +215,15 @@ export default function AppSidebar({
             title="打开 / 收起宿主机 SSH 终端 (Ctrl+`)"
             aria-label="打开或收起宿主机 SSH 终端"
             onClick={onToggleTerminal}
-            className={`group flex h-9 min-w-0 flex-1 items-center gap-2.5 rounded-md px-3 text-sm transition ${
+            className={`group flex h-8 min-w-0 flex-1 items-center gap-2.5 rounded-md px-2.5 text-sm transition ${
               terminalOpen
                 ? 'dv-sidebar-active font-semibold text-fg'
                 : 'font-medium text-fg-2 hover:bg-surface-2 hover:text-fg'
             }`}
           >
             <Terminal
-              className={`h-[18px] w-[18px] shrink-0 transition-transform ${
-                terminalOpen ? 'text-fg' : 'text-fg-3 group-hover:scale-[1.06] group-hover:text-fg'
+              className={`h-4 w-4 shrink-0 transition-transform ${
+                terminalOpen ? 'text-accent-fg' : 'text-fg-3 group-hover:scale-[1.06] group-hover:text-fg'
               }`}
             />
             <span className="min-w-0 flex-1 truncate text-left">SSH 终端</span>

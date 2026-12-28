@@ -24,18 +24,18 @@ export default function InlineAlert({
   return (
     <div
       role={tone === 'success' ? 'status' : 'alert'}
-      className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${toneCls} ${
+      className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-left text-xs leading-5 ${toneCls} ${
         mono ? 'font-mono-code' : ''
       } ${preWrap ? 'whitespace-pre-wrap' : ''} ${className}`}
     >
       {tone === 'success' ? (
-        <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        <CheckCircle2 className="mt-1 h-3.5 w-3.5 shrink-0" />
       ) : tone === 'warning' ? (
-        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        <AlertTriangle className="mt-1 h-3.5 w-3.5 shrink-0" />
       ) : (
-        <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        <XCircle className="mt-1 h-3.5 w-3.5 shrink-0" />
       )}
-      <span className={mono ? 'break-all' : 'break-words'}>{message}</span>
+      <span className={`min-w-0 ${mono ? 'break-all' : 'break-words'}`}>{message}</span>
     </div>
   );
 }
