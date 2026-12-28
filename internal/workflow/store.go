@@ -353,22 +353,89 @@ func (s *Service) DeleteWorkflow(ctx context.Context, id string) error {
 	return nil
 }
 
-const workflowSelectSQL = `
-	SELECT w.id, w.name, w.project_kind, w.repo_path, w.server_id, w.container_name, w.definition_json, w.created_at, w.updated_at,
-	       COALESCE(lr.status, ''), COALESCE(lr.started_at, ''),
-	       COALESCE(lc.cluster_cnt, 0), COALESCE(lc.err_cnt, 0), COALESCE(lc.warn_cnt, 0)
-	FROM workflows w
-	LEFT JOIN workflow_runs lr ON lr.rowid = (
-		SELECT r.rowid FROM workflow_runs r WHERE r.workflow_id = w.id ORDER BY r.started_at DESC, r.rowid DESC LIMIT 1
+const workflowListSQL = `
+	WITH target_wf AS (
+		SELECT w.rowid AS w_rowid, w.id, w.name, w.project_kind, w.repo_path, w.server_id, w.container_name,
+		       w.definition_json, w.created_at, w.updated_at,
+		       lr.id AS last_run_id, COALESCE(lr.status, '') AS last_run_status, COALESCE(lr.started_at, '') AS last_run_at
+		FROM workflows w
+		LEFT JOIN workflow_runs lr ON lr.rowid = (
+			SELECT r.rowid FROM workflow_runs r WHERE r.workflow_id = w.id ORDER BY r.started_at DESC, r.rowid DESC LIMIT 1
+		)
 	)
+	SELECT tw.id, tw.name, tw.project_kind, tw.repo_path, tw.server_id, tw.container_name,
+	       tw.definition_json, tw.created_at, tw.updated_at, tw.last_run_status, tw.last_run_at,
+	       COALESCE(ec.cluster_cnt, 0), COALESCE(ec.err_cnt, 0), COALESCE(ec.warn_cnt, 0)
+	FROM target_wf tw
 	LEFT JOIN (
 		SELECT run_id,
 		       COUNT(*) AS cluster_cnt,
 		       SUM(CASE WHEN severity = 'ERR' THEN 1 ELSE 0 END) AS err_cnt,
 		       SUM(CASE WHEN severity = 'WARN' THEN 1 ELSE 0 END) AS warn_cnt
 		FROM error_clusters
+		WHERE run_id IN (SELECT last_run_id FROM target_wf WHERE last_run_id IS NOT NULL)
 		GROUP BY run_id
-	) lc ON lc.run_id = lr.id`
+	) ec ON ec.run_id = tw.last_run_id
+	ORDER BY tw.updated_at DESC, tw.w_rowid DESC`
+
+const workflowSelectByIDSQL = `
+	WITH target_wf AS (
+		SELECT w.id, w.name, w.project_kind, w.repo_path, w.server_id, w.container_name,
+		       w.definition_json, w.created_at, w.updated_at,
+		       lr.id AS last_run_id, COALESCE(lr.status, '') AS last_run_status, COALESCE(lr.started_at, '') AS last_run_at
+		FROM workflows w
+		LEFT JOIN workflow_runs lr ON lr.rowid = (
+			SELECT r.rowid FROM workflow_runs r WHERE r.workflow_id = w.id ORDER BY r.started_at DESC, r.rowid DESC LIMIT 1
+		)
+		WHERE w.id = ?
+	)
+	SELECT tw.id, tw.name, tw.project_kind, tw.repo_path, tw.server_id, tw.container_name,
+	       tw.definition_json, tw.created_at, tw.updated_at, tw.last_run_status, tw.last_run_at,
+	       COALESCE(ec.cluster_cnt, 0), COALESCE(ec.err_cnt, 0), COALESCE(ec.warn_cnt, 0)
+	FROM target_wf tw
+	LEFT JOIN (
+		SELECT run_id,
+		       COUNT(*) AS cluster_cnt,
+		       SUM(CASE WHEN severity = 'ERR' THEN 1 ELSE 0 END) AS err_cnt,
+		       SUM(CASE WHEN severity = 'WARN' THEN 1 ELSE 0 END) AS warn_cnt
+		FROM error_clusters
+		WHERE run_id IN (SELECT last_run_id FROM target_wf WHERE last_run_id IS NOT NULL)
+		GROUP BY run_id
+	) ec ON ec.run_id = tw.last_run_id`
+
+const workflowScheduleSQL = `
+	SELECT w.id, w.name, w.project_kind, w.repo_path, w.server_id, w.container_name,
+	       w.definition_json, w.created_at, w.updated_at,
+	       COALESCE(lr.status, ''), COALESCE(lr.started_at, ''), 0, 0, 0
+	FROM workflows w
+	LEFT JOIN workflow_runs lr ON lr.rowid = (
+		SELECT r.rowid FROM workflow_runs r WHERE r.workflow_id = w.id ORDER BY r.started_at DESC, r.rowid DESC LIMIT 1
+	)
+	ORDER BY w.updated_at DESC, w.rowid DESC`
+
+const listRunsSQL = `
+	WITH recent_runs AS (
+		SELECT r.rowid AS r_rowid, r.id, r.workflow_id, r.trigger, r.status, r.params_json,
+		       COALESCE(r.snapshot_id, '') AS snapshot_id, r.error, r.started_at, COALESCE(r.finished_at, '') AS finished_at
+		FROM workflow_runs r
+		WHERE r.workflow_id = ?
+		ORDER BY r.started_at DESC, r.rowid DESC
+		LIMIT ?
+	)
+	SELECT rr.id, rr.workflow_id, rr.trigger, rr.status, rr.params_json, rr.snapshot_id, rr.error, rr.started_at, rr.finished_at,
+	       COALESCE(ec.cluster_cnt, 0), COALESCE(ec.err_cnt, 0), COALESCE(ec.warn_cnt, 0), COALESCE(ec.info_cnt, 0)
+	FROM recent_runs rr
+	LEFT JOIN (
+		SELECT run_id,
+		       COUNT(*) AS cluster_cnt,
+		       SUM(CASE WHEN severity = 'ERR' THEN 1 ELSE 0 END) AS err_cnt,
+		       SUM(CASE WHEN severity = 'WARN' THEN 1 ELSE 0 END) AS warn_cnt,
+		       SUM(CASE WHEN severity = 'INFO' THEN 1 ELSE 0 END) AS info_cnt
+		FROM error_clusters
+		WHERE run_id IN (SELECT id FROM recent_runs)
+		GROUP BY run_id
+	) ec ON ec.run_id = rr.id
+	ORDER BY rr.started_at DESC, rr.r_rowid DESC`
 
 func scanWorkflow(sc rowScanner) (Workflow, error) {
 	var wf Workflow
@@ -399,7 +466,7 @@ func scanWorkflow(sc rowScanner) (Workflow, error) {
 
 // GetWorkflow 按 ID 加载单个工作流模板。
 func (s *Service) GetWorkflow(ctx context.Context, id string) (Workflow, error) {
-	wf, err := scanWorkflow(s.db.ReadDB().QueryRowContext(ctx, workflowSelectSQL+` WHERE w.id = ?`, id))
+	wf, err := scanWorkflow(s.db.ReadDB().QueryRowContext(ctx, workflowSelectByIDSQL, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Workflow{}, ErrNotFound
 	}
@@ -411,7 +478,16 @@ func (s *Service) GetWorkflow(ctx context.Context, id string) (Workflow, error) 
 
 // ListWorkflows 返回所有主机下的全部工作流。
 func (s *Service) ListWorkflows(ctx context.Context) ([]Workflow, error) {
-	rows, err := s.db.ReadDB().QueryContext(ctx, workflowSelectSQL+` ORDER BY w.updated_at DESC, w.rowid DESC`)
+	return s.queryWorkflows(ctx, workflowListSQL)
+}
+
+// listScheduleWorkflows 仅供后台定时调度使用，跳过 error_clusters 聚合统计以降低周期性查询开销。
+func (s *Service) listScheduleWorkflows(ctx context.Context) ([]Workflow, error) {
+	return s.queryWorkflows(ctx, workflowScheduleSQL)
+}
+
+func (s *Service) queryWorkflows(ctx context.Context, querySQL string) ([]Workflow, error) {
+	rows, err := s.db.ReadDB().QueryContext(ctx, querySQL)
 	if err != nil {
 		return nil, err
 	}
@@ -433,23 +509,7 @@ func (s *Service) ListRuns(ctx context.Context, workflowID string, limit int) ([
 	if limit <= 0 || limit > 100 {
 		limit = 30
 	}
-	rows, err := s.db.ReadDB().QueryContext(ctx, `
-		SELECT r.id, r.workflow_id, r.trigger, r.status, r.params_json, COALESCE(r.snapshot_id, ''), r.error, r.started_at, COALESCE(r.finished_at, ''),
-		       COALESCE(ec.cluster_cnt, 0), COALESCE(ec.err_cnt, 0), COALESCE(ec.warn_cnt, 0), COALESCE(ec.info_cnt, 0)
-		FROM workflow_runs r
-		LEFT JOIN (
-			SELECT run_id,
-			       COUNT(*) AS cluster_cnt,
-			       SUM(CASE WHEN severity = 'ERR' THEN 1 ELSE 0 END) AS err_cnt,
-			       SUM(CASE WHEN severity = 'WARN' THEN 1 ELSE 0 END) AS warn_cnt,
-			       SUM(CASE WHEN severity = 'INFO' THEN 1 ELSE 0 END) AS info_cnt
-			FROM error_clusters
-			GROUP BY run_id
-		) ec ON ec.run_id = r.id
-		WHERE r.workflow_id = ?
-		ORDER BY r.started_at DESC, r.rowid DESC
-		LIMIT ?
-	`, workflowID, limit)
+	rows, err := s.db.ReadDB().QueryContext(ctx, listRunsSQL, workflowID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -537,22 +597,11 @@ func (s *Service) GetRunDetail(ctx context.Context, runID string) (RunDetail, er
 	var r WorkflowRun
 	var curRowID int64
 	err = tx.QueryRowContext(ctx, `
-		SELECT r.rowid, r.id, r.workflow_id, r.trigger, r.status, r.params_json, COALESCE(r.snapshot_id, ''), r.error, r.started_at, COALESCE(r.finished_at, ''),
-		       COALESCE(ec.cluster_cnt, 0), COALESCE(ec.err_cnt, 0), COALESCE(ec.warn_cnt, 0), COALESCE(ec.info_cnt, 0)
+		SELECT r.rowid, r.id, r.workflow_id, r.trigger, r.status, r.params_json, COALESCE(r.snapshot_id, ''), r.error, r.started_at, COALESCE(r.finished_at, '')
 		FROM workflow_runs r
-		LEFT JOIN (
-			SELECT run_id,
-			       COUNT(*) AS cluster_cnt,
-			       SUM(CASE WHEN severity = 'ERR' THEN 1 ELSE 0 END) AS err_cnt,
-			       SUM(CASE WHEN severity = 'WARN' THEN 1 ELSE 0 END) AS warn_cnt,
-			       SUM(CASE WHEN severity = 'INFO' THEN 1 ELSE 0 END) AS info_cnt
-			FROM error_clusters
-			GROUP BY run_id
-		) ec ON ec.run_id = r.id
 		WHERE r.id = ?
 	`, runID).Scan(
 		&curRowID, &r.ID, &r.WorkflowID, &r.Trigger, &r.Status, &r.ParamsJSON, &r.SnapshotID, &r.Error, &r.StartedAt, &r.FinishedAt,
-		&r.ClusterCount, &r.ErrCount, &r.WarnCount, &r.InfoCount,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RunDetail{}, ErrNotFound
@@ -612,6 +661,20 @@ func (s *Service) GetRunDetail(ctx context.Context, runID string) (RunDetail, er
 	clusters, err := getRunClustersWithDiffTx(ctx, tx, r.WorkflowID, r.ID, r.StartedAt, curRowID)
 	if err != nil {
 		return RunDetail{}, err
+	}
+	for _, c := range clusters {
+		if c.DiffStatus == "resolved" {
+			continue
+		}
+		r.ClusterCount++
+		switch c.Severity {
+		case "ERR":
+			r.ErrCount++
+		case "WARN":
+			r.WarnCount++
+		case "INFO":
+			r.InfoCount++
+		}
 	}
 
 	return RunDetail{Run: r, Steps: steps, Snapshot: snap, Clusters: clusters}, nil

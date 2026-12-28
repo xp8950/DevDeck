@@ -147,7 +147,7 @@ export default function ConfirmDialog({ state, onClose }: Props) {
             <X className="h-4 w-4" />
           </button>
         </div>
-        <AgentGateBadge danger={state.danger} holdToConfirm={state.holdToConfirm} />
+        {state.holdToConfirm && <AgentGateBadge />}
         <div className="max-h-[55vh] overflow-y-auto px-5 py-4 text-sm leading-6 text-fg-2">
           <div className="whitespace-pre-line break-words">{state.message}</div>
         </div>

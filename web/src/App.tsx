@@ -352,12 +352,12 @@ export default function App() {
     setModule(m);
   };
 
-  const openContainer = (cid: string, targetTab: Tab = 'logs') => {
+  const openContainer = useCallback((cid: string, targetTab: Tab = 'logs') => {
     setNavState((s) => (s.intent ? { intent: undefined, tick: s.tick + 1 } : s));
     setSelectedId(cid);
     setTab(targetTab);
     setModule('containers');
-  };
+  }, []);
 
   const toggleHostTerminal = useCallback(() => {
     setTermEverOpened(true);

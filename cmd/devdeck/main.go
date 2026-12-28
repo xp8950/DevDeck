@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"syscall"
@@ -120,6 +121,11 @@ func run(mcpStdioFlag *bool) error {
 	if *showVersion {
 		fmt.Printf("%s v%s (build %s)\n", buildinfo.AppName, buildinfo.Version, buildinfo.BuildTime)
 		return nil
+	}
+
+	// 为桌面进程设置 Go 内存软上限，促使闲置堆内存更积极地回收归还给系统。
+	if strings.TrimSpace(os.Getenv("GOMEMLIMIT")) == "" {
+		debug.SetMemoryLimit(512 << 20)
 	}
 
 	if *mcpStdio {

@@ -108,21 +108,32 @@ export default function ImagesView({
     }
   };
 
+  const isDanglingImage = (im: ImageSummary) =>
+    im.dangling || !im.repoTags?.length || im.repoTags.every((t) => t === '<none>:<none>');
+
   const handleDelete = async (im: ImageSummary) => {
     if (deletingId) return;
     const targetServer = serverId;
     const reqSeq = serverSeqRef.current;
-    const label = im.repoTags?.[0] || im.shortId;
-    const ok = await onConfirm('删除镜像', `确定删除镜像「${label}」吗？`, {
-      confirmLabel: '删除',
-      danger: true,
-    });
+    const dangling = isDanglingImage(im);
+    const label = dangling ? im.shortId : im.repoTags[0];
+    const sizeText = formatBytes(im.size);
+    const ok = await onConfirm(
+      dangling ? '删除悬空镜像' : '删除镜像',
+      dangling
+        ? `确定删除未被引用的悬空镜像 ${im.shortId}（${sizeText}）吗？`
+        : `确定删除「${label}」（${sizeText}）吗？`,
+      {
+        confirmLabel: '删除',
+        danger: true,
+      },
+    );
     if (!ok || activeServerRef.current !== targetServer || serverSeqRef.current !== reqSeq) return;
     setDeletingId(im.id);
     try {
       await api.removeImage(targetServer, im.id, false);
       if (activeServerRef.current !== targetServer || serverSeqRef.current !== reqSeq) return;
-      onNotify(true, `已删除镜像 ${label}`);
+      onNotify(true, dangling ? `已删除悬空镜像 ${im.shortId}` : `已删除镜像 ${label}`);
       await reload(targetServer);
     } catch (err) {
       if (activeServerRef.current !== targetServer || serverSeqRef.current !== reqSeq) return;
@@ -142,7 +153,7 @@ export default function ImagesView({
       setDeletingId(null);
       const forceOk = await onConfirm(
         '强制移除多标签镜像',
-        `镜像「${label}」同时关联了多个标签（当前未被容器使用），确定一并强制移除全部标签吗？`,
+        `「${label}」同时关联了多个标签（当前未被容器使用），确定一并强制移除全部标签吗？`,
         { confirmLabel: '强制删除', danger: true },
       );
       if (!forceOk || activeServerRef.current !== targetServer || serverSeqRef.current !== reqSeq) return;
@@ -168,7 +179,13 @@ export default function ImagesView({
     if (pruning) return;
     const targetServer = serverId;
     const reqSeq = serverSeqRef.current;
-    const ok = await onConfirm('清理悬空镜像', '将清理所有 <none> 悬空镜像以释放磁盘空间，确定继续？', {
+    const danglingImages = images.filter(isDanglingImage);
+    const danglingTotalSize = danglingImages.reduce((acc, i) => acc + i.size, 0);
+    const pruneMsg =
+      danglingImages.length > 0
+        ? `将清理 ${danglingImages.length} 个未被引用的悬空镜像（共 ${formatBytes(danglingTotalSize)}），确定继续？`
+        : '将清理所有未被引用的悬空镜像以释放磁盘空间，确定继续？';
+    const ok = await onConfirm('清理悬空镜像', pruneMsg, {
       confirmLabel: '清理',
       danger: true,
     });

@@ -22,10 +22,9 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           const norm = id.replace(/\\/g, '/');
-          if (!norm.includes('/node_modules/')) return undefined;
+          if (!norm.includes('/node_modules/') || norm.endsWith('.css')) return undefined;
           if (norm.includes('/@xterm/')) return 'vendor-xterm';
           if (norm.includes('/ogl/')) return 'vendor-ogl';
-          if (norm.includes('/motion/') || norm.includes('/framer-motion/')) return 'vendor-motion';
           if (norm.includes('/lucide-react/')) return 'vendor-lucide';
           if (
             norm.includes('/react/') ||

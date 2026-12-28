@@ -105,7 +105,9 @@ func (s *Server) writeDBError(w http.ResponseWriter, serverID string, err error)
 			writeErrorCode(w, http.StatusBadRequest, myErr.Error(), "mysql_error")
 			return
 		}
-		s.maybeInvalidate(serverID, err)
+		// SSH 隧道拨号失败已在 mysqlclient/redisclient 精准调用 InvalidateClientIfBroken，
+		// 此处不再因远端数据库空闲断开（EOF/reset）误杀整台主机的共享 SSH 连接。
+		_ = serverID
 		writeError(w, http.StatusBadGateway, err.Error())
 	}
 }

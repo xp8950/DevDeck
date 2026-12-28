@@ -37,12 +37,15 @@ func sqliteDSN(dbPath string, readOnly bool) string {
 	q := url.Values{}
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "foreign_keys(ON)")
+	q.Add("_pragma", "temp_store(MEMORY)")
+	q.Add("_pragma", "cache_size(-16000)")
 	if readOnly {
 		q.Add("_pragma", "query_only(ON)")
 		q.Set("mode", "ro")
 	} else {
 		q.Add("_pragma", "journal_mode(WAL)")
 		q.Add("_pragma", "synchronous(NORMAL)")
+		q.Add("_pragma", "journal_size_limit(67108864)")
 	}
 	u := url.URL{
 		Scheme:   "file",
@@ -93,7 +96,7 @@ func Open(dataDir string) (*DB, error) {
 
 const (
 	minReadOnlySchemaVersion = 8
-	maxReadOnlySchemaVersion = 8
+	maxReadOnlySchemaVersion = 9
 )
 
 // OpenReadOnly 以严格只读模式打开已有的 devdeck.db，不执行迁移。
@@ -144,13 +147,17 @@ func (d *DB) ReadDB() *sql.DB { return d.read }
 // Path 返回 SQLite 数据库文件的文件系统路径。
 func (d *DB) Path() string { return d.path }
 
-// Close 关闭读写两个连接池。
+// Close 关闭读写两个连接池，并在退出前尽力执行统计优化与 WAL 截断检查点。
 func (d *DB) Close() error {
 	var rErr, wErr error
 	if d.read != nil {
 		rErr = d.read.Close()
 	}
 	if d.write != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, _ = d.write.ExecContext(ctx, `PRAGMA optimize`)
+		_, _ = d.write.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
+		cancel()
 		wErr = d.write.Close()
 	}
 	return errors.Join(rErr, wErr)
@@ -432,6 +439,11 @@ const migrationV8 = `
 ALTER TABLE release_snapshots ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}';
 `
 
+const migrationV9 = `
+-- 为按 run_id + severity 的聚合统计提供纯覆盖索引，避免工作流与运行列表回表全扫。
+CREATE INDEX IF NOT EXISTS idx_error_clusters_run_sev ON error_clusters(run_id, severity);
+`
+
 func applyMigration(ctx context.Context, conn *sql.DB, version int, sqlText string) error {
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
@@ -484,5 +496,8 @@ func migrate(ctx context.Context, conn *sql.DB) error {
 	if err := applyMigration(ctx, conn, 7, migrationV7); err != nil {
 		return err
 	}
-	return applyMigration(ctx, conn, 8, migrationV8)
+	if err := applyMigration(ctx, conn, 8, migrationV8); err != nil {
+		return err
+	}
+	return applyMigration(ctx, conn, 9, migrationV9)
 }

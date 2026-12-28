@@ -45,7 +45,6 @@ import ErrorBoundary from './ErrorBoundary';
 import { AnimatedList, AnimatedListItem } from './fx/AnimatedList';
 import GradualBlur from './fx/GradualBlur';
 import LogsPanel from './LogsPanel';
-import OverviewPanel from './OverviewPanel';
 import SearchInput from './SearchInput';
 import FuseButton from './fx/FuseButton';
 import LatticeLoader from './fx/LatticeLoader';
@@ -54,6 +53,7 @@ import SpringCheck from './fx/SpringCheck';
 import { useFxLevel } from './fx/useFxLevel';
 
 const TerminalPanel = lazy(() => import('./TerminalPanel'));
+const OverviewPanel = lazy(() => import('./OverviewPanel'));
 
 type FilterMode = 'all' | 'running' | 'abnormal';
 
@@ -909,19 +909,27 @@ export default function ContainersView({
                 )}
                 {tab === 'overview' && (
                   <div id="ctr-panel-overview" role="tabpanel" aria-labelledby="ctr-tab-overview" className="h-full">
-                    <OverviewPanel
-                      serverId={serverId}
-                      isLocal={isLocal}
-                      detail={detail}
-                      refreshing={detailLoading && detail !== null}
-                      error={inspectError}
-                      tunnels={tunnels}
-                      onCreateTunnel={onCreateTunnel}
-                      onStopTunnel={onStopTunnel}
-                      onRetry={() => setInspectTick((t) => t + 1)}
-                      onOpenPath={onOpenFilePath}
-                      onNotify={onNotify}
-                    />
+                    <Suspense
+                      fallback={
+                        <div className="flex h-full items-center justify-center bg-bg">
+                          <LatticeLoader label="正在加载概览面板…" />
+                        </div>
+                      }
+                    >
+                      <OverviewPanel
+                        serverId={serverId}
+                        isLocal={isLocal}
+                        detail={detail}
+                        refreshing={detailLoading && detail !== null}
+                        error={inspectError}
+                        tunnels={tunnels}
+                        onCreateTunnel={onCreateTunnel}
+                        onStopTunnel={onStopTunnel}
+                        onRetry={() => setInspectTick((t) => t + 1)}
+                        onOpenPath={onOpenFilePath}
+                        onNotify={onNotify}
+                      />
+                    </Suspense>
                   </div>
                 )}
               </ErrorBoundary>

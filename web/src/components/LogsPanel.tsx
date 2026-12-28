@@ -1,4 +1,4 @@
-import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { lazy, memo, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
   ArrowDownToLine,
@@ -30,7 +30,6 @@ import {
   logRowToneClass,
   stripAnsi,
 } from '../utils';
-import ContainerLogAIPanel from './ContainerLogAIPanel';
 import LogFontSizeControl from './LogFontSizeControl';
 import SearchInput from './SearchInput';
 import SegmentedControl from './SegmentedControl';
@@ -39,6 +38,8 @@ import GradientText from './fx/GradientText';
 import GradualBlur from './fx/GradualBlur';
 import LatticeLoader from './fx/LatticeLoader';
 import { useFxLevel } from './fx/useFxLevel';
+
+const ContainerLogAIPanel = lazy(() => import('./ContainerLogAIPanel'));
 
 interface Props {
   serverId: string;
@@ -61,23 +62,19 @@ interface RichLogEntry extends LogEntry {
 const MAX_LINES = 5000;
 
 interface LogRowProps {
-  rowNum: number;
   entry: RichLogEntry;
   showTimestamps: boolean;
   wrapLines: boolean;
   highlighted: boolean;
   highlightRe: RegExp | null;
-  onRef: (id: number, el: HTMLDivElement | null) => void;
 }
 
 const LogRow = memo(function LogRow({
-  rowNum,
   entry,
   showTimestamps,
   wrapLines,
   highlighted,
   highlightRe,
-  onRef,
 }: LogRowProps) {
   const content = useMemo<ReactNode>(() => {
     if (!highlightRe) return entry.line;
@@ -106,18 +103,18 @@ const LogRow = memo(function LogRow({
 
   return (
     <div
-      ref={(node) => onRef(entry.id, node)}
+      data-log-id={entry.id}
       className={`dv-log-row flex items-stretch transition-colors hover:bg-surface-2 ${
         wrapLines ? 'w-full' : 'w-max min-w-full'
       } ${highlighted ? 'dv-row-error-flash' : ''} ${logRowToneClass(
         entry.level,
         entry.stackTrace,
         highlighted,
-        rowNum % 2 === 0,
+        entry.id % 2 === 0,
       )}`}
     >
-      <span className="w-11 shrink-0 select-none border-r border-line bg-surface-2/60 px-2 py-[2px] text-right text-xs text-fg-3">
-        {rowNum}
+      <span className="w-12 shrink-0 select-none border-r border-line bg-surface-2/60 px-2 py-[2px] text-right text-xs tabular-nums text-fg-3">
+        {entry.id}
       </span>
       {showTimestamps && (
         <span className="w-[100px] shrink-0 select-none border-r border-line px-2 py-[3px] text-xs tabular-nums text-fg-3">
@@ -184,7 +181,6 @@ export default function LogsPanel({
   const batchRef = useRef<RichLogEntry[]>([]);
   const flushTimerRef = useRef<number>(0);
   const mountedRef = useRef(true);
-  const lineRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const highlightTimerRef = useRef<number>(0);
 
   const lastEntryId = entries.length > 0 ? entries[entries.length - 1].id : 0;
@@ -205,6 +201,7 @@ export default function LogsPanel({
 
   useEffect(() => {
     let disposed = false;
+    seqRef.current = 0;
     setEntries([]);
     setPaused(false);
     pausedRef.current = false;
@@ -215,7 +212,6 @@ export default function LogsPanel({
       window.clearTimeout(flushTimerRef.current);
       flushTimerRef.current = 0;
     }
-    lineRefs.current.clear();
     setErrorMsg('');
     setStatus('connecting');
     setHighlightId(null);
@@ -224,25 +220,41 @@ export default function LogsPanel({
       highlightTimerRef.current = 0;
     }
 
+    const flushBatchNow = () => {
+      if (disposed || batchRef.current.length === 0) return;
+      const take = batchRef.current.splice(0, batchRef.current.length);
+      if (pausedRef.current) {
+        pendingRef.current.push(...take);
+        if (pendingRef.current.length > MAX_LINES) {
+          pendingRef.current = pendingRef.current.slice(-MAX_LINES);
+        }
+        return;
+      }
+      setEntries((prev) => {
+        const next = prev.concat(take);
+        return next.length > MAX_LINES ? next.slice(-MAX_LINES) : next;
+      });
+    };
+
     const scheduleFlush = () => {
-      if (flushTimerRef.current) return;
+      if (document.hidden || flushTimerRef.current) return;
       flushTimerRef.current = window.setTimeout(() => {
         flushTimerRef.current = 0;
-        if (disposed || batchRef.current.length === 0) return;
-        const take = batchRef.current.splice(0, batchRef.current.length);
-        if (pausedRef.current) {
-          pendingRef.current.push(...take);
-          if (pendingRef.current.length > MAX_LINES) {
-            pendingRef.current = pendingRef.current.slice(-MAX_LINES);
-          }
-          return;
-        }
-        setEntries((prev) => {
-          const next = prev.concat(take);
-          return next.length > MAX_LINES ? next.slice(-MAX_LINES) : next;
-        });
+        if (document.hidden) return;
+        flushBatchNow();
       }, 120);
     };
+
+    const onVisibilityChange = () => {
+      if (!document.hidden && batchRef.current.length > 0) {
+        if (flushTimerRef.current) {
+          window.clearTimeout(flushTimerRef.current);
+          flushTimerRef.current = 0;
+        }
+        flushBatchNow();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     const ws = new WebSocket(api.logsWsUrl(serverId, containerId, tail, true));
 
@@ -299,6 +311,7 @@ export default function LogsPanel({
 
     return () => {
       disposed = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       if (flushTimerRef.current) {
         window.clearTimeout(flushTimerRef.current);
         flushTimerRef.current = 0;
@@ -330,7 +343,6 @@ export default function LogsPanel({
       window.clearTimeout(flushTimerRef.current);
       flushTimerRef.current = 0;
     }
-    lineRefs.current.clear();
     setEntries([]);
     setHighlightId(null);
   };
@@ -399,7 +411,9 @@ export default function LogsPanel({
     const targetId = errorIds[errorIds.length - 1];
     setAutoScroll(false);
     setHighlightId(targetId);
-    lineRefs.current.get(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    scrollRef.current
+      ?.querySelector<HTMLElement>(`[data-log-id="${targetId}"]`)
+      ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
     highlightTimerRef.current = window.setTimeout(() => {
       setHighlightId((cur) => (cur === targetId ? null : cur));
@@ -439,11 +453,6 @@ export default function LogsPanel({
     tail !== 300 ||
     (hideDebug && levelFilter === 'all') ||
     !showTimestamps;
-
-  const setRowRef = useCallback((id: number, node: HTMLDivElement | null) => {
-    if (node) lineRefs.current.set(id, node);
-    else lineRefs.current.delete(id);
-  }, []);
 
   const latestLogsRef = useRef({ entries, filtered, levelFilter, streamFilter, search });
   useEffect(() => {
@@ -729,16 +738,14 @@ export default function LogsPanel({
                   )}
                 </div>
               ) : (
-                filtered.map((entry, idx) => (
+                filtered.map((entry) => (
                   <LogRow
                     key={entry.id}
-                    rowNum={idx + 1}
                     entry={entry}
                     showTimestamps={showTimestamps}
                     wrapLines={wrapLines}
                     highlighted={highlightId === entry.id}
                     highlightRe={highlightRe}
-                    onRef={setRowRef}
                   />
                 ))
               )}
@@ -781,21 +788,29 @@ export default function LogsPanel({
         </div>
 
         {aiOpen && (
-          <ContainerLogAIPanel
-            key={`${serverId}:${containerId}`}
-            serverId={serverId}
-            containerId={containerId}
-            containerName={containerName}
-            containerImage={containerImage}
-            containerStatus={containerStatus}
-            aiTick={aiTick}
-            hasLogs={entries.length > 0}
-            autoTriggerSeq={aiTriggerSeq}
-            captureLogs={captureDiagnosticSnapshot}
-            onOpenAISettings={onOpenAISettings}
-            onClose={() => setAiOpen(false)}
-            onNotify={onNotify}
-          />
+          <Suspense
+            fallback={
+              <aside className="flex w-[400px] shrink-0 items-center justify-center border-l border-line bg-surface">
+                <LatticeLoader label="正在加载 AI 诊断侧栏…" />
+              </aside>
+            }
+          >
+            <ContainerLogAIPanel
+              key={`${serverId}:${containerId}`}
+              serverId={serverId}
+              containerId={containerId}
+              containerName={containerName}
+              containerImage={containerImage}
+              containerStatus={containerStatus}
+              aiTick={aiTick}
+              hasLogs={entries.length > 0}
+              autoTriggerSeq={aiTriggerSeq}
+              captureLogs={captureDiagnosticSnapshot}
+              onOpenAISettings={onOpenAISettings}
+              onClose={() => setAiOpen(false)}
+              onNotify={onNotify}
+            />
+          </Suspense>
         )}
       </div>
     </div>

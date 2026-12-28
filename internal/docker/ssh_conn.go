@@ -72,17 +72,20 @@ func (c *sshStdioConn) Close() error {
 func (c *sshStdioConn) RemoteAddr() net.Addr { return dummyAddr("ssh-dial-stdio") }
 
 // sshDeadlineConn 为不支持 Set*Deadline 的 SSH direct-tcpip *ssh.chanConn 提供基于定时器的读写超时控制。
+// 遵循标准 net.Conn 语义：仅在 Read/Write 进行期间触发超时关流，避免连接归还空闲池后被旧 deadline 误杀。
 type sshDeadlineConn struct {
 	conn net.Conn
 
-	mu           sync.Mutex
-	closed       bool
-	readGen      uint64
-	readTimer    *time.Timer
-	readExpired  atomic.Bool
-	writeGen     uint64
-	writeTimer   *time.Timer
-	writeExpired atomic.Bool
+	mu            sync.Mutex
+	closed        bool
+	readDeadline  time.Time
+	readActive    bool
+	readTimer     *time.Timer
+	readExpired   atomic.Bool
+	writeDeadline time.Time
+	writeActive   bool
+	writeTimer    *time.Timer
+	writeExpired  atomic.Bool
 }
 
 func wrapSSHDeadlineConn(conn net.Conn) net.Conn {
@@ -95,23 +98,113 @@ func wrapSSHDeadlineConn(conn net.Conn) net.Conn {
 	return &sshDeadlineConn{conn: conn}
 }
 
-func (c *sshDeadlineConn) Read(p []byte) (int, error) {
-	if c.readExpired.Load() {
-		return 0, os.ErrDeadlineExceeded
+func (c *sshDeadlineConn) armReadTimerLocked(d time.Duration) {
+	if c.readTimer == nil {
+		c.readTimer = time.AfterFunc(d, c.onReadTimeout)
+		return
 	}
+	c.readTimer.Reset(d)
+}
+
+func (c *sshDeadlineConn) armWriteTimerLocked(d time.Duration) {
+	if c.writeTimer == nil {
+		c.writeTimer = time.AfterFunc(d, c.onWriteTimeout)
+		return
+	}
+	c.writeTimer.Reset(d)
+}
+
+func (c *sshDeadlineConn) onReadTimeout() {
+	c.mu.Lock()
+	if c.closed || !c.readActive || c.readDeadline.IsZero() || time.Now().Before(c.readDeadline) {
+		c.mu.Unlock()
+		return
+	}
+	c.readExpired.Store(true)
+	c.mu.Unlock()
+	_ = c.conn.Close()
+}
+
+func (c *sshDeadlineConn) onWriteTimeout() {
+	c.mu.Lock()
+	if c.closed || !c.writeActive || c.writeDeadline.IsZero() || time.Now().Before(c.writeDeadline) {
+		c.mu.Unlock()
+		return
+	}
+	c.writeExpired.Store(true)
+	c.mu.Unlock()
+	_ = c.conn.Close()
+}
+
+func (c *sshDeadlineConn) Read(p []byte) (int, error) {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return 0, net.ErrClosed
+	}
+	if !c.readDeadline.IsZero() {
+		d := time.Until(c.readDeadline)
+		if d <= 0 {
+			c.mu.Unlock()
+			return 0, os.ErrDeadlineExceeded
+		}
+		c.readExpired.Store(false)
+		c.readActive = true
+		c.armReadTimerLocked(d)
+	} else {
+		c.readExpired.Store(false)
+		c.readActive = true
+	}
+	c.mu.Unlock()
+
 	n, err := c.conn.Read(p)
-	if err != nil && c.readExpired.Load() {
+
+	c.mu.Lock()
+	c.readActive = false
+	if c.readTimer != nil {
+		c.readTimer.Stop()
+	}
+	expired := c.readExpired.Load()
+	c.mu.Unlock()
+
+	if err != nil && expired {
 		return n, os.ErrDeadlineExceeded
 	}
 	return n, err
 }
 
 func (c *sshDeadlineConn) Write(p []byte) (int, error) {
-	if c.writeExpired.Load() {
-		return 0, os.ErrDeadlineExceeded
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return 0, net.ErrClosed
 	}
+	if !c.writeDeadline.IsZero() {
+		d := time.Until(c.writeDeadline)
+		if d <= 0 {
+			c.mu.Unlock()
+			return 0, os.ErrDeadlineExceeded
+		}
+		c.writeExpired.Store(false)
+		c.writeActive = true
+		c.armWriteTimerLocked(d)
+	} else {
+		c.writeExpired.Store(false)
+		c.writeActive = true
+	}
+	c.mu.Unlock()
+
 	n, err := c.conn.Write(p)
-	if err != nil && c.writeExpired.Load() {
+
+	c.mu.Lock()
+	c.writeActive = false
+	if c.writeTimer != nil {
+		c.writeTimer.Stop()
+	}
+	expired := c.writeExpired.Load()
+	c.mu.Unlock()
+
+	if err != nil && expired {
 		return n, os.ErrDeadlineExceeded
 	}
 	return n, err
@@ -120,8 +213,8 @@ func (c *sshDeadlineConn) Write(p []byte) (int, error) {
 func (c *sshDeadlineConn) Close() error {
 	c.mu.Lock()
 	c.closed = true
-	c.readGen++
-	c.writeGen++
+	c.readActive = false
+	c.writeActive = false
 	if c.readTimer != nil {
 		c.readTimer.Stop()
 		c.readTimer = nil
@@ -163,78 +256,81 @@ func (c *sshDeadlineConn) SetDeadline(t time.Time) error {
 
 func (c *sshDeadlineConn) SetReadDeadline(t time.Time) error {
 	c.mu.Lock()
-	c.readGen++
-	gen := c.readGen
-	if c.readTimer != nil {
-		c.readTimer.Stop()
-		c.readTimer = nil
-	}
 	if c.closed {
 		c.mu.Unlock()
 		return nil
 	}
+	c.readDeadline = t
 	if t.IsZero() {
 		c.readExpired.Store(false)
+		if c.readTimer != nil {
+			c.readTimer.Stop()
+		}
 		c.mu.Unlock()
 		return nil
 	}
 	d := time.Until(t)
 	if d <= 0 {
-		c.readExpired.Store(true)
+		if c.readTimer != nil {
+			c.readTimer.Stop()
+		}
+		active := c.readActive
+		if active {
+			c.readExpired.Store(true)
+		}
 		c.mu.Unlock()
-		_ = c.conn.Close()
+		// 仅当有在途 Read 时关闭底层连接以唤醒阻塞调用；空闲连接保留供下次清零 deadline 复用。
+		if active {
+			_ = c.conn.Close()
+		}
 		return nil
 	}
 	c.readExpired.Store(false)
-	c.readTimer = time.AfterFunc(d, func() {
-		c.mu.Lock()
-		if c.closed || c.readGen != gen {
-			c.mu.Unlock()
-			return
-		}
-		c.readExpired.Store(true)
-		c.mu.Unlock()
-		_ = c.conn.Close()
-	})
+	if c.readActive {
+		c.armReadTimerLocked(d)
+	} else if c.readTimer != nil {
+		c.readTimer.Stop()
+	}
 	c.mu.Unlock()
 	return nil
 }
 
 func (c *sshDeadlineConn) SetWriteDeadline(t time.Time) error {
 	c.mu.Lock()
-	c.writeGen++
-	gen := c.writeGen
-	if c.writeTimer != nil {
-		c.writeTimer.Stop()
-		c.writeTimer = nil
-	}
 	if c.closed {
 		c.mu.Unlock()
 		return nil
 	}
+	c.writeDeadline = t
 	if t.IsZero() {
 		c.writeExpired.Store(false)
+		if c.writeTimer != nil {
+			c.writeTimer.Stop()
+		}
 		c.mu.Unlock()
 		return nil
 	}
 	d := time.Until(t)
 	if d <= 0 {
-		c.writeExpired.Store(true)
+		if c.writeTimer != nil {
+			c.writeTimer.Stop()
+		}
+		active := c.writeActive
+		if active {
+			c.writeExpired.Store(true)
+		}
 		c.mu.Unlock()
-		_ = c.conn.Close()
+		if active {
+			_ = c.conn.Close()
+		}
 		return nil
 	}
 	c.writeExpired.Store(false)
-	c.writeTimer = time.AfterFunc(d, func() {
-		c.mu.Lock()
-		if c.closed || c.writeGen != gen {
-			c.mu.Unlock()
-			return
-		}
-		c.writeExpired.Store(true)
-		c.mu.Unlock()
-		_ = c.conn.Close()
-	})
+	if c.writeActive {
+		c.armWriteTimerLocked(d)
+	} else if c.writeTimer != nil {
+		c.writeTimer.Stop()
+	}
 	c.mu.Unlock()
 	return nil
 }

@@ -40,7 +40,7 @@ func (s *Service) isAutoRunnable(wf Workflow) bool {
 
 // RunDueSchedules 检查所有已开启自动巡检的只读工作流，对到期的条目触发一次增量采集（since="last_run", trigger="schedule"）。
 func (s *Service) RunDueSchedules(ctx context.Context, now time.Time) int {
-	list, err := s.ListWorkflows(ctx)
+	list, err := s.listScheduleWorkflows(ctx)
 	if err != nil {
 		log.Printf("自动巡检读取工作流列表失败: %v", err)
 		return 0

@@ -261,24 +261,30 @@ export default function DesktopPet({
       setYielding(false);
 
       if (next === 'walk') {
-        const bounds = computePatrolBounds(sizePxRef.current, viewportRef.current.w);
-        let dest = options?.destRight;
-        if (typeof dest !== 'number') {
-          dest = bounds.minRight + Math.random() * Math.max(1, bounds.maxRight - bounds.minRight);
-          if (Math.abs(dest - posRef.current.right) < 120) {
-            dest =
-              posRef.current.right > (bounds.minRight + bounds.maxRight) / 2
-                ? bounds.minRight + 24
-                : Math.min(bounds.maxRight, bounds.minRight + 280);
+        if (!animateRef.current) {
+          targetRightRef.current = null;
+          targetBottomRef.current = null;
+          setFrameSafe('idle');
+        } else {
+          const bounds = computePatrolBounds(sizePxRef.current, viewportRef.current.w);
+          let dest = options?.destRight;
+          if (typeof dest !== 'number') {
+            dest = bounds.minRight + Math.random() * Math.max(1, bounds.maxRight - bounds.minRight);
+            if (Math.abs(dest - posRef.current.right) < 120) {
+              dest =
+                posRef.current.right > (bounds.minRight + bounds.maxRight) / 2
+                  ? bounds.minRight + 24
+                  : Math.min(bounds.maxRight, bounds.minRight + 280);
+            }
           }
+          targetRightRef.current = Math.round(Math.min(bounds.maxRight, Math.max(bounds.minRight, dest)));
+          targetBottomRef.current = null;
+          // right 变小 = 屏幕向右移动 (facing = 1)；right 变大 = 屏幕向左移动 (facing = -1)
+          facingRef.current = targetRightRef.current < posRef.current.right ? 1 : -1;
+          walkAccumPxRef.current = 0;
+          walkStepIdxRef.current = 0;
+          setFrameSafe('walk1');
         }
-        targetRightRef.current = Math.round(Math.min(bounds.maxRight, Math.max(bounds.minRight, dest)));
-        targetBottomRef.current = null;
-        // right 变小 = 屏幕向右移动 (facing = 1)；right 变大 = 屏幕向左移动 (facing = -1)
-        facingRef.current = targetRightRef.current < posRef.current.right ? 1 : -1;
-        walkAccumPxRef.current = 0;
-        walkStepIdxRef.current = 0;
-        setFrameSafe('walk1');
       } else {
         targetRightRef.current = null;
         targetBottomRef.current = null;
@@ -325,7 +331,7 @@ export default function DesktopPet({
     };
   }, []);
 
-  // 预加载并驻留解码当前角色全部 10 帧贴图，快速迈步切帧零延迟零闪烁
+  // 预加载并驻留解码当前角色全部 10 帧贴图，切角或隐藏卸载时及时释放引用供 GC 回收
   useEffect(() => {
     const imgs = PET_ALL_FRAMES.map((frame) => {
       const img = new Image();
@@ -337,6 +343,9 @@ export default function DesktopPet({
       return img;
     });
     preloadCacheRef.current = imgs;
+    return () => {
+      preloadCacheRef.current = [];
+    };
   }, [petId]);
 
   // 氛围粒子循环（睡眠 / 干饭 / 卖萌）
@@ -431,17 +440,49 @@ export default function DesktopPet({
     };
   }, [impulseSquash, showBubble, triggerState]);
 
-  // 60fps 主循环：自然眨眼、两帧侧身行走、防打扰回角落、弹簧物理
+  // 动画主循环：页面隐藏时自动停帧，静止态 ~30fps 节流，行走/拖拽/弹簧回弹保持 60fps
   useEffect(() => {
+    if (!animate) {
+      setFrameSafe(stateRef.current === 'walk' ? 'idle' : stateRef.current);
+      if (rigRef.current) rigRef.current.style.transform = 'none';
+      if (shadowRef.current) {
+        shadowRef.current.style.transform = 'translateX(-50%) scale(1)';
+        shadowRef.current.style.opacity = '1';
+      }
+      return;
+    }
+
     let rafId = 0;
     let lastT = performance.now();
+    let lastIdlePaint = 0;
+
+    const stopLoop = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
 
     const step = (now: number) => {
-      rafId = window.requestAnimationFrame(step);
+      rafId = 0;
       if (document.hidden) {
         lastT = now;
         return;
       }
+      const spCur = springRef.current;
+      const activeMotion =
+        draggingRef.current ||
+        targetRightRef.current !== null ||
+        targetBottomRef.current !== null ||
+        Math.abs(spCur.vsx) > 0.01 ||
+        Math.abs(spCur.vsy) > 0.01 ||
+        Math.abs(spCur.vrot) > 0.05;
+      if (!activeMotion && now - lastIdlePaint < 32) {
+        rafId = window.requestAnimationFrame(step);
+        return;
+      }
+      lastIdlePaint = now;
+
       const dt = Math.min(0.05, Math.max(0.001, (now - lastT) / 1000));
       lastT = now;
 
@@ -638,11 +679,28 @@ export default function DesktopPet({
         shadowRef.current.style.transform = `translateX(-50%) scale(${shadowScale.toFixed(3)})`;
         shadowRef.current.style.opacity = draggingRef.current ? '0.35' : '1';
       }
+      rafId = window.requestAnimationFrame(step);
     };
 
-    rafId = window.requestAnimationFrame(step);
-    return () => window.cancelAnimationFrame(rafId);
-  }, [setFrameSafe, showBubble, spawnDust, syncDomPosition, triggerState]);
+    const startLoop = () => {
+      if (document.hidden || rafId) return;
+      lastT = performance.now();
+      lastIdlePaint = 0;
+      rafId = window.requestAnimationFrame(step);
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) stopLoop();
+      else startLoop();
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    startLoop();
+    return () => {
+      stopLoop();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [animate, setFrameSafe, showBubble, spawnDust, syncDomPosition, triggerState]);
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
