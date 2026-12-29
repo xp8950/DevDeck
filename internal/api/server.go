@@ -57,6 +57,7 @@ type Server struct {
 	termHistory   *terminal.HistoryStore
 	termSnippets  *terminal.SnippetStore
 	fileBookmarks *BookmarkStore
+	sqlScripts    *SQLScriptStore
 	mgr           *docker.Manager
 	tunnels       *docker.TunnelManager
 	dbPool        *mysqlclient.PoolManager
@@ -86,6 +87,7 @@ func (s *Server) SetDatabase(database *db.DB) {
 		s.termHistory = terminal.NewHistoryStore(database)
 		s.termSnippets = terminal.NewSnippetStore(database)
 		s.fileBookmarks = newBookmarkStore(database)
+		s.sqlScripts = newSQLScriptStore(database)
 		if database.WriteDB() != nil {
 			_, _ = s.termHistory.PurgeSensitive(context.Background())
 		}
@@ -93,6 +95,7 @@ func (s *Server) SetDatabase(database *db.DB) {
 		s.termHistory = nil
 		s.termSnippets = nil
 		s.fileBookmarks = nil
+		s.sqlScripts = nil
 	}
 }
 
@@ -648,6 +651,9 @@ func (s *Server) handleDeleteServer(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	if s.fileBookmarks != nil {
 		_ = s.fileBookmarks.ClearServer(cleanCtx, id)
+	}
+	if s.sqlScripts != nil {
+		_ = s.sqlScripts.ClearServer(cleanCtx, id)
 	}
 	if s.termHistory != nil {
 		_ = s.termHistory.Clear(cleanCtx, id)

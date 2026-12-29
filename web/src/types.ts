@@ -946,6 +946,34 @@ export interface DBSqlExecuteResult {
   totalDurationMs: number;
 }
 
+export interface DBSqlScript {
+  id: string;
+  serverId: string;
+  connId: string;
+  database: string;
+  name: string;
+  content: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DBSqlScriptInput {
+  name: string;
+  database?: string;
+  content: string;
+}
+
+export interface DBSqlHistoryEntry {
+  id: string;
+  serverId: string;
+  connId: string;
+  database: string;
+  sql: string;
+  durationMs: number;
+  statementCount: number;
+  executedAt: string;
+}
+
 export type DBExportFormat = 'csv' | 'json' | 'sql';
 
 export interface RedisDBSlot {

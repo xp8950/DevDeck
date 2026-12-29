@@ -96,7 +96,7 @@ func Open(dataDir string) (*DB, error) {
 
 const (
 	minReadOnlySchemaVersion = 8
-	maxReadOnlySchemaVersion = 9
+	maxReadOnlySchemaVersion = 10
 )
 
 // OpenReadOnly 以严格只读模式打开已有的 devdeck.db，不执行迁移。
@@ -444,6 +444,33 @@ const migrationV9 = `
 CREATE INDEX IF NOT EXISTS idx_error_clusters_run_sev ON error_clusters(run_id, severity);
 `
 
+const migrationV10 = `
+-- 持久化 MySQL 控制台已存 SQL 脚本与执行历史（按主机与数据库连接隔离）。
+CREATE TABLE IF NOT EXISTS db_sql_scripts (
+	id TEXT PRIMARY KEY,
+	server_id TEXT NOT NULL,
+	conn_id TEXT NOT NULL,
+	database_name TEXT NOT NULL DEFAULT '',
+	name TEXT NOT NULL,
+	content TEXT NOT NULL,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_db_sql_scripts_scope ON db_sql_scripts(server_id, conn_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS db_sql_history (
+	id TEXT PRIMARY KEY,
+	server_id TEXT NOT NULL,
+	conn_id TEXT NOT NULL,
+	database_name TEXT NOT NULL DEFAULT '',
+	sql_text TEXT NOT NULL,
+	duration_ms INTEGER NOT NULL DEFAULT 0,
+	statement_count INTEGER NOT NULL DEFAULT 1,
+	executed_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_db_sql_history_scope ON db_sql_history(server_id, conn_id, executed_at DESC);
+`
+
 func applyMigration(ctx context.Context, conn *sql.DB, version int, sqlText string) error {
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
@@ -499,5 +526,8 @@ func migrate(ctx context.Context, conn *sql.DB) error {
 	if err := applyMigration(ctx, conn, 8, migrationV8); err != nil {
 		return err
 	}
-	return applyMigration(ctx, conn, 9, migrationV9)
+	if err := applyMigration(ctx, conn, 9, migrationV9); err != nil {
+		return err
+	}
+	return applyMigration(ctx, conn, 10, migrationV10)
 }

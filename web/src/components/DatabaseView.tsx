@@ -75,6 +75,7 @@ interface Props {
 interface SqlTabItem {
   id: string;
   title: string;
+  defaultTitle: string;
 }
 
 const REDIS_TYPE_FILTER_OPTIONS: SelectOption[] = [
@@ -1057,13 +1058,26 @@ export default function DatabaseView({
 
   const handleOpenNewSqlTab = () => {
     const nextNum = ++sqlSeqRef.current;
+    const defaultTitle = `SQL 查询 #${nextNum}`;
     const tab: SqlTabItem = {
       id: `sql-${nextNum}`,
-      title: `SQL 查询 #${nextNum}`,
+      title: defaultTitle,
+      defaultTitle,
     };
     setSqlTabs((prev) => [...prev, tab]);
     setActiveWorkspaceTab(tab.id);
   };
+
+  const handleRenameSqlTab = useCallback((tabId: string, nextTitle: string | null) => {
+    const trimmed = nextTitle?.trim() ?? '';
+    setSqlTabs((prev) =>
+      prev.map((item) => {
+        if (item.id !== tabId) return item;
+        const resolved = trimmed || item.defaultTitle;
+        return item.title === resolved ? item : { ...item, title: resolved };
+      }),
+    );
+  }, []);
 
   const handleCloseSqlTab = (tabId: string) => {
     setSqlTabs((prev) => {
@@ -1092,7 +1106,7 @@ export default function DatabaseView({
     redisWorkspaceTab === 'key' && !selectedRedisKey ? 'summary' : redisWorkspaceTab;
   const activeSqlTabKey =
     activeWorkspaceTab === 'table' ? `table:${tableSubView}` : activeWorkspaceTab;
-  const sqlTabIdsKey = sqlTabs.map((t) => t.id).join(',');
+  const sqlTabIdsKey = sqlTabs.map((t) => `${t.id}:${t.title}`).join(',');
 
   const redisTabs = useSlidingTabIndicator<'key' | 'console' | 'summary'>(effectiveRedisTab, [
     isLocal,
@@ -2155,11 +2169,12 @@ export default function DatabaseView({
                         type="button"
                         role="tab"
                         aria-selected={active}
+                        title={tab.title}
                         onClick={() => setActiveWorkspaceTab(tab.id)}
                         className="inline-flex h-full items-center gap-1.5"
                       >
                         <SquareTerminal className="h-3.5 w-3.5 shrink-0" />
-                        <span>{tab.title}</span>
+                        <span className="max-w-[160px] truncate">{tab.title}</span>
                       </button>
                       <button
                         type="button"
@@ -2248,6 +2263,7 @@ export default function DatabaseView({
                     conn={activeConn}
                     activeDatabase={activeDatabase}
                     tables={tables}
+                    onTitleChange={(nextTitle) => handleRenameSqlTab(tab.id, nextTitle)}
                     onOpenAISettings={onOpenAISettings}
                     onSchemaMaybeChanged={handleSchemaMaybeChanged}
                     onConfirm={onConfirm}

@@ -40,6 +40,12 @@ func (s *Server) registerDatabaseRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/servers/{id}/db/connections/{connId}/databases/{db}/tables/{table}/mutate", s.handleMutateDBTableRows)
 
 	mux.HandleFunc("POST /api/servers/{id}/db/connections/{connId}/query", s.handleExecuteDBSql)
+	mux.HandleFunc("GET /api/servers/{id}/db/connections/{connId}/scripts", s.handleListDBSqlScripts)
+	mux.HandleFunc("POST /api/servers/{id}/db/connections/{connId}/scripts", s.handleCreateDBSqlScript)
+	mux.HandleFunc("PUT /api/servers/{id}/db/connections/{connId}/scripts/{scriptId}", s.handleUpdateDBSqlScript)
+	mux.HandleFunc("DELETE /api/servers/{id}/db/connections/{connId}/scripts/{scriptId}", s.handleDeleteDBSqlScript)
+	mux.HandleFunc("GET /api/servers/{id}/db/connections/{connId}/history", s.handleListDBSqlHistory)
+	mux.HandleFunc("DELETE /api/servers/{id}/db/connections/{connId}/history", s.handleClearDBSqlHistory)
 	mux.HandleFunc("GET /api/servers/{id}/db/connections/{connId}/export", s.handleExportDBData)
 	mux.HandleFunc("POST /api/servers/{id}/db/connections/{connId}/ai/stream", s.handleAssistDBSqlStream)
 
@@ -212,6 +218,11 @@ func (s *Server) handleDeleteDBConnection(w http.ResponseWriter, r *http.Request
 	}
 	if s.redisPool != nil {
 		s.redisPool.InvalidateConn(serverID, connID)
+	}
+	if s.sqlScripts != nil {
+		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+		_ = s.sqlScripts.ClearConn(cleanCtx, serverID, connID)
+		cancel()
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -522,6 +533,11 @@ func (s *Server) handleExecuteDBSql(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeDBError(w, serverID, err)
 		return
+	}
+	if s.sqlScripts != nil {
+		histCtx, histCancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Second)
+		_ = s.sqlScripts.RecordHistory(histCtx, serverID, connID, in.Database, in.SQL, res.TotalDurationMs, len(res.Results))
+		histCancel()
 	}
 	writeJSON(w, http.StatusOK, res)
 }

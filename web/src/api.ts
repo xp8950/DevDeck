@@ -56,6 +56,9 @@ import type {
   DBMutateRowsResult,
   DBSqlExecuteInput,
   DBSqlExecuteResult,
+  DBSqlHistoryEntry,
+  DBSqlScript,
+  DBSqlScriptInput,
   DBTableDetail,
   DBTableRowsQuery,
   DBTableRowsResult,
@@ -945,6 +948,51 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(input),
         signal,
+      },
+    ),
+  listDBSqlScripts: (serverId: string, connId: string, signal?: AbortSignal) =>
+    requestList<DBSqlScript>(
+      `/api/servers/${enc(serverId)}/db/connections/${enc(connId)}/scripts`,
+      { signal },
+    ),
+  createDBSqlScript: (serverId: string, connId: string, input: DBSqlScriptInput) =>
+    request<DBSqlScript>(
+      `/api/servers/${enc(serverId)}/db/connections/${enc(connId)}/scripts`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    ),
+  updateDBSqlScript: (
+    serverId: string,
+    connId: string,
+    scriptId: string,
+    input: DBSqlScriptInput,
+  ) =>
+    request<DBSqlScript>(
+      `/api/servers/${enc(serverId)}/db/connections/${enc(connId)}/scripts/${enc(scriptId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(input),
+      },
+    ),
+  deleteDBSqlScript: (serverId: string, connId: string, scriptId: string) =>
+    request<void>(
+      `/api/servers/${enc(serverId)}/db/connections/${enc(connId)}/scripts/${enc(scriptId)}`,
+      {
+        method: 'DELETE',
+      },
+    ),
+  listDBSqlHistory: (serverId: string, connId: string, signal?: AbortSignal) =>
+    requestList<DBSqlHistoryEntry>(
+      `/api/servers/${enc(serverId)}/db/connections/${enc(connId)}/history`,
+      { signal },
+    ),
+  clearDBSqlHistory: (serverId: string, connId: string) =>
+    request<void>(
+      `/api/servers/${enc(serverId)}/db/connections/${enc(connId)}/history`,
+      {
+        method: 'DELETE',
       },
     ),
   dbExportUrl: (
