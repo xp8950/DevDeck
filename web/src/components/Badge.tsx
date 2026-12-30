@@ -1,14 +1,21 @@
 import type { ReactNode } from 'react';
 
 type BadgeTone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger' | 'info';
+type BadgeSize = 'sm' | 'xs';
 
 interface Props {
   tone?: BadgeTone;
+  size?: BadgeSize;
   dot?: boolean;
   mono?: boolean;
   className?: string;
   children: ReactNode;
 }
+
+const SIZE_CLASS: Record<BadgeSize, string> = {
+  sm: 'h-[22px] px-2',
+  xs: 'h-[18px] px-1.5',
+};
 
 const TONE_CLASS: Record<BadgeTone, string> = {
   neutral: 'bg-sunken text-fg-2 ring-1 ring-inset ring-line',
@@ -28,9 +35,10 @@ const DOT_CLASS: Record<BadgeTone, string> = {
   info: 'bg-info',
 };
 
-/** 统一徽标组件：高 22px、居中对齐中英文与数字及圆点（leading-none + shrink-0）。 */
+/** 统一徽标组件：支持常规 22px (sm) 与紧凑 18px (xs)，居中对齐中英文与数字及圆点。 */
 export default function Badge({
   tone = 'neutral',
+  size = 'sm',
   dot = false,
   mono = false,
   className = '',
@@ -38,7 +46,7 @@ export default function Badge({
 }: Props) {
   return (
     <span
-      className={`inline-flex h-[22px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-sm px-2 text-caption font-medium leading-none align-middle ${TONE_CLASS[tone]} ${
+      className={`inline-flex ${SIZE_CLASS[size]} shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-sm text-caption font-medium leading-none align-middle ${TONE_CLASS[tone]} ${
         mono ? 'font-mono-code tabular-nums' : ''
       } ${className}`}
     >

@@ -170,10 +170,11 @@ func (pm *PoolManager) StreamExport(
 		return err
 	}
 
-	cfg, db, err := pm.getConnAndPool(ctx, serverID, connID)
+	cfg, db, releasePool, err := pm.acquireConnAndPool(ctx, serverID, connID)
 	if err != nil {
 		return err
 	}
+	defer releasePool()
 
 	dbName := strings.TrimSpace(params.Database)
 	if dbName == "" {

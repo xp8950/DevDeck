@@ -55,6 +55,7 @@ export async function consumeSSEStream(
   const decoder = new TextDecoder('utf-8');
   let pending = '';
   let dataLines: string[] = [];
+  let streamDone = false;
 
   const flushEvent = () => {
     if (dataLines.length === 0) return;
@@ -91,7 +92,10 @@ export async function consumeSSEStream(
   try {
     while (true) {
       const { value, done } = await reader.read();
-      if (done) break;
+      if (done) {
+        streamDone = true;
+        break;
+      }
       if (value && value.byteLength > 0) {
         pending += decoder.decode(value, { stream: true });
         let nlIdx = pending.indexOf('\n');
@@ -110,6 +114,13 @@ export async function consumeSSEStream(
     }
     flushEvent();
   } finally {
+    if (!streamDone) {
+      try {
+        await reader.cancel();
+      } catch {
+        // 忽略底层流已关闭或中断时的取消异常
+      }
+    }
     reader.releaseLock();
   }
 }

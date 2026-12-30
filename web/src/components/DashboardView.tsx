@@ -451,7 +451,7 @@ export default function DashboardView({
             <InlineAlert tone="warning" message={`宿主机监控采集异常：${metricsError}`} mono={false} />
           )}
 
-          {/* Row 1: 1024–1279px 上下排列；≥1280px 左右 7:5 并排 */}
+          {/* 第一行：1024–1279px 上下排列；≥1280px 左右 7:5 并排 */}
           <div className="grid grid-cols-12 items-stretch gap-4">
             {/* 主机 Hero 卡（vivid 保留 LightRays；calm 仅网格与聚光，克制层次） */}
             <BorderGlow className="col-span-12 flex xl:col-span-7" radius="14px" introSweep>
@@ -688,7 +688,7 @@ export default function DashboardView({
             </BorderGlow>
           </div>
 
-          {/* Row 2: 内存 + 磁盘 + 容器健康（宽屏三列等高，窄屏两列平衡展开避免截字） */}
+          {/* 第二行：内存 + 磁盘 + 容器健康（宽屏三列等高，窄屏两列平衡展开避免截字） */}
           <div className="grid grid-cols-1 items-stretch gap-4 md:grid-cols-2 lg:grid-cols-3">
             {/* 内存占用卡 */}
             <section
@@ -935,7 +935,7 @@ export default function DashboardView({
             </button>
           </div>
 
-          {/* Row 3: 4 个单色精密资源磁贴（带语义占比条与直观分率提示） */}
+          {/* 第三行：4 个单色精密资源磁贴（带语义占比条与直观分率提示） */}
           <div className="grid grid-cols-2 items-stretch gap-4 lg:grid-cols-4">
             {[
               {
@@ -1081,7 +1081,7 @@ export default function DashboardView({
             })}
           </div>
 
-          {/* Row 4: 双栏详情（Compose + 镜像空间分布） */}
+          {/* 第四行：双栏详情（Compose + 镜像空间分布） */}
           <div className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-2">
             <section className="dv-panel flex flex-col">
               <div className="flex items-center justify-between border-b border-line bg-surface-2/50 px-5 py-3">
@@ -1234,7 +1234,7 @@ export default function DashboardView({
       </div>
       <GradualBlur scrollRef={dashScrollRef} position="both" size={24} fadeColor="var(--bg)" />
 
-      {!isLocal && onCreateTunnel && onStopTunnel && (
+      {inspectOpen && !isLocal && onCreateTunnel && onStopTunnel && (
         <HostInspectDrawer
           open={inspectOpen}
           serverId={serverId}

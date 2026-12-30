@@ -1,2 +1,2 @@
-// Package desktop 在独立的浏览器应用窗口中打开本地 DevDeck 界面。
+// Package desktop 提供 Windows 原生无边框 WebView2 桌面窗口外壳及浏览器应用模式回退。
 package desktop

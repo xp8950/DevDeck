@@ -447,11 +447,17 @@ func (s *Server) handleLocalUploadCheck(w http.ResponseWriter, r *http.Request) 
 }
 
 type progressTrackingReader struct {
+	ctx     context.Context
 	r       io.Reader
 	onBytes func(n int64)
 }
 
 func (pr *progressTrackingReader) Read(p []byte) (int, error) {
+	if pr.ctx != nil {
+		if err := pr.ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
 	n, err := pr.r.Read(p)
 	if n > 0 && pr.onBytes != nil {
 		pr.onBytes(int64(n))
@@ -537,6 +543,9 @@ func (s *Server) handleLocalUploadStream(w http.ResponseWriter, r *http.Request)
 	}
 
 	emitProgress := func(currentPath string, force bool) {
+		if ctx.Err() != nil {
+			return
+		}
 		now := time.Now().UnixNano()
 		if !force {
 			prev := lastProgressNano.Load()
@@ -550,7 +559,7 @@ func (s *Server) handleLocalUploadStream(w http.ResponseWriter, r *http.Request)
 		df := doneFiles.Load()
 		dd := doneDirs.Load()
 		sseMu.Lock()
-		_ = writeSSEEvent(w, fl, map[string]any{
+		wErr := writeSSEEvent(w, fl, map[string]any{
 			"type":          "progress",
 			"totalFiles":    totalFiles,
 			"doneFiles":     df,
@@ -564,6 +573,9 @@ func (s *Server) handleLocalUploadStream(w http.ResponseWriter, r *http.Request)
 			"currentPath":   currentPath,
 		})
 		sseMu.Unlock()
+		if wErr != nil {
+			cancel()
+		}
 	}
 
 	recordFail := func(rel, msg string) {
@@ -573,6 +585,9 @@ func (s *Server) handleLocalUploadStream(w http.ResponseWriter, r *http.Request)
 	}
 
 	emitProgress("", true)
+	if ctx.Err() != nil {
+		return
+	}
 
 	var (
 		clientMu      sync.Mutex
@@ -663,7 +678,8 @@ func (s *Server) handleLocalUploadStream(w http.ResponseWriter, r *http.Request)
 					}
 					var itemCounted int64
 					pr := &progressTrackingReader{
-						r: lf,
+						ctx: ctx,
+						r:   lf,
 						onBytes: func(n int64) {
 							itemCounted += n
 							loadedBytes.Add(n)
@@ -701,6 +717,9 @@ func (s *Server) handleLocalUploadStream(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	emitProgress("", true)
+	if ctx.Err() != nil {
+		return
+	}
 
 	failuresMu.Lock()
 	failedCopy := failures

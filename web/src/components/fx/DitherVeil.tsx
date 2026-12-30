@@ -1,12 +1,12 @@
-/** AboutModal 顶栏拜耳抖动渐变 WebGL 背景（关闭即销毁上下文）。 */
+/** 关于弹窗顶栏拜耳抖动渐变 WebGL 背景（关闭即完整销毁显存与上下文）。 */
 import { useEffect, useRef, useState } from 'react';
 import { Mesh, Program, Renderer, Triangle } from 'ogl';
 import { getFxDpr, useFxFrameLoop } from './useFxFrameLoop';
 import { useFxLevel } from './useFxLevel';
 import { useThemeColors } from './useThemeColors';
-import { disposeOglRenderer, isWebGLAvailable } from './webglUtils';
+import { disposeOglScene, isWebGLAvailable } from './webglUtils';
 
-const VERT = /* glsl */ `
+const VERT = `
 attribute vec2 position;
 varying vec2 vUv;
 void main() {
@@ -15,7 +15,7 @@ void main() {
 }
 `;
 
-const FRAG = /* glsl */ `
+const FRAG = `
 precision mediump float;
 uniform float uTime;
 uniform vec2 uResolution;
@@ -70,10 +70,18 @@ export default function DitherVeil({
 }) {
   const { enabled, isVivid } = useFxLevel();
   const colors = useThemeColors();
+  const colorsRef = useRef(colors);
+  colorsRef.current = colors;
+
   const containerRef = useRef<HTMLDivElement>(null);
   const programRef = useRef<Program | null>(null);
   const rendererRef = useRef<Renderer | null>(null);
+  const meshRef = useRef<Mesh | null>(null);
+  const contextLostRef = useRef(false);
+
   const [webglOk, setWebglOk] = useState(() => isWebGLAvailable());
+  const [contextLost, setContextLost] = useState(false);
+  const [restoreTick, setRestoreTick] = useState(0);
 
   const runWebgl = active && enabled && webglOk;
 
@@ -83,55 +91,120 @@ export default function DitherVeil({
 
     let renderer: Renderer | null = null;
     try {
-      renderer = new Renderer({ alpha: false, antialias: false, dpr: getFxDpr() });
+      renderer = new Renderer({
+        alpha: false,
+        antialias: false,
+        depth: false,
+        stencil: false,
+        powerPreference: 'low-power',
+        dpr: getFxDpr(),
+      });
     } catch {
       setWebglOk(false);
       return;
     }
 
     const gl = renderer.gl;
+    contextLostRef.current = false;
+    setContextLost(false);
+
     gl.canvas.style.width = '100%';
     gl.canvas.style.height = '100%';
     gl.canvas.style.display = 'block';
     el.appendChild(gl.canvas);
 
-    const geometry = new Triangle(gl);
-    const program = new Program(gl, {
-      vertex: VERT,
-      fragment: FRAG,
-      uniforms: {
-        uTime: { value: 0 },
-        uResolution: { value: [el.clientWidth || 1, el.clientHeight || 1] },
-        uColorA: { value: colors.accentNorm },
-        uColorB: { value: colors.infoNorm },
-        uBase: { value: colors.isDark ? colors.termBgNorm : colors.bgNorm },
-      },
-    });
-    const mesh = new Mesh(gl, { geometry, program });
-    rendererRef.current = renderer;
-    programRef.current = program;
-    (rendererRef.current as unknown as { __mesh?: Mesh }).__mesh = mesh;
-
-    const handleResize = () => {
-      if (!el || !renderer) return;
-      const w = Math.max(1, el.clientWidth);
-      const h = Math.max(1, el.clientHeight);
-      renderer.setSize(w, h);
-      program.uniforms.uResolution.value = [w, h];
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      contextLostRef.current = true;
+      setContextLost(true);
     };
-    const ro = new ResizeObserver(handleResize);
-    ro.observe(el);
-    handleResize();
-    renderer.render({ scene: mesh });
+    const onContextRestored = () => {
+      contextLostRef.current = false;
+      setContextLost(false);
+      setRestoreTick((t) => t + 1);
+    };
+    gl.canvas.addEventListener('webglcontextlost', onContextLost);
+    gl.canvas.addEventListener('webglcontextrestored', onContextRestored);
 
-    return () => {
-      ro.disconnect();
+    let geometry: Triangle | null = null;
+    let program: Program | null = null;
+    let ro: ResizeObserver | null = null;
+
+    const cleanupScene = () => {
+      gl.canvas.removeEventListener('webglcontextlost', onContextLost);
+      gl.canvas.removeEventListener('webglcontextrestored', onContextRestored);
+      ro?.disconnect();
       if (gl.canvas.parentNode === el) el.removeChild(gl.canvas);
-      disposeOglRenderer(gl);
+      disposeOglScene({ gl, geometry, program });
       rendererRef.current = null;
       programRef.current = null;
+      meshRef.current = null;
     };
-  }, [runWebgl]);
+
+    if (gl.isContextLost()) {
+      contextLostRef.current = true;
+      setContextLost(true);
+      return cleanupScene;
+    }
+
+    try {
+      const curColors = colorsRef.current;
+      geometry = new Triangle(gl);
+      program = new Program(gl, {
+        vertex: VERT,
+        fragment: FRAG,
+        depthTest: false,
+        depthWrite: false,
+        uniforms: {
+          uTime: { value: 0 },
+          uResolution: { value: [Math.max(1, el.clientWidth), Math.max(1, el.clientHeight)] },
+          uColorA: { value: curColors.accentNorm },
+          uColorB: { value: curColors.infoNorm },
+          uBase: { value: curColors.isDark ? curColors.termBgNorm : curColors.bgNorm },
+        },
+      });
+      if (!(program as { uniformLocations?: unknown }).uniformLocations) {
+        if (gl.isContextLost()) {
+          contextLostRef.current = true;
+          setContextLost(true);
+          return cleanupScene;
+        }
+        cleanupScene();
+        setWebglOk(false);
+        return;
+      }
+      const mesh = new Mesh(gl, { geometry, program });
+      rendererRef.current = renderer;
+      programRef.current = program;
+      meshRef.current = mesh;
+
+      const activeProgram = program;
+      const handleResize = () => {
+        if (!el || !renderer || contextLostRef.current) return;
+        const w = Math.max(1, el.clientWidth);
+        const h = Math.max(1, el.clientHeight);
+        renderer.dpr = getFxDpr();
+        renderer.setSize(w, h);
+        activeProgram.uniforms.uResolution.value = [w, h];
+      };
+      ro = new ResizeObserver(handleResize);
+      ro.observe(el);
+      handleResize();
+
+      renderer.render({ scene: mesh });
+    } catch {
+      if (gl.isContextLost()) {
+        contextLostRef.current = true;
+        setContextLost(true);
+        return cleanupScene;
+      }
+      cleanupScene();
+      setWebglOk(false);
+      return;
+    }
+
+    return cleanupScene;
+  }, [runWebgl, restoreTick]);
 
   useEffect(() => {
     const p = programRef.current;
@@ -141,30 +214,32 @@ export default function DitherVeil({
     p.uniforms.uBase.value = colors.isDark ? colors.termBgNorm : colors.bgNorm;
   }, [colors.accentNorm, colors.infoNorm, colors.isDark, colors.termBgNorm, colors.bgNorm]);
 
+  // 位于关于弹窗内部，传入 ignoreOcclusion 豁免顶层弹窗遮挡停帧信号
   useFxFrameLoop(containerRef, {
-    active: runWebgl,
+    active: runWebgl && !contextLost,
     maxFps: 24,
+    ignoreOcclusion: true,
     onFrame: (elapsed) => {
       const r = rendererRef.current;
       const p = programRef.current;
-      const mesh = (r as unknown as { __mesh?: Mesh } | null)?.__mesh;
-      if (!r || !p || !mesh) return;
+      const mesh = meshRef.current;
+      if (!r || !p || !mesh || contextLostRef.current) return;
       p.uniforms.uTime.value = elapsed;
       r.render({ scene: mesh });
     },
   });
 
+  const fallbackGradient = `radial-gradient(ellipse 75% 95% at 50% 45%, color-mix(in srgb, var(--accent) ${
+    colors.isDark ? 28 : 16
+  }%, transparent), color-mix(in srgb, var(--info) ${
+    colors.isDark ? 12 : 8
+  }%, transparent) 55%, transparent 100%)`;
+
   if (!runWebgl) {
     return (
       <div
         aria-hidden="true"
-        style={{
-          background: `radial-gradient(ellipse 75% 95% at 50% 45%, color-mix(in srgb, var(--accent) ${
-            colors.isDark ? 28 : 16
-          }%, transparent), color-mix(in srgb, var(--info) ${
-            colors.isDark ? 12 : 8
-          }%, transparent) 55%, transparent 100%)`,
-        }}
+        style={{ background: fallbackGradient }}
         className={`pointer-events-none absolute inset-0 ${className}`}
       />
     );
@@ -174,7 +249,10 @@ export default function DitherVeil({
     <div
       ref={containerRef}
       aria-hidden="true"
-      style={{ opacity: colors.isDark ? (isVivid ? 0.96 : 0.72) : isVivid ? 0.52 : 0.34 }}
+      style={{
+        opacity: colors.isDark ? (isVivid ? 0.96 : 0.72) : isVivid ? 0.52 : 0.34,
+        background: contextLost ? fallbackGradient : undefined,
+      }}
       className={`pointer-events-none absolute inset-0 overflow-hidden ${className}`}
     />
   );

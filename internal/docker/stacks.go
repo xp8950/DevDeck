@@ -190,6 +190,9 @@ func normalizeComposeFileName(expectedDir, rawConfig string) (string, error) {
 
 // DeployComposeStack 将 Compose YAML 写入目标目录并执行可选 pull 及 `docker compose up -d --remove-orphans`。
 func (c *Client) DeployComposeStack(ctx context.Context, in ComposeDeployInput) (string, error) {
+	doneOp := c.beginOp()
+	defer doneOp()
+
 	in.Name = strings.TrimSpace(in.Name)
 	if err := ValidateStackName(in.Name); err != nil {
 		return "", err
@@ -250,6 +253,9 @@ func (c *Client) findStack(ctx context.Context, stackName string) (StackSummary,
 
 // ReadStackConfig 读取已存在 Compose 编排项目的主 YAML 配置文件内容。
 func (c *Client) ReadStackConfig(ctx context.Context, stackName string) (StackConfigResult, error) {
+	doneOp := c.beginOp()
+	defer doneOp()
+
 	st, err := c.findStack(ctx, stackName)
 	if err != nil {
 		return StackConfigResult{}, err
@@ -363,6 +369,9 @@ func (c *Client) ReadStackConfig(ctx context.Context, stackName string) (StackCo
 
 // DownComposeStack 执行 `docker compose down --remove-orphans` 停止并下线编排项目容器与默认网络。
 func (c *Client) DownComposeStack(ctx context.Context, stackName string) (string, error) {
+	doneOp := c.beginOp()
+	defer doneOp()
+
 	st, err := c.findStack(ctx, stackName)
 	if err != nil {
 		return "", err

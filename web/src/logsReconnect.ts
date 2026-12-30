@@ -38,3 +38,94 @@ export function suggestReducedStreamIds(ids: readonly string[], preferredMax = 4
   const target = Math.min(preferredMax, half);
   return ids.slice(0, target);
 }
+
+/** 单个容器实时日志流的已消费水位，用于托盘休眠唤醒或断线重连时无损过滤回放的重复 tail 行。 */
+export interface LogWatermark {
+  lastTsKey: string;
+  sameTsCounts: Map<string, number>;
+}
+
+const DOCKER_TS_RE =
+  /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/;
+
+/** 将 Docker RFC3339Nano 时间戳归一化为固定 9 位纳秒的 UTC 可比较键。 */
+export function normalizeDockerTimestampKey(ts: string | undefined): string {
+  const raw = (ts ?? '').trim();
+  if (!raw) return '';
+  const m = DOCKER_TS_RE.exec(raw);
+  if (!m) return raw;
+  const [, dateTimePart, fracPart = '', tzPart] = m;
+  const nanos = fracPart.padEnd(9, '0');
+  if (tzPart === 'Z') {
+    return `${dateTimePart}.${nanos}Z`;
+  }
+  const secMs = Date.parse(`${dateTimePart}${tzPart}`);
+  if (Number.isNaN(secMs)) {
+    return `${dateTimePart}.${nanos}${tzPart}`;
+  }
+  const utcSec = new Date(secMs).toISOString().slice(0, 19);
+  return `${utcSec}.${nanos}Z`;
+}
+
+export function createLogWatermark(): LogWatermark {
+  return {
+    lastTsKey: '',
+    sameTsCounts: new Map<string, number>(),
+  };
+}
+
+export function advanceLogWatermark(
+  wm: LogWatermark,
+  ts: string | undefined,
+  stream: string | undefined,
+  cleanLine: string,
+): void {
+  const tsKey = normalizeDockerTimestampKey(ts);
+  if (!tsKey) return;
+  const sig = `${stream ?? 'stdout'}\0${cleanLine}`;
+  if (!wm.lastTsKey || tsKey > wm.lastTsKey) {
+    wm.lastTsKey = tsKey;
+    wm.sameTsCounts.clear();
+    wm.sameTsCounts.set(sig, 1);
+  } else if (tsKey === wm.lastTsKey && wm.sameTsCounts.size < 256) {
+    wm.sameTsCounts.set(sig, (wm.sameTsCounts.get(sig) ?? 0) + 1);
+  }
+}
+
+/**
+ * 基于休眠/断线前的水位快照生成重连去重器：
+ * 跳过早于水位的历史回放行、按次数精确抵消同纳秒已见行，并放行同纳秒新增行与后续实时行。
+ */
+export function createResumeDeduper(
+  wm: LogWatermark,
+): (ts: string | undefined, stream: string | undefined, cleanLine: string) => boolean {
+  const resumeTsKey = wm.lastTsKey;
+  const skipBudget = new Map<string, number>(wm.sameTsCounts);
+  let passedWatermark = !resumeTsKey;
+  return (ts: string | undefined, stream: string | undefined, cleanLine: string): boolean => {
+    if (!resumeTsKey) {
+      advanceLogWatermark(wm, ts, stream, cleanLine);
+      return true;
+    }
+    const tsKey = normalizeDockerTimestampKey(ts);
+    if (!tsKey) {
+      return passedWatermark;
+    }
+    if (tsKey < resumeTsKey) {
+      passedWatermark = false;
+      return false;
+    }
+    if (tsKey === resumeTsKey) {
+      const sig = `${stream ?? 'stdout'}\0${cleanLine}`;
+      const rem = skipBudget.get(sig) ?? 0;
+      if (rem > 0) {
+        skipBudget.set(sig, rem - 1);
+        passedWatermark = false;
+        return false;
+      }
+    }
+    passedWatermark = true;
+    advanceLogWatermark(wm, ts, stream, cleanLine);
+    return true;
+  };
+}

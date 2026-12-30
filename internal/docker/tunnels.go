@@ -24,6 +24,9 @@ const (
 	defaultTunnelLoopback = "127.0.0.1"
 )
 
+// tunnelHalfCloseTimeout 控制端口转发在一端发送 EOF 后的对端半开读超时上限。
+var tunnelHalfCloseTimeout = 15 * time.Second
+
 // ErrTunnelNotFound 表示指定的本地端口转发隧道不存在或已关闭。
 var ErrTunnelNotFound = errors.New("端口转发隧道不存在")
 
@@ -96,6 +99,13 @@ func (t *activeTunnel) setLastError(msg string) {
 	t.connMu.Lock()
 	t.lastError = msg
 	t.connMu.Unlock()
+}
+
+func (t *activeTunnel) isClosed() bool {
+	t.connMu.Lock()
+	closed := t.closed
+	t.connMu.Unlock()
+	return closed
 }
 
 func (t *activeTunnel) trackConn(c io.Closer) bool {
@@ -336,10 +346,24 @@ func (tm *TunnelManager) findReusableTunnelLocked(serverID, remoteHost string, r
 }
 
 func (tm *TunnelManager) acceptLoop(tun *activeTunnel) {
+	defer func() {
+		if !tun.isClosed() {
+			tm.mu.Lock()
+			if tm.tunnels[tun.id] == tun {
+				delete(tm.tunnels, tun.id)
+			}
+			tm.mu.Unlock()
+			tun.close()
+		}
+	}()
+
 	remoteTarget := net.JoinHostPort(tun.remoteHost, strconv.Itoa(tun.remotePort))
 	for {
 		localConn, err := tun.ln.Accept()
 		if err != nil {
+			if !tun.isClosed() {
+				tun.setLastError(err.Error())
+			}
 			return
 		}
 		if tun.activeConns.Load() >= maxConnsPerTunnel || !tun.trackConn(localConn) {
@@ -408,16 +432,19 @@ func (tm *TunnelManager) relayConn(tun *activeTunnel, localConn net.Conn, remote
 
 	var wg sync.WaitGroup
 	wg.Add(2)
-	go func() {
+	pipeHalf := func(peer, src net.Conn) {
 		defer wg.Done()
-		_, _ = io.Copy(countingWriter{w: remoteConn, counter: &tun.totalBytes}, localConn)
-		closeWriteIfPossible(remoteConn)
-	}()
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(countingWriter{w: localConn, counter: &tun.totalBytes}, remoteConn)
-		closeWriteIfPossible(localConn)
-	}()
+		_, copyErr := io.Copy(countingWriter{w: peer, counter: &tun.totalBytes}, src)
+		if copyErr != nil {
+			_ = localConn.Close()
+			_ = remoteConn.Close()
+			return
+		}
+		closeWriteIfPossible(peer)
+		_ = peer.SetReadDeadline(time.Now().Add(tunnelHalfCloseTimeout))
+	}
+	go pipeHalf(remoteConn, localConn)
+	go pipeHalf(localConn, remoteConn)
 	wg.Wait()
 }
 

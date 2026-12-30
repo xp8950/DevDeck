@@ -41,8 +41,8 @@ export default function DBCellDrawer({
   const allowNull = nullable !== false;
   const isInitialNull = value === null || value === undefined;
   const initialText = useMemo(
-    () => (isInitialNull ? '' : formatCellEditDraft(value, columnType)),
-    [isInitialNull, value, columnType],
+    () => (!open || isInitialNull ? '' : formatCellEditDraft(value, columnType)),
+    [open, isInitialNull, value, columnType],
   );
 
   const [isNullDraft, setIsNullDraft] = useState(isInitialNull);
@@ -55,7 +55,13 @@ export default function DBCellDrawer({
   useEffect(() => {
     openEpochRef.current++;
     setSaving(false);
-    if (!open) return;
+    if (!open) {
+      setTextDraft('');
+      setValidationError('');
+      setIsNullDraft(true);
+      confirmingCloseRef.current = false;
+      return;
+    }
     const nextNull = value === null || value === undefined;
     setIsNullDraft(nextNull);
     setTextDraft(nextNull ? '' : formatCellEditDraft(value, columnType));
@@ -68,13 +74,13 @@ export default function DBCellDrawer({
     (isNullDraft !== isInitialNull || (!isNullDraft && textDraft !== initialText));
 
   const prettyJson = useMemo(
-    () => (isNullDraft ? null : tryPrettyJson(textDraft)),
-    [isNullDraft, textDraft],
+    () => (!open || isNullDraft ? null : tryPrettyJson(textDraft)),
+    [open, isNullDraft, textDraft],
   );
 
   const byteSize = useMemo(
-    () => (isNullDraft ? 0 : utf8Encoder.encode(textDraft).length),
-    [isNullDraft, textDraft],
+    () => (!open || isNullDraft ? 0 : utf8Encoder.encode(textDraft).length),
+    [open, isNullDraft, textDraft],
   );
 
   const handleRequestClose = useCallback(async () => {

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"devdeck"
+	"devdeck/internal/ai"
 	"devdeck/internal/api"
 	"devdeck/internal/buildinfo"
 	"devdeck/internal/db"
@@ -77,8 +78,20 @@ func newAppHTTPServer(appCtx context.Context, handler http.Handler) *http.Server
 	return &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return appCtx },
 	}
+}
+
+func trimBackgroundMemory(ctx context.Context, apiSrv *api.Server, database *db.DB) {
+	if apiSrv != nil {
+		apiSrv.TrimIdleResources(2 * time.Minute)
+	}
+	ai.CloseIdleConnections()
+	if database != nil {
+		database.TrimMemory(ctx)
+	}
+	debug.FreeOSMemory()
 }
 
 func shutdownHTTPServer(httpServer *http.Server, appCancel context.CancelFunc, timeout time.Duration) {
@@ -91,12 +104,12 @@ func shutdownHTTPServer(httpServer *http.Server, appCancel context.CancelFunc, t
 }
 
 func tryOpenExistingInstance(dataDir string, noOpen, browserTab bool) (bool, error) {
-	existingURL, ok := findExistingInstance(dataDir, defaultHealthProbe)
+	existingURL, pid, ok := findExistingInstance(dataDir, defaultHealthProbe)
 	if !ok {
 		return false, nil
 	}
 	if !noOpen {
-		if !browserTab && desktop.FocusExistingWindow() {
+		if !browserTab && desktop.FocusExistingWindow(pid) {
 			return true, nil
 		}
 		if err := desktop.OpenAppWindow(existingURL, browserTab); err != nil {
@@ -190,6 +203,26 @@ func runWithLog(host *string, port *int, dataDir *string, noOpen, browserTab *bo
 	if err := wfSvc.SeedDefaults(context.Background()); err != nil {
 		log.Printf("初始化默认工作流模板失败: %v", err)
 	}
+	wfSvc.SetScheduleAlertHandler(func(a workflow.ScheduleAlert) {
+		title := "巡检异常 · " + a.WorkflowName
+		var body string
+		if a.Failed {
+			body = "定时巡检失败：" + a.ErrorText
+		} else {
+			var parts []string
+			if a.NewErrCount > 0 {
+				parts = append(parts, fmt.Sprintf("新增 %d 类报错", a.NewErrCount))
+			}
+			if a.SpikeCount > 0 {
+				parts = append(parts, fmt.Sprintf("%d 类频次激增", a.SpikeCount))
+			}
+			body = strings.Join(parts, "，")
+			if a.TopTemplate != "" {
+				body += "\n" + a.TopTemplate
+			}
+		}
+		desktop.NotifyWorkflowAlert(title, body, a.WorkflowID, a.RunID)
+	})
 	wfSvc.StartScheduler()
 	defer wfSvc.Shutdown(5 * time.Second)
 
@@ -258,17 +291,25 @@ func runWithLog(host *string, port *int, dataDir *string, noOpen, browserTab *bo
 	if !*noOpen && !*browserTab {
 		closeWinCh := make(chan struct{})
 		winDoneCh := make(chan struct{})
-		var serveErrOut error
+		watchDoneCh := make(chan struct{})
+		var (
+			exitRequested bool
+			serveErrOut   error
+		)
 		go func() {
+			defer close(watchDoneCh)
 			select {
 			case <-sigCh:
 				log.Printf("正在关闭 %s...", buildinfo.AppName)
+				exitRequested = true
 				close(closeWinCh)
 			case <-shutdownCh:
 				log.Printf("收到界面退出指令，正在关闭 %s...", buildinfo.AppName)
+				exitRequested = true
 				close(closeWinCh)
 			case serveErr := <-errCh:
 				serveErrOut = serveErr
+				exitRequested = true
 				close(closeWinCh)
 			case <-winDoneCh:
 			}
@@ -279,8 +320,12 @@ func runWithLog(host *string, port *int, dataDir *string, noOpen, browserTab *bo
 			Title:   buildinfo.AppName,
 			DataDir: *dataDir,
 			CloseCh: closeWinCh,
+			OnBackgroundTrim: func() {
+				trimBackgroundMemory(appCtx, apiSrv, database)
+			},
 		})
 		close(winDoneCh)
+		<-watchDoneCh
 		if handled {
 			log.Printf("主窗口已关闭，正在停止 %s...", buildinfo.AppName)
 			shutdownHTTPServer(httpServer, appCancel, 5*time.Second)
@@ -288,6 +333,14 @@ func runWithLog(host *string, port *int, dataDir *string, noOpen, browserTab *bo
 				return fmt.Errorf("HTTP 服务异常退出: %w", serveErrOut)
 			}
 			return winErr
+		}
+		if serveErrOut != nil {
+			appCancel()
+			return fmt.Errorf("HTTP 服务异常退出: %w", serveErrOut)
+		}
+		if exitRequested {
+			shutdownHTTPServer(httpServer, appCancel, 5*time.Second)
+			return nil
 		}
 		if winErr != nil {
 			log.Printf("启动原生桌面窗口失败，回退至浏览器窗口: %v", winErr)

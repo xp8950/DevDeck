@@ -73,7 +73,12 @@ export default function SnippetManagerModal({
   }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setItems([]);
+      setError('');
+      setLoading(false);
+      return;
+    }
     resetForm();
     void loadAll();
   }, [open, resetForm, loadAll]);

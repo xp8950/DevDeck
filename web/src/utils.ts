@@ -508,3 +508,233 @@ export function formatPermBits(bits: PermBits): { octal: string; rwx: string } {
   const rwx = `${groupToRwx(bits.owner)}${groupToRwx(bits.group)}${groupToRwx(bits.other)}`;
   return { octal, rwx };
 }
+
+/**
+ * 先解绑 WebSocket 事件回调闭包，再对尚未关闭的连接安全调用 close，
+ * 防止高延迟半死连接在 CLOSING 阶段长期钉死已卸载的终端或日志大缓冲。
+ */
+export function closeWebSocketCleanly(ws: WebSocket | null | undefined): void {
+  if (!ws) return;
+  ws.onopen = null;
+  ws.onmessage = null;
+  ws.onerror = null;
+  ws.onclose = null;
+  if (ws.readyState === 0 || ws.readyState === 1) {
+    try {
+      ws.close();
+    } catch {
+      // 忽略关闭瞬间的状态竞态异常
+    }
+  }
+}
+
+/** 按当前日志字号计算不自动换行模式下的确定单行像素高度。 */
+export function computeLogRowHeight(fontSize: number): number {
+  const safeFont = Math.max(10, Math.floor(fontSize));
+  return Math.ceil(safeFont * 1.6) + 6;
+}
+
+/** 计算虚拟滚动容器将目标索引行居中定位所需的纵向滚动偏移。 */
+export function computeCenteredScrollTop(
+  targetIndex: number,
+  rowHeight: number,
+  clientHeight: number,
+): number {
+  if (targetIndex < 0 || rowHeight <= 0) return 0;
+  return Math.max(0, Math.round(targetIndex * rowHeight - Math.max(0, clientHeight) / 2));
+}
+
+export const DIR_CACHE_TTL_MS = 45_000;
+export const DIR_CACHE_MAX_KEYS = 48;
+export const DIR_CACHE_MAX_ENTRIES = 1000;
+
+export interface BoundedDirCacheValue<TEntry> {
+  entries: TEntry[];
+  home: string;
+  fetchedAt: number;
+}
+
+/** 读取有界目录补全缓存：命中未过期条目时自动刷新最近访问顺序，过期则移除。 */
+export function readBoundedDirCache<TEntry>(
+  cache: Map<string, BoundedDirCacheValue<TEntry>>,
+  key: string,
+  now = Date.now(),
+  ttlMs = DIR_CACHE_TTL_MS,
+): BoundedDirCacheValue<TEntry> | undefined {
+  const hit = cache.get(key);
+  if (!hit) return undefined;
+  if (now - hit.fetchedAt > ttlMs) {
+    cache.delete(key);
+    return undefined;
+  }
+  cache.delete(key);
+  cache.set(key, hit);
+  return hit;
+}
+
+/** 写入有界目录补全缓存：清扫过期键、截断超大目录条目并按最近最少使用上限淘汰旧键。 */
+export function writeBoundedDirCache<TEntry>(
+  cache: Map<string, BoundedDirCacheValue<TEntry>>,
+  key: string,
+  value: BoundedDirCacheValue<TEntry>,
+  opts?: {
+    now?: number;
+    ttlMs?: number;
+    maxKeys?: number;
+    maxEntries?: number;
+  },
+): void {
+  const now = opts?.now ?? Date.now();
+  const ttlMs = opts?.ttlMs ?? DIR_CACHE_TTL_MS;
+  const maxKeys = opts?.maxKeys ?? DIR_CACHE_MAX_KEYS;
+  const maxEntries = opts?.maxEntries ?? DIR_CACHE_MAX_ENTRIES;
+
+  for (const [k, item] of cache) {
+    if (now - item.fetchedAt > ttlMs) {
+      cache.delete(k);
+    }
+  }
+
+  const cappedEntries =
+    value.entries.length > maxEntries ? value.entries.slice(0, maxEntries) : value.entries;
+
+  if (cache.has(key)) {
+    cache.delete(key);
+  }
+  cache.set(key, {
+    entries: cappedEntries,
+    home: value.home,
+    fetchedAt: value.fetchedAt,
+  });
+
+  while (cache.size > maxKeys) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey === undefined) break;
+    cache.delete(oldestKey);
+  }
+}
+
+/** 清理指定主机关联的全部目录补全缓存与在途探测键。 */
+export function purgeServerScopedKeys(
+  cache: Map<string, unknown>,
+  inFlight: Set<string>,
+  serverId: string,
+): void {
+  if (!serverId) return;
+  const prefix = `${serverId}:`;
+  for (const key of cache.keys()) {
+    if (key.startsWith(prefix)) {
+      cache.delete(key);
+    }
+  }
+  for (const key of inFlight) {
+    if (key.startsWith(prefix)) {
+      inFlight.delete(key);
+    }
+  }
+}
+
+export const MAX_RETAINED_SQL_RESULT_TABS = 3;
+export const LARGE_SQL_RESULT_ROW_THRESHOLD = 200;
+
+/** 更新 SQL 查询标签页的最近活跃顺序，过滤已关闭标签并保持非 SQL 标签切换时不丢失活跃排序。 */
+export function touchSqlTabLru(
+  order: readonly string[],
+  activeTabId: string,
+  validTabIds: readonly string[],
+): string[] {
+  const validSet = new Set(validTabIds);
+  const next: string[] = [];
+  if (validSet.has(activeTabId)) {
+    next.push(activeTabId);
+  }
+  for (const id of order) {
+    if (id !== activeTabId && validSet.has(id)) {
+      next.push(id);
+    }
+  }
+  for (const id of validTabIds) {
+    if (!next.includes(id)) {
+      next.push(id);
+    }
+  }
+  return next;
+}
+
+/** 统计单次 SQL 执行结果中所有语句累计返回的数据行数。 */
+export function countSqlResultTotalRows(
+  execResult: { results?: ReadonlyArray<{ rows?: ReadonlyArray<unknown> | null }> } | null | undefined,
+): number {
+  if (!execResult || !Array.isArray(execResult.results)) return 0;
+  let total = 0;
+  for (const stmt of execResult.results) {
+    if (Array.isArray(stmt.rows)) {
+      total += stmt.rows.length;
+    }
+  }
+  return total;
+}
+
+/** 判断排在最近活跃前 N 名之外的后台隐藏 SQL 标签页是否需要自动释放大结果集。 */
+export function shouldEvictBgSqlResult(opts: {
+  visible: boolean;
+  keepFullResult: boolean;
+  executing: boolean;
+  execResult: { results?: ReadonlyArray<{ rows?: ReadonlyArray<unknown> | null }> } | null | undefined;
+  rowThreshold?: number;
+}): boolean {
+  if (opts.visible || opts.keepFullResult || opts.executing || !opts.execResult) {
+    return false;
+  }
+  const threshold = opts.rowThreshold ?? LARGE_SQL_RESULT_ROW_THRESHOLD;
+  return countSqlResultTotalRows(opts.execResult) > threshold;
+}
+
+export const MAX_LOADED_REDIS_KEYS = 5000;
+
+export interface MergeRedisKeysResult<T extends { key: string }> {
+  keys: T[];
+  hasMore: boolean;
+  capped: boolean;
+}
+
+/**
+ * 复用持久去重集合增量合并 Redis 扫描结果，并在触及安全上限时自动停止继续分页加载。
+ */
+export function mergeRedisScanBatch<T extends { key: string }>(
+  prev: readonly T[],
+  incoming: readonly T[],
+  seen: Set<string>,
+  remoteHasMore: boolean,
+  maxKeys = MAX_LOADED_REDIS_KEYS,
+): MergeRedisKeysResult<T> {
+  if (prev.length >= maxKeys) {
+    return {
+      keys: prev.length === maxKeys ? (prev as T[]) : prev.slice(0, maxKeys),
+      hasMore: false,
+      capped: true,
+    };
+  }
+  let next: T[] | null = null;
+  let hitCap = false;
+  for (const item of incoming) {
+    if (seen.has(item.key)) continue;
+    const curLen = next ? next.length : prev.length;
+    if (curLen >= maxKeys) {
+      hitCap = true;
+      break;
+    }
+    seen.add(item.key);
+    if (!next) {
+      next = [...prev];
+    }
+    next.push(item);
+  }
+  const finalKeys = next ?? (prev as T[]);
+  const reachedCap = hitCap || (finalKeys.length >= maxKeys && remoteHasMore);
+  return {
+    keys: finalKeys,
+    hasMore: reachedCap ? false : remoteHasMore,
+    capped: reachedCap,
+  };
+}

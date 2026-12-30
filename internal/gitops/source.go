@@ -503,18 +503,9 @@ func readGitBlobBytes(ctx context.Context, cleanRepo, sha, cleanRel string) ([]b
 	cmdCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	emptyHooksDir, hookErr := os.MkdirTemp("", "devdeck-nohooks-*")
-	if hookErr == nil {
-		defer func() { _ = os.RemoveAll(emptyHooksDir) }()
-	}
-	args := []string{"-c", "core.fsmonitor=false", "-c", "core.quotepath=false"}
-	if hookErr == nil {
-		args = append(args, "-c", "core.hooksPath="+emptyHooksDir)
-	}
-	args = append(args, "-C", cleanRepo, "show", sha+":"+cleanRel)
+	args := baseGitArgs(cleanRepo, "show", sha+":"+cleanRel)
 	cmd := exec.CommandContext(cmdCtx, "git", args...)
-	procutil.HideConsole(cmd)
-	cmd.WaitDelay = 2 * time.Second
+	procutil.PrepareCommand(cmd)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0")
 
 	stdout := capped.New(maxBlobBytes)
@@ -592,26 +583,18 @@ func runGitGrepAtSHA(ctx context.Context, cleanRepo, sha, query, cleanPrefix str
 	cmdCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	emptyHooksDir, hookErr := os.MkdirTemp("", "devdeck-nohooks-*")
-	if hookErr == nil {
-		defer func() { _ = os.RemoveAll(emptyHooksDir) }()
-	}
-	args := []string{"-c", "core.fsmonitor=false", "-c", "core.quotepath=false"}
-	if hookErr == nil {
-		args = append(args, "-c", "core.hooksPath="+emptyHooksDir)
-	}
-	args = append(args, "-C", cleanRepo, "grep", "-n", "-I", "-F", "--max-count=12")
+	grepArgs := make([]string, 0, 10)
+	grepArgs = append(grepArgs, "grep", "-n", "-I", "-F", "--max-count=12")
 	if ignoreCase {
-		args = append(args, "-i")
+		grepArgs = append(grepArgs, "-i")
 	}
-	args = append(args, "-e", query, sha)
+	grepArgs = append(grepArgs, "-e", query, sha)
 	if cleanPrefix != "" {
-		args = append(args, "--", cleanPrefix)
+		grepArgs = append(grepArgs, "--", cleanPrefix)
 	}
 
-	cmd := exec.CommandContext(cmdCtx, "git", args...)
-	procutil.HideConsole(cmd)
-	cmd.WaitDelay = 2 * time.Second
+	cmd := exec.CommandContext(cmdCtx, "git", baseGitArgs(cleanRepo, grepArgs...)...)
+	procutil.PrepareCommand(cmd)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0")
 
 	stdout := capped.New(maxGitOutputBytes)

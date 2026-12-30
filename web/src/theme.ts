@@ -54,6 +54,12 @@ export function applyTheme(
   };
 
   const fxEnabled = root.dataset.fx !== 'off';
+  if (!fxEnabled && transitionTimer !== null) {
+    window.clearTimeout(transitionTimer);
+    transitionTimer = null;
+    root.classList.remove('dv-theme-transition');
+  }
+
   if (opts?.animate && opts.origin && fxEnabled && !reduced && typeof docWithVT.startViewTransition === 'function') {
     const { x, y } = opts.origin;
     const endRadius = Math.hypot(
@@ -75,7 +81,7 @@ export function applyTheme(
     }
   }
 
-  if (opts?.animate && !reduced) {
+  if (opts?.animate && fxEnabled && !reduced) {
     root.classList.add('dv-theme-transition');
     if (transitionTimer !== null) window.clearTimeout(transitionTimer);
     transitionTimer = window.setTimeout(() => {

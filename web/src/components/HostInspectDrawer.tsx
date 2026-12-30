@@ -98,7 +98,15 @@ export default function HostInspectDrawer({
   useEscapeKey(open, onClose);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      reqRef.current++;
+      setLoading(false);
+      setData(null);
+      setError('');
+      setQuery('');
+      setTunnelBusyKey(null);
+      return;
+    }
     setActiveTab(initialTab);
     setProcSort(initialProcessSort);
   }, [open, initialTab, initialProcessSort]);

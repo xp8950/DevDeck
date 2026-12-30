@@ -4,7 +4,7 @@ import { Terminal, type ITheme } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon, type ISearchOptions } from '@xterm/addon-search';
-import { compileSearchRegex } from '../utils';
+import { closeWebSocketCleanly, compileSearchRegex } from '../utils';
 
 export type TermConnState = 'connecting' | 'connected' | 'closed';
 
@@ -220,6 +220,20 @@ const XTermSession = forwardRef<XTermSessionHandle, Props>(function XTermSession
   }));
 
   useEffect(() => {
+    const syncCursorBlink = () => {
+      if (!termRef.current) return;
+      termRef.current.options.cursorBlink = Boolean(
+        visible && (typeof document === 'undefined' || !document.hidden),
+      );
+    };
+    syncCursorBlink();
+    document.addEventListener('visibilitychange', syncCursorBlink);
+    return () => {
+      document.removeEventListener('visibilitychange', syncCursorBlink);
+    };
+  }, [visible]);
+
+  useEffect(() => {
     if (!visible || !fitRef.current || !containerRef.current) return;
     let raf2 = 0;
     const raf = requestAnimationFrame(() => {
@@ -246,7 +260,9 @@ const XTermSession = forwardRef<XTermSessionHandle, Props>(function XTermSession
 
     const term = new Terminal({
       allowProposedApi: true,
-      cursorBlink: true,
+      cursorBlink: Boolean(
+        visibleRef.current && (typeof document === 'undefined' || !document.hidden),
+      ),
       scrollback: 5000,
       fontSize: 13,
       lineHeight: 1.35,
@@ -287,6 +303,9 @@ const XTermSession = forwardRef<XTermSessionHandle, Props>(function XTermSession
     fitRef.current = fitAddon;
     searchAddonRef.current = searchAddon;
     termRef.current = term;
+    term.options.cursorBlink = Boolean(
+      visibleRef.current && (typeof document === 'undefined' || !document.hidden),
+    );
 
     const initialFitRaf = requestAnimationFrame(() => {
       if (!disposed) safeFit();
@@ -409,7 +428,7 @@ const XTermSession = forwardRef<XTermSessionHandle, Props>(function XTermSession
       disp.dispose();
       searchResDisp.dispose();
       searchAddon.dispose();
-      ws.close();
+      closeWebSocketCleanly(ws);
       term.dispose();
       wsRef.current = null;
       termRef.current = null;

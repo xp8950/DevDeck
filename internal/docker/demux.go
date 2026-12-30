@@ -13,7 +13,11 @@ import (
 	"devdeck/internal/logclean"
 )
 
-const maxLogLineBytes = 1 << 20 // 单条解码日志 1 MiB 上限保护
+const (
+	maxLogLineBytes      = 1 << 20 // 单条解码日志 1 MiB 上限保护
+	maxRetainedLogBufCap = 64 * 1024
+	muxReadChunkBytes    = 32 * 1024
+)
 
 var streamNames = [3]string{
 	1: "stdout",
@@ -27,7 +31,7 @@ func splitTimestampAndLine(raw string) (ts string, line string) {
 	if idx := strings.IndexByte(raw, ' '); idx > 10 && idx < 40 {
 		candidate := raw[:idx]
 		if _, err := time.Parse(time.RFC3339Nano, candidate); err == nil {
-			ts = candidate
+			ts = strings.Clone(candidate)
 			raw = raw[idx+1:]
 		}
 	}
@@ -80,7 +84,11 @@ func streamTTYLogs(r io.Reader, emit func(LogEntry) error) error {
 			return nil
 		}
 		ts, text := splitTimestampAndLine(string(lineBuf))
-		lineBuf = lineBuf[:0]
+		if cap(lineBuf) > maxRetainedLogBufCap {
+			lineBuf = nil
+		} else {
+			lineBuf = lineBuf[:0]
+		}
 		if skipEmpty && ts == "" && text == "" {
 			return nil
 		}
@@ -128,11 +136,61 @@ func streamTTYLogs(r io.Reader, emit func(LogEntry) error) error {
 }
 
 func streamMultiplexedLogs(r io.Reader, emit func(LogEntry) error) error {
-	header := make([]byte, 8)
+	br := bufio.NewReaderSize(r, muxReadChunkBytes)
+	var header [8]byte
+	chunkBuf := make([]byte, muxReadChunkBytes)
 	var pending [3][]byte // 下标 1=stdout，2=stderr
 
+	drainPending := func(bufIdx int) error {
+		buf := pending[bufIdx]
+		if len(buf) == 0 {
+			return nil
+		}
+		lastNL := bytes.LastIndexByte(buf, '\n')
+		if lastNL == -1 {
+			if len(buf) <= maxLogLineBytes {
+				return nil
+			}
+			for len(buf) >= maxLogLineBytes {
+				if err := emitLines(streamNames[bufIdx], buf[:maxLogLineBytes], emit); err != nil {
+					return err
+				}
+				buf = buf[maxLogLineBytes:]
+			}
+			if len(buf) > 0 {
+				cp := make([]byte, len(buf))
+				copy(cp, buf)
+				pending[bufIdx] = cp
+			} else {
+				pending[bufIdx] = nil
+			}
+			return nil
+		}
+
+		complete := buf[:lastNL+1]
+		rem := buf[lastNL+1:]
+		if emitErr := emitLines(streamNames[bufIdx], complete, emit); emitErr != nil {
+			return emitErr
+		}
+		if len(rem) > 0 {
+			if cap(pending[bufIdx]) > maxRetainedLogBufCap {
+				cp := make([]byte, len(rem))
+				copy(cp, rem)
+				pending[bufIdx] = cp
+			} else {
+				copy(pending[bufIdx], rem)
+				pending[bufIdx] = pending[bufIdx][:len(rem)]
+			}
+		} else if cap(pending[bufIdx]) > maxRetainedLogBufCap {
+			pending[bufIdx] = nil
+		} else {
+			pending[bufIdx] = pending[bufIdx][:0]
+		}
+		return nil
+	}
+
 	for {
-		if _, err := io.ReadFull(r, header); err != nil {
+		if _, err := io.ReadFull(br, header[:]); err != nil {
 			if errors.Is(err, io.EOF) {
 				for _, idx := range []int{1, 2} {
 					if len(pending[idx]) > 0 {
@@ -157,42 +215,24 @@ func streamMultiplexedLogs(r io.Reader, emit func(LogEntry) error) error {
 		if uint64(frameLen) > uint64(maxLogLineBytes*8) {
 			return fmt.Errorf("log frame too large: %d bytes", frameLen)
 		}
-		size := int(frameLen)
 
-		payload := make([]byte, size)
-		if _, err := io.ReadFull(r, payload); err != nil {
-			return err
-		}
-
-		combined := append(pending[bufIdx], payload...)
-		lastNL := bytes.LastIndexByte(combined, '\n')
-		if lastNL == -1 {
-			if len(combined) > maxLogLineBytes {
-				for len(combined) > 0 {
-					n := min(len(combined), maxLogLineBytes)
-					if emitErr := emitLines(streamNames[bufIdx], combined[:n], emit); emitErr != nil {
-						return emitErr
-					}
-					combined = combined[n:]
-				}
-				pending[bufIdx] = nil
-			} else {
-				pending[bufIdx] = combined
+		remaining := int(frameLen)
+		for remaining > 0 {
+			toRead := min(remaining, len(chunkBuf))
+			n, err := io.ReadFull(br, chunkBuf[:toRead])
+			if n > 0 {
+				pending[bufIdx] = append(pending[bufIdx], chunkBuf[:n]...)
+				remaining -= n
 			}
-			continue
-		}
-
-		complete := combined[:lastNL+1]
-		rem := combined[lastNL+1:]
-		if len(rem) > 0 {
-			cp := make([]byte, len(rem))
-			copy(cp, rem)
-			pending[bufIdx] = cp
-		} else {
-			pending[bufIdx] = nil
-		}
-		if emitErr := emitLines(streamNames[bufIdx], complete, emit); emitErr != nil {
-			return emitErr
+			if err != nil {
+				if errors.Is(err, io.EOF) {
+					return io.ErrUnexpectedEOF
+				}
+				return err
+			}
+			if err := drainPending(bufIdx); err != nil {
+				return err
+			}
 		}
 	}
 }

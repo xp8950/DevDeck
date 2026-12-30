@@ -53,8 +53,7 @@ func localStacksBaseDir() (string, error) {
 
 func runLocalComposeCmd(ctx context.Context, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "docker", args...)
-	procutil.HideConsole(cmd)
-	cmd.WaitDelay = 2 * time.Second
+	procutil.PrepareCommand(cmd)
 	buf := capped.New(maxSSHCmdOutputBytes)
 	cmd.Stdout = buf
 	cmd.Stderr = buf

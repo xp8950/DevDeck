@@ -124,7 +124,6 @@ type foldedEvent struct {
 	severity  string
 	traceID   string
 	logger    string
-	message   string
 	sample    string
 	norm      string
 }
@@ -209,10 +208,13 @@ func parseStructured(line, fallbackTS string) (ts, sev, traceID, logger, msg str
 				logger = last
 			}
 		}
+		ts = strings.Clone(ts)
+		traceID = strings.Clone(traceID)
+		logger = strings.Clone(logger)
 		sev = classifyMessage(level, msg)
 		return
 	}
-	return fallbackTS, classifyMessage("", line), "", "", strings.TrimSpace(line)
+	return strings.Clone(fallbackTS), classifyMessage("", line), "", "", strings.TrimSpace(line)
 }
 
 func parseLogTime(raw string) (time.Time, bool) {
@@ -406,7 +408,6 @@ func ProcessWithStats(lines []RawLine, opts CleanOptions) ([]Cluster, CleanStats
 			severity:  sev,
 			traceID:   traceID,
 			logger:    logger,
-			message:   redactedMsg,
 			sample:    TruncateUTF8(redactedSample, 4096),
 			norm:      norm,
 		})

@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+
+	"devdeck/internal/procutil"
 )
 
 func candidateBrowsers() []string {
@@ -31,16 +33,17 @@ func OpenAppWindow(url string, useBrowserTab bool) error {
 			if _, err := os.Stat(bin); err == nil {
 				cmd := exec.Command(bin, "--app="+url, "--window-size=1440,900")
 				if err := cmd.Start(); err == nil {
-					go func() { _ = cmd.Wait() }()
+					_ = cmd.Process.Release()
 					return nil
 				}
 			}
 		}
 	}
 	cmd := exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	procutil.HideConsole(cmd)
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	go func() { _ = cmd.Wait() }()
+	_ = cmd.Process.Release()
 	return nil
 }

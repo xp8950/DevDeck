@@ -945,7 +945,7 @@ func (c *Client) extractLargeTarViaSSH(
 	// 1) 先用 tar -tf 输出逐行路径；2) 再用 tar --numeric-owner -tvf 校验零软硬链接/设备文件以及单文件 <=1GiB / 总计 <=4GiB（大小列非纯数字时 fail closed exit 45，防止含空格用户名移位绕过）。
 	qArc := shellSingleQuote(archivePath)
 	checkScript := fmt.Sprintf(
-		"LC_ALL=C tar -tf %s && printf '%s\\n' && { LC_ALL=C tar --numeric-owner -tvf %s || printf '===DEVDECK_TAR_ERR===\\n'; } | awk '$0==\"===DEVDECK_TAR_ERR===\"{exit 45} {c=substr($1,1,1); if((c!=\"-\" && c!=\"d\") || / link to /){exit 42}; if(index($2,\"/\")>0){if($3!~/^[0-9]+$/){exit 45}; sz=$3+0}else{if($5!~/^[0-9]+$/){exit 45}; sz=$5+0}; if(sz>%d){exit 43}; tot+=sz; if(tot>%d){exit 44}}'",
+		"LC_ALL=C tar -tf %s && printf '%s\\n' && { LC_ALL=C tar --numeric-owner -tvf %s || printf '===DEVDECK_TAR_ERR===\\n'; } | awk 'NR%%1000==0{print \".\"; fflush()} $0==\"===DEVDECK_TAR_ERR===\"{exit 45} {c=substr($1,1,1); if((c!=\"-\" && c!=\"d\") || / link to /){exit 42}; if(index($2,\"/\")>0){if($3!~/^[0-9]+$/){exit 45}; sz=$3+0}else{if($5!~/^[0-9]+$/){exit 45}; sz=$5+0}; if(sz>%d){exit 43}; tot+=sz; if(tot>%d){exit 44}}'",
 		qArc,
 		tvfMarker,
 		qArc,
@@ -1008,6 +1008,9 @@ func (c *Client) extractLargeTarViaSSH(
 		checkErr = closeErr
 	}
 	if checkErr != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return 0, true, ctx.Err()
+		}
 		msg := checkErr.Error()
 		switch {
 		case strings.Contains(msg, "status 42"), strings.Contains(msg, "exit 42"):

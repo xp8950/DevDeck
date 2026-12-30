@@ -171,6 +171,9 @@ func (c *Client) PullImage(ctx context.Context, ref string) (string, error) {
 	if ref == "" {
 		return "", &BadInputError{Message: "镜像名称不能为空"}
 	}
+	doneOp := c.beginOp()
+	defer doneOp()
+
 	fromImage := ref
 	tag := ""
 	if !strings.Contains(ref, "@") {

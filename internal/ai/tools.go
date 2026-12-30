@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"regexp"
@@ -27,10 +28,11 @@ import (
 )
 
 const (
-	perToolTimeout   = 12 * time.Second
-	maxToolJSONRunes = 9000
-	maxToolLogsLines = 180
-	defaultToolTail  = 100
+	perToolTimeout         = 12 * time.Second
+	maxToolJSONRunes       = 9000
+	maxToolLogsLines       = 180
+	defaultToolTail        = 100
+	maxToolRawLogLineBytes = 4096
 )
 
 var (
@@ -238,8 +240,32 @@ func (s *liveDiagnosticSource) FetchContainerLogs(
 	}
 	defer rc.Close()
 
+	return collectAndRedactContainerLogs(ctx, rc, detail.Tty, tail, kwLower)
+}
+
+func clampUTF8Clone(s string, maxBytes int) string {
+	if maxBytes <= 0 || s == "" {
+		return ""
+	}
+	if len(s) > maxBytes {
+		limit := maxBytes
+		for limit > 0 && !utf8.RuneStart(s[limit]) {
+			limit--
+		}
+		s = s[:limit]
+	}
+	return strings.Clone(s)
+}
+
+func collectAndRedactContainerLogs(
+	ctx context.Context,
+	rc io.Reader,
+	tty bool,
+	tail int,
+	kwLower string,
+) ([]string, error) {
 	var rawLines []string
-	_ = docker.StreamLogs(rc, detail.Tty, func(entry docker.LogEntry) error {
+	_ = docker.StreamLogs(rc, tty, func(entry docker.LogEntry) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -247,8 +273,9 @@ func (s *liveDiagnosticSource) FetchContainerLogs(
 		if sLine == "" {
 			return nil
 		}
+		sLine = clampUTF8Clone(sLine, maxToolRawLogLineBytes)
 		if entry.Timestamp != "" && !leadingBracketTimeRE.MatchString(sLine) {
-			sLine = entry.Timestamp + " " + sLine
+			sLine = clampUTF8Clone(entry.Timestamp+" "+sLine, maxToolRawLogLineBytes)
 		}
 		rawLines = append(rawLines, sLine)
 		return nil
@@ -263,7 +290,7 @@ func (s *liveDiagnosticSource) FetchContainerLogs(
 		}
 		redacted = filtered
 	}
-	if len(redacted) > tail {
+	if tail > 0 && len(redacted) > tail {
 		redacted = redacted[len(redacted)-tail:]
 	}
 	return redacted, nil
@@ -716,7 +743,7 @@ func buildDiagnosticEinoTools(
 	if src == nil {
 		return nil, nil
 	}
-	// 单测传入自定义 fakeDiagnosticSource（未经过 NewLiveDiagnosticSource）时默认开启全部工具便于验证。
+	// 自定义 DiagnosticSource 实现未经过 NewLiveDiagnosticSource 构造时默认开启全部工具能力。
 	if _, isLive := src.(*liveDiagnosticSource); !isLive {
 		caps = LiveSourceCapabilities{
 			HasDocker:     true,

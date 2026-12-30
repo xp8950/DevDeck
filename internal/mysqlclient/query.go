@@ -11,9 +11,10 @@ import (
 )
 
 const (
-	defaultSQLMaxRows  = 500
-	hardSQLMaxRows     = 2000
-	maxBatchStatements = 100
+	defaultSQLMaxRows          = 500
+	hardSQLMaxRows             = 2000
+	maxBatchStatements         = 100
+	maxTruncatedDrainProbeRows = 32
 )
 
 // DBSqlExecuteInput 描述 SQL 控制台执行请求。
@@ -98,6 +99,29 @@ func discardConn(c *sql.Conn) {
 	_ = c.Raw(func(_ any) error { return driver.ErrBadConn })
 }
 
+func extractUseDatabaseFallback(stmt string) string {
+	trimmed := strings.TrimSpace(stmt)
+	if len(trimmed) <= 3 || !strings.EqualFold(trimmed[:3], "USE") {
+		return ""
+	}
+	rest := strings.TrimSpace(trimmed[3:])
+	rest = strings.TrimRight(rest, "; \t\r\n")
+	if strings.HasPrefix(rest, "`") && strings.HasSuffix(rest, "`") && len(rest) >= 2 {
+		cand := strings.ReplaceAll(rest[1:len(rest)-1], "``", "`")
+		if ValidateIdent(cand) == nil {
+			return cand
+		}
+		return ""
+	}
+	if idx := strings.IndexAny(rest, " \t\r\n/*#"); idx > 0 {
+		rest = rest[:idx]
+	}
+	if ValidateIdent(rest) == nil {
+		return rest
+	}
+	return ""
+}
+
 // ExecuteSQL 拆分并校验 SQL 语句，实施只读锁（403）与高危语句拦截（409），并在同一会话连接上顺序执行。
 func (pm *PoolManager) ExecuteSQL(
 	ctx context.Context,
@@ -124,10 +148,11 @@ func (pm *PoolManager) ExecuteSQL(
 	}
 	maxRows = min(maxRows, hardSQLMaxRows)
 
-	cfg, db, err := pm.getConnAndPool(ctx, serverID, connID)
+	cfg, db, releasePool, err := pm.acquireConnAndPool(ctx, serverID, connID)
 	if err != nil {
 		return DBSqlExecuteResult{}, err
 	}
+	defer releasePool()
 
 	// 执行前统一预检所有语句。
 	classes := make([]SQLClassification, len(stmts))
@@ -162,11 +187,30 @@ func (pm *PoolManager) ExecuteSQL(
 	}
 
 	totalStart := time.Now()
-	sqlConn, err := db.Conn(ctx)
+	acquireSessionConn := func() (*sql.Conn, *abortableMySQLConn, error) {
+		c, cErr := db.Conn(ctx)
+		if cErr != nil {
+			return nil, nil, cErr
+		}
+		raw := pm.lookupAbortableConn(c)
+		if targetDB != "" {
+			if _, uErr := c.ExecContext(ctx, "USE "+QuoteIdent(targetDB)); uErr != nil {
+				discardConn(c)
+				_ = c.Close()
+				return nil, nil, uErr
+			}
+		}
+		return c, raw, nil
+	}
+
+	sqlConn, rawConn, err := acquireSessionConn()
 	if err != nil {
 		return DBSqlExecuteResult{}, err
 	}
 	defer func() {
+		if sqlConn == nil {
+			return
+		}
 		if retErr != nil {
 			taintsSession = true
 		}
@@ -176,14 +220,8 @@ func (pm *PoolManager) ExecuteSQL(
 		_ = sqlConn.Close()
 	}()
 
-	if targetDB != "" {
-		if _, err := sqlConn.ExecContext(ctx, "USE "+QuoteIdent(targetDB)); err != nil {
-			taintsSession = true
-			return DBSqlExecuteResult{}, err
-		}
-	}
-
 	results := make([]DBSqlStatementResult, 0, len(stmts))
+	hasNonUseSessionState := false
 	for i, stmt := range stmts {
 		cls := classes[i]
 		stmtStart := time.Now()
@@ -193,9 +231,45 @@ func (pm *PoolManager) ExecuteSQL(
 				return DBSqlExecuteResult{}, err
 			}
 			cols, colTypes, dataRows, truncated, scanErr := scanResultRows(rows, maxRows)
-			_ = rows.Close()
 			if scanErr != nil {
+				_ = rows.Close()
 				return DBSqlExecuteResult{}, scanErr
+			}
+			if truncated {
+				reachedEOF := false
+				for probe := 0; probe < maxTruncatedDrainProbeRows; probe++ {
+					if !rows.Next() {
+						reachedEOF = true
+						break
+					}
+				}
+				if !reachedEOF {
+					// 远端仍有大量未读行，直接中断底层套接字避免 rows.Close 全量排空剩余数百万行。
+					if rawConn != nil {
+						rawConn.abort()
+					}
+					_ = rows.Close()
+					discardConn(sqlConn)
+					_ = sqlConn.Close()
+					sqlConn = nil
+					rawConn = nil
+					if i+1 < len(stmts) {
+						if hasNonUseSessionState {
+							return DBSqlExecuteResult{}, fmt.Errorf("第 %d 条查询结果集过大已触发断流保护，因前序语句包含事务或会话状态变更，已中止后续语句执行以保障一致性", i+1)
+						}
+						sqlConn, rawConn, err = acquireSessionConn()
+						if err != nil {
+							return DBSqlExecuteResult{}, err
+						}
+					}
+				} else {
+					_ = rows.Close()
+				}
+			} else {
+				_ = rows.Close()
+			}
+			if cls.TaintsSession && cls.Verb != "USE" {
+				hasNonUseSessionState = true
 			}
 			dur := max(time.Since(stmtStart).Milliseconds(), 0)
 			if len(cols) == 0 {
@@ -221,6 +295,18 @@ func (pm *PoolManager) ExecuteSQL(
 			res, err := sqlConn.ExecContext(ctx, stmt)
 			if err != nil {
 				return DBSqlExecuteResult{}, err
+			}
+			if cls.Verb == "USE" {
+				var currentDB sql.NullString
+				if qErr := sqlConn.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&currentDB); qErr == nil {
+					if switched := strings.TrimSpace(currentDB.String); switched != "" && ValidateIdent(switched) == nil {
+						targetDB = switched
+					}
+				} else if fallback := extractUseDatabaseFallback(stmt); fallback != "" {
+					targetDB = fallback
+				}
+			} else if cls.TaintsSession {
+				hasNonUseSessionState = true
 			}
 			dur := max(time.Since(stmtStart).Milliseconds(), 0)
 			aff, _ := res.RowsAffected()

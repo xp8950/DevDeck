@@ -4,7 +4,6 @@ import {
   Columns3,
   Container,
   Database,
-  Eye,
   KeyRound,
   Loader2,
   Lock,
@@ -17,34 +16,38 @@ import {
   Server,
   SquareTerminal,
   Table2,
-  Trash2,
   X,
 } from 'lucide-react';
 import { isAbortError } from '../aiStream';
 import { api } from '../api';
 import { useSlidingTabIndicator } from '../hooks/useSlidingTabIndicator';
-import { formatRedisTTL, normalizeDBEngineType, redisTypeBadgeMeta } from '../redisHelpers';
+import { normalizeDBEngineType } from '../redisHelpers';
 import type {
   ConfirmFn,
   DBConnView,
   DBDatabaseSummary,
   DBEngineType,
+  DBSqlHistoryEntry,
+  DBSqlScript,
   DBTableSummary,
   DiscoveredDBContainer,
   NotifyFn,
   RedisKeyMeta,
   RedisServerSummary,
 } from '../types';
-import { errorMessage, shortImage } from '../utils';
+import {
+  MAX_LOADED_REDIS_KEYS,
+  MAX_RETAINED_SQL_RESULT_TABS,
+  errorMessage,
+  mergeRedisScanBatch,
+  touchSqlTabLru,
+} from '../utils';
 import Badge from './Badge';
 import DisconnectedState from './DisconnectedState';
 import EmptyState from './EmptyState';
-import { AnimatedList, AnimatedListItem } from './fx/AnimatedList';
 import SpecularButton from './fx/SpecularButton';
-import { useFxLevel } from './fx/useFxLevel';
-import SearchInput from './SearchInput';
-import Select, { type SelectOption } from './Select';
 import DBConnModal from './db/DBConnModal';
+import DBSidebar, { containerMatch, formatConnEndpoint } from './db/DBSidebar';
 import DBSqlConsoleTab from './db/DBSqlConsoleTab';
 import DBStructureTab from './db/DBStructureTab';
 import DBTableDataTab from './db/DBTableDataTab';
@@ -52,7 +55,6 @@ import RedisConsoleTab from './db/RedisConsoleTab';
 import RedisKeyCreateModal from './db/RedisKeyCreateModal';
 import RedisKeyDetailTab from './db/RedisKeyDetailTab';
 import RedisSummaryTab from './db/RedisSummaryTab';
-import LatticeLoader from './fx/LatticeLoader';
 
 interface Props {
   serverId: string;
@@ -78,59 +80,14 @@ interface SqlTabItem {
   defaultTitle: string;
 }
 
-const REDIS_TYPE_FILTER_OPTIONS: SelectOption[] = [
-  { value: '', label: '全部' },
-  { value: 'string', label: 'STR' },
-  { value: 'hash', label: 'HASH' },
-  { value: 'list', label: 'LIST' },
-  { value: 'set', label: 'SET' },
-  { value: 'zset', label: 'ZSET' },
-];
-
 function parseRedisDbIndex(raw?: string): number {
   const parsed = Number.parseInt(raw || '0', 10);
   return Number.isInteger(parsed) && parsed >= 0 ? parsed : 0;
 }
 
-function formatConnEndpoint(conn: Pick<DBConnView, 'type' | 'user' | 'host' | 'port'>): string {
-  const engine = normalizeDBEngineType(conn.type);
-  if (engine === 'redis') {
-    return conn.user ? `${conn.user}@${conn.host}:${conn.port}` : `${conn.host}:${conn.port}`;
-  }
-  return `${conn.user}@${conn.host}:${conn.port}`;
-}
-
-function redisTypeBadgeTone(type: string): 'accent' | 'info' | 'success' | 'warning' | 'neutral' {
-  switch ((type ?? '').trim().toLowerCase()) {
-    case 'string':
-      return 'accent';
-    case 'hash':
-    case 'zset':
-      return 'info';
-    case 'list':
-      return 'success';
-    case 'set':
-      return 'warning';
-    default:
-      return 'neutral';
-  }
-}
-
-function formatRowEstimate(n: number): string {
-  if (!Number.isFinite(n) || n <= 0) return '0';
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 10_000) return `${(n / 1_000).toFixed(1)}k`;
-  return n.toLocaleString();
-}
-
-function containerMatch(a?: string, b?: string): boolean {
-  if (!a || !b) return false;
-  const x = a.trim().toLowerCase();
-  const y = b.trim().toLowerCase();
-  if (!x || !y) return false;
-  return x === y || x.startsWith(y) || y.startsWith(x);
-}
-
+/**
+ * 统一数据库工作台（MySQL / Redis）：协调连接管理、左侧库表/键值导航与右侧多标签主工作区。
+ */
 export default function DatabaseView({
   serverId,
   isLocal,
@@ -172,9 +129,20 @@ export default function DatabaseView({
 
   const [tableSubView, setTableSubView] = useState<'data' | 'structure'>('data');
   const [sqlTabs, setSqlTabs] = useState<SqlTabItem[]>([]);
+  const [recentSqlTabIds, setRecentSqlTabIds] = useState<string[]>([]);
   const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<string>('table');
   const [schemaRefreshTick, setSchemaRefreshTick] = useState(0);
   const [connReloadTick, setConnReloadTick] = useState(0);
+
+  // 连接级共享 SQL 脚本库、执行历史与表字段补全缓存（单份维护下发给全部 SQL 标签页）
+  const [sqlScripts, setSqlScripts] = useState<DBSqlScript[]>([]);
+  const [loadingSqlScripts, setLoadingSqlScripts] = useState(false);
+  const [sqlHistory, setSqlHistory] = useState<DBSqlHistoryEntry[]>([]);
+  const [loadingSqlHistory, setLoadingSqlHistory] = useState(false);
+  const [sqlColumnsByTable, setSqlColumnsByTable] = useState<Record<string, string[]>>({});
+  const inflightSqlColsRef = useRef<Set<string>>(new Set());
+  const sqlConnScopeRef = useRef('');
+  const sqlDbScopeRef = useRef('');
 
   // Redis 工作台专属状态
   const [redisSummary, setRedisSummary] = useState<RedisServerSummary | null>(null);
@@ -184,6 +152,7 @@ export default function DatabaseView({
   const [redisKeys, setRedisKeys] = useState<RedisKeyMeta[]>([]);
   const [redisCursor, setRedisCursor] = useState(0);
   const [redisHasMore, setRedisHasMore] = useState(false);
+  const [redisKeysCapped, setRedisKeysCapped] = useState(false);
   const [loadingRedisKeys, setLoadingRedisKeys] = useState(false);
   const [loadingMoreRedisKeys, setLoadingMoreRedisKeys] = useState(false);
   const [redisKeysError, setRedisKeysError] = useState('');
@@ -201,6 +170,9 @@ export default function DatabaseView({
   const [connModalOpen, setConnModalOpen] = useState(false);
   const [editingConn, setEditingConn] = useState<DBConnView | null>(null);
   const tableDataDirtyRef = useRef(false);
+  const sqlDirtyByTabRef = useRef<Record<string, boolean>>({});
+  const redisSeenKeysRef = useRef<Set<string>>(new Set());
+  const redisKeysRef = useRef<RedisKeyMeta[]>([]);
 
   const canAccessDB = isLocal || connected;
 
@@ -208,18 +180,32 @@ export default function DatabaseView({
     tableDataDirtyRef.current = dirty;
   }, []);
 
+  const handleSqlTabDirtyChange = useCallback((tabId: string, dirty: boolean) => {
+    if (dirty) {
+      sqlDirtyByTabRef.current[tabId] = true;
+    } else {
+      delete sqlDirtyByTabRef.current[tabId];
+    }
+  }, []);
+
   const confirmDiscardTableEdits = useCallback(async (): Promise<boolean> => {
     if (!tableDataDirtyRef.current) return true;
-    const ok = await onConfirm(
+    return onConfirm(
       '放弃未提交修改',
       '当前表存在未提交的新增、修改或删除记录，切换后将丢失，是否继续？',
       { danger: true, confirmLabel: '放弃并切换' },
     );
-    if (ok) {
-      tableDataDirtyRef.current = false;
-    }
-    return ok;
   }, [onConfirm]);
+
+  const confirmDiscardConnectionEdits = useCallback(async (): Promise<boolean> => {
+    if (!(await confirmDiscardTableEdits())) return false;
+    if (!Object.values(sqlDirtyByTabRef.current).some(Boolean)) return true;
+    return onConfirm(
+      '放弃未保存的 SQL 脚本修改',
+      '当前连接存在已绑定脚本的未保存修改，切换连接后将丢失，是否继续？',
+      { danger: true, confirmLabel: '放弃并切换' },
+    );
+  }, [confirmDiscardTableEdits, onConfirm]);
 
   const activeServerRef = useRef(serverId);
   activeServerRef.current = serverId;
@@ -281,14 +267,24 @@ export default function DatabaseView({
     setSelectedTable(null);
     setTableSubView('data');
     setSqlTabs([]);
+    setRecentSqlTabIds([]);
     setActiveWorkspaceTab('table');
+    setSqlScripts([]);
+    setLoadingSqlScripts(false);
+    setSqlHistory([]);
+    setLoadingSqlHistory(false);
+    setSqlColumnsByTable({});
+    inflightSqlColsRef.current.clear();
     setRedisSummary(null);
     setLoadingRedisSummary(false);
     setRedisSummaryError('');
     setActiveRedisDb(0);
+    redisSeenKeysRef.current.clear();
+    redisKeysRef.current = [];
     setRedisKeys([]);
     setRedisCursor(0);
     setRedisHasMore(false);
+    setRedisKeysCapped(false);
     setLoadingRedisKeys(false);
     setLoadingMoreRedisKeys(false);
     setRedisKeysError('');
@@ -302,11 +298,13 @@ export default function DatabaseView({
     setConnModalOpen(false);
     setEditingConn(null);
     tableDataDirtyRef.current = false;
+    sqlDirtyByTabRef.current = {};
   }, [serverId]);
 
   const activateConnection = useCallback((connId: string | null, connHint?: DBConnView | null) => {
     if (connId === activeConnIdRef.current) return;
     tableDataDirtyRef.current = false;
+    sqlDirtyByTabRef.current = {};
     dbReqRef.current++;
     tablesReqRef.current++;
     redisSummaryReqRef.current++;
@@ -335,14 +333,24 @@ export default function DatabaseView({
     setSelectedTable(null);
     setTableSubView('data');
     setSqlTabs([]);
+    setRecentSqlTabIds([]);
     setActiveWorkspaceTab('table');
+    setSqlScripts([]);
+    setLoadingSqlScripts(false);
+    setSqlHistory([]);
+    setLoadingSqlHistory(false);
+    setSqlColumnsByTable({});
+    inflightSqlColsRef.current.clear();
     setRedisSummary(null);
     setLoadingRedisSummary(false);
     setRedisSummaryError('');
     setActiveRedisDb(nextRedisDb);
+    redisSeenKeysRef.current.clear();
+    redisKeysRef.current = [];
     setRedisKeys([]);
     setRedisCursor(0);
     setRedisHasMore(false);
+    setRedisKeysCapped(false);
     setLoadingRedisKeys(false);
     setLoadingMoreRedisKeys(false);
     setRedisKeysError('');
@@ -373,16 +381,24 @@ export default function DatabaseView({
         ) {
           return;
         }
-        let conns = connsRes.status === 'fulfilled' ? connsRes.value : [];
-        const disc = discRes.status === 'fulfilled' ? discRes.value : [];
-        if (connsRes.status === 'rejected' && !isAbortError(connsRes.reason) && !opts?.silent) {
-          onNotify(false, errorMessage(connsRes.reason, '加载数据库连接列表失败'));
+        if (connsRes.status === 'rejected') {
+          if (!isAbortError(connsRes.reason) && !opts?.silent) {
+            onNotify(false, errorMessage(connsRes.reason, '加载数据库连接失败'));
+          }
+          if (!isAbortError(connsRes.reason) && discRes.status === 'fulfilled') {
+            setDiscovered(discRes.value);
+          }
+          return;
         }
+        let conns = connsRes.value;
+        const disc = discRes.status === 'fulfilled' ? discRes.value : [];
         // 若 discover 侧刚把旧版不可达网桥 IP 自动修正为宿主机 127.0.0.1 映射端口，立即刷新一次连接列表拿到最新地址。
         const endpointHealed = disc.some((d) => {
           if (!d.alreadySavedConnId) return false;
           const saved = conns.find((c) => c.id === d.alreadySavedConnId);
-          return Boolean(saved && (saved.host !== d.suggestedHost || saved.port !== d.suggestedPort));
+          return Boolean(
+            saved && (saved.host !== d.suggestedHost || saved.port !== d.suggestedPort),
+          );
         });
         if (endpointHealed) {
           try {
@@ -398,8 +414,17 @@ export default function DatabaseView({
             // 保持已有列表
           }
         }
+        if (
+          opts?.signal?.aborted ||
+          reqId !== sidebarReqRef.current ||
+          activeServerRef.current !== targetServer
+        ) {
+          return;
+        }
         setConnections(conns);
-        setDiscovered(disc);
+        if (discRes.status === 'fulfilled') {
+          setDiscovered(disc);
+        }
         setSidebarLoadedFor(targetServer);
         const curId = activeConnIdRef.current;
         const nextConn =
@@ -408,7 +433,7 @@ export default function DatabaseView({
           activateConnection(nextConn?.id ?? null, nextConn);
         }
       } finally {
-        if (!opts?.signal?.aborted && reqId === sidebarReqRef.current) {
+        if (reqId === sidebarReqRef.current) {
           setLoadingSidebar(false);
         }
       }
@@ -425,8 +450,9 @@ export default function DatabaseView({
 
   const handleConnectDiscovered = useCallback(
     async (cid: string, containerLabel?: string, dbType?: DBEngineType) => {
-      if (!(await confirmDiscardTableEdits())) return;
       const targetServer = serverId;
+      if (!(await confirmDiscardConnectionEdits())) return;
+      if (activeServerRef.current !== targetServer) return;
       setConnectingContainerId(cid);
       try {
         const saved = await api.connectDiscoveredDBContainer(targetServer, cid, {
@@ -458,7 +484,7 @@ export default function DatabaseView({
         }
       }
     },
-    [serverId, onNotify, activateConnection, confirmDiscardTableEdits],
+    [serverId, onNotify, activateConnection, confirmDiscardConnectionEdits],
   );
 
   // 响应从容器概览「打开数据库」跳入的 initialContainerId，自动匹配或一键免密创建连接。
@@ -502,14 +528,22 @@ export default function DatabaseView({
     ? normalizeDBEngineType(activeConn.type)
     : null;
 
-  const selectConnection = (connId: string) => {
-    if (connId === activeConnIdRef.current) return;
-    void (async () => {
-      if (!(await confirmDiscardTableEdits())) return;
-      const target = connectionsRef.current.find((c) => c.id === connId) ?? null;
-      activateConnection(connId, target);
-    })();
-  };
+  const selectConnection = useCallback(
+    (connId: string) => {
+      if (connId === activeConnIdRef.current) return;
+      const targetServer = serverId;
+      void (async () => {
+        if (!(await confirmDiscardConnectionEdits())) return;
+        if (activeServerRef.current !== targetServer || connId === activeConnIdRef.current) {
+          return;
+        }
+        const target = connectionsRef.current.find((c) => c.id === connId) ?? null;
+        if (!target) return;
+        activateConnection(connId, target);
+      })();
+    },
+    [serverId, confirmDiscardConnectionEdits, activateConnection],
+  );
 
   // 加载当前连接下的数据库列表。
   const loadDatabases = useCallback(
@@ -554,7 +588,7 @@ export default function DatabaseView({
         setDatabases([]);
         setDatabasesError(errorMessage(err, '连接数据库实例失败'));
       } finally {
-        if (!opts?.signal?.aborted && reqId === dbReqRef.current) {
+        if (reqId === dbReqRef.current) {
           setLoadingDatabases(false);
         }
       }
@@ -567,7 +601,15 @@ export default function DatabaseView({
     const controller = new AbortController();
     void loadDatabases(activeConn, { signal: controller.signal });
     return () => controller.abort();
-  }, [canAccessDB, serverId, activeConn?.id, activeEngine, connReloadTick, refreshTick, loadDatabases]);
+  }, [
+    canAccessDB,
+    serverId,
+    activeConn?.id,
+    activeEngine,
+    connReloadTick,
+    refreshTick,
+    loadDatabases,
+  ]);
 
   // 加载当前选中数据库的表与视图清单。
   const loadTables = useCallback(
@@ -575,6 +617,7 @@ export default function DatabaseView({
       if (!dbName) {
         setTables([]);
         setTablesError('');
+        setSelectedTable(null);
         return;
       }
       const targetServer = serverId;
@@ -614,7 +657,7 @@ export default function DatabaseView({
         setTables([]);
         setTablesError(errorMessage(err, '加载数据表列表失败'));
       } finally {
-        if (!opts?.signal?.aborted && reqId === tablesReqRef.current) {
+        if (reqId === tablesReqRef.current) {
           setLoadingTables(false);
         }
       }
@@ -625,12 +668,132 @@ export default function DatabaseView({
   useEffect(() => {
     if (!canAccessDB || !activeConnId || activeEngine !== 'mysql' || !activeDatabase) {
       setTables([]);
+      setTablesError('');
+      setSelectedTable(null);
       return;
     }
     const controller = new AbortController();
     void loadTables(activeConnId, activeDatabase, { signal: controller.signal });
     return () => controller.abort();
   }, [canAccessDB, serverId, activeConnId, activeEngine, activeDatabase, refreshTick, loadTables]);
+
+  // 连接级单次加载持久化 SQL 脚本库与执行历史，避免同连接多个 SQL 标签页重复发请求与多份缓存
+  const sqlConnScope =
+    activeConn && activeEngine === 'mysql' ? `${serverId}\0${activeConn.id}` : '';
+  sqlConnScopeRef.current = sqlConnScope;
+
+  useEffect(() => {
+    if (!canAccessDB || !activeConn || activeEngine !== 'mysql') {
+      setSqlScripts([]);
+      setLoadingSqlScripts(false);
+      setSqlHistory([]);
+      setLoadingSqlHistory(false);
+      return;
+    }
+    const capturedScope = `${serverId}\0${activeConn.id}`;
+    const ctrl = new AbortController();
+    setLoadingSqlScripts(true);
+    setLoadingSqlHistory(true);
+
+    api
+      .listDBSqlScripts(serverId, activeConn.id, ctrl.signal)
+      .then((list) => {
+        if (!ctrl.signal.aborted && sqlConnScopeRef.current === capturedScope) {
+          setSqlScripts(list);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!ctrl.signal.aborted && sqlConnScopeRef.current === capturedScope) {
+          setLoadingSqlScripts(false);
+        }
+      });
+
+    api
+      .listDBSqlHistory(serverId, activeConn.id, ctrl.signal)
+      .then((list) => {
+        if (!ctrl.signal.aborted && sqlConnScopeRef.current === capturedScope) {
+          setSqlHistory(list);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!ctrl.signal.aborted && sqlConnScopeRef.current === capturedScope) {
+          setLoadingSqlHistory(false);
+        }
+      });
+
+    return () => ctrl.abort();
+  }, [canAccessDB, serverId, activeConn?.id, activeEngine, connReloadTick]);
+
+  // 库级共享列补全字典：切换库或执行 DDL 后自动重置并按需单次拉取
+  const sqlDbScope =
+    activeConn && activeEngine === 'mysql' && activeDatabase
+      ? `${serverId}\0${activeConn.id}\0${activeDatabase}\0${schemaRefreshTick}`
+      : '';
+  sqlDbScopeRef.current = sqlDbScope;
+
+  useEffect(() => {
+    inflightSqlColsRef.current.clear();
+    setSqlColumnsByTable({});
+  }, [sqlDbScope]);
+
+  const ensureSqlTableColumns = useCallback(
+    (targetTables: readonly string[]) => {
+      if (
+        !activeConnId ||
+        activeEngine !== 'mysql' ||
+        !activeDatabase ||
+        targetTables.length === 0
+      ) {
+        return;
+      }
+      const capturedScope = sqlDbScopeRef.current;
+      const targetConnId = activeConnId;
+      const targetDb = activeDatabase;
+      for (const tbl of targetTables) {
+        if (inflightSqlColsRef.current.has(tbl)) continue;
+        inflightSqlColsRef.current.add(tbl);
+        api
+          .inspectDBTable(serverId, targetConnId, targetDb, tbl)
+          .then((detail) => {
+            if (sqlDbScopeRef.current !== capturedScope) return;
+            const cols = detail.columns.map((c) => c.name);
+            setSqlColumnsByTable((prev) => (prev[tbl] ? prev : { ...prev, [tbl]: cols }));
+          })
+          .catch(() => {
+            if (sqlDbScopeRef.current === capturedScope) {
+              inflightSqlColsRef.current.delete(tbl);
+            }
+          });
+      }
+    },
+    [serverId, activeConnId, activeEngine, activeDatabase],
+  );
+
+  // 维护 SQL 标签页最近活跃顺序，保留最近活跃的 3 个标签完整结果集
+  const sqlTabIdList = useMemo(() => sqlTabs.map((t) => t.id), [sqlTabs]);
+
+  useEffect(() => {
+    setRecentSqlTabIds((prev) => {
+      const next = touchSqlTabLru(prev, activeWorkspaceTab, sqlTabIdList);
+      return next.length === prev.length && next.every((id, idx) => id === prev[idx])
+        ? prev
+        : next;
+    });
+  }, [activeWorkspaceTab, sqlTabIdList]);
+
+  const retainedSqlTabSet = useMemo(() => {
+    const synced = touchSqlTabLru(recentSqlTabIds, activeWorkspaceTab, sqlTabIdList);
+    return new Set(synced.slice(0, MAX_RETAINED_SQL_RESULT_TABS));
+  }, [recentSqlTabIds, activeWorkspaceTab, sqlTabIdList]);
+
+  // 无选中表但已有打开的 SQL 标签页时自动聚焦首个 SQL 标签，避免标签栏出现零选中态
+  useEffect(() => {
+    if ((!selectedTable || !activeDatabase) && activeWorkspaceTab === 'table' && sqlTabs.length > 0) {
+      setActiveWorkspaceTab(sqlTabs[0].id);
+    }
+  }, [selectedTable, activeDatabase, activeWorkspaceTab, sqlTabs]);
 
   // Redis：SCAN 过滤关键词 300ms 防抖
   useEffect(() => {
@@ -675,7 +838,7 @@ export default function DatabaseView({
         }
         setRedisSummaryError(errorMessage(err, '连接 Redis 实例失败'));
       } finally {
-        if (!opts?.signal?.aborted && reqId === redisSummaryReqRef.current) {
+        if (reqId === redisSummaryReqRef.current) {
           setLoadingRedisSummary(false);
         }
       }
@@ -741,9 +904,19 @@ export default function DatabaseView({
         ) {
           return;
         }
-        setRedisKeys(res.keys);
-        setRedisCursor(res.nextCursor);
-        setRedisHasMore(res.hasMore);
+        redisSeenKeysRef.current.clear();
+        const merged = mergeRedisScanBatch(
+          [],
+          res.keys,
+          redisSeenKeysRef.current,
+          res.hasMore,
+          MAX_LOADED_REDIS_KEYS,
+        );
+        redisKeysRef.current = merged.keys;
+        setRedisKeys(merged.keys);
+        setRedisCursor(merged.capped ? 0 : res.nextCursor);
+        setRedisHasMore(merged.hasMore);
+        setRedisKeysCapped(merged.capped);
         setRedisKeysError('');
       } catch (err) {
         if (
@@ -756,12 +929,15 @@ export default function DatabaseView({
         ) {
           return;
         }
+        redisSeenKeysRef.current.clear();
+        redisKeysRef.current = [];
         setRedisKeys([]);
         setRedisCursor(0);
         setRedisHasMore(false);
+        setRedisKeysCapped(false);
         setRedisKeysError(errorMessage(err, '扫描 Redis 键列表失败'));
       } finally {
-        if (!opts?.signal?.aborted && reqId === redisScanReqRef.current) {
+        if (reqId === redisScanReqRef.current) {
           setLoadingRedisKeys(false);
         }
       }
@@ -803,9 +979,12 @@ export default function DatabaseView({
     redisScanReqRef.current++;
     activeRedisDbRef.current = nextDb;
     setActiveRedisDb(nextDb);
+    redisSeenKeysRef.current.clear();
+    redisKeysRef.current = [];
     setRedisKeys([]);
     setRedisCursor(0);
     setRedisHasMore(false);
+    setRedisKeysCapped(false);
     setRedisKeysError('');
     setLoadingMoreRedisKeys(false);
     setSelectedRedisKey(null);
@@ -855,19 +1034,18 @@ export default function DatabaseView({
       ) {
         return;
       }
-      setRedisKeys((prev) => {
-        const seen = new Set(prev.map((k) => k.key));
-        const merged = [...prev];
-        for (const item of res.keys) {
-          if (!seen.has(item.key)) {
-            seen.add(item.key);
-            merged.push(item);
-          }
-        }
-        return merged;
-      });
-      setRedisCursor(res.nextCursor);
-      setRedisHasMore(res.hasMore);
+      const merged = mergeRedisScanBatch(
+        redisKeysRef.current,
+        res.keys,
+        redisSeenKeysRef.current,
+        res.hasMore,
+        MAX_LOADED_REDIS_KEYS,
+      );
+      redisKeysRef.current = merged.keys;
+      setRedisKeys(merged.keys);
+      setRedisCursor(merged.capped ? 0 : res.nextCursor);
+      setRedisHasMore(merged.hasMore);
+      setRedisKeysCapped(merged.capped);
     } catch (err) {
       if (
         ctrl.signal.aborted ||
@@ -923,53 +1101,94 @@ export default function DatabaseView({
     loadRedisKeys,
   ]);
 
-  const redisDbOptions = useMemo<SelectOption[]>(() => {
-    const byDb = new Map<number, number>();
-    for (let i = 0; i < 16; i++) {
-      byDb.set(i, 0);
+  const handleSubmitRedisPattern = useCallback(() => {
+    const trimmed = redisPatternInput.trim();
+    if (trimmed !== appliedRedisPattern) {
+      setAppliedRedisPattern(trimmed);
+    } else if (activeConn && activeEngine === 'redis') {
+      void loadRedisKeys(activeConn.id, activeRedisDb, trimmed, redisTypeFilter);
     }
-    if (redisSummary?.databases) {
-      for (const slot of redisSummary.databases) {
-        if (Number.isInteger(slot.db) && slot.db >= 0) {
-          byDb.set(slot.db, Math.max(0, slot.keys || 0));
+  }, [
+    redisPatternInput,
+    appliedRedisPattern,
+    activeConn,
+    activeEngine,
+    activeRedisDb,
+    redisTypeFilter,
+    loadRedisKeys,
+  ]);
+
+  const handleSelectRedisKey = useCallback((key: string) => {
+    setSelectedRedisKey(key);
+    setRedisWorkspaceTab('key');
+  }, []);
+
+  const handleSelectDatabase = useCallback(
+    (nextDb: string) => {
+      if (nextDb === activeDbRef.current) return;
+      const targetServer = serverId;
+      const targetConnId = activeConnIdRef.current;
+      void (async () => {
+        if (!(await confirmDiscardTableEdits())) return;
+        if (
+          activeServerRef.current !== targetServer ||
+          activeConnIdRef.current !== targetConnId ||
+          nextDb === activeDbRef.current
+        ) {
+          return;
         }
+        tableDataDirtyRef.current = false;
+        tablesReqRef.current++;
+        activeDbRef.current = nextDb;
+        setActiveDatabase(nextDb);
+        setTables([]);
+        setTablesError('');
+        setTableSearch('');
+        setSelectedTable(null);
+      })();
+    },
+    [serverId, confirmDiscardTableEdits],
+  );
+
+  const handleToggleSystemDbs = useCallback(() => {
+    setShowSystemDbs((v) => !v);
+  }, []);
+
+  const handleSelectTable = useCallback(
+    (tableName: string) => {
+      if (selectedTable === tableName) {
+        setActiveWorkspaceTab('table');
+        return;
       }
-    }
-    if (!byDb.has(activeRedisDb)) {
-      byDb.set(activeRedisDb, 0);
-    }
-    return Array.from(byDb.entries())
-      .sort((a, b) => a[0] - b[0])
-      .map(([dbIdx, keys]) => ({
-        value: String(dbIdx),
-        label: keys > 0 ? `db${dbIdx} (${keys.toLocaleString()})` : `db${dbIdx}`,
-      }));
-  }, [redisSummary, activeRedisDb]);
-
-  const visibleDatabases = useMemo(
-    () =>
-      databases.filter(
-        (d) => showSystemDbs || !d.system || d.name === activeDatabase,
-      ),
-    [databases, showSystemDbs, activeDatabase],
+      const targetServer = serverId;
+      const targetConnId = activeConnIdRef.current;
+      const targetDb = activeDbRef.current;
+      void (async () => {
+        if (!(await confirmDiscardTableEdits())) return;
+        if (
+          activeServerRef.current !== targetServer ||
+          activeConnIdRef.current !== targetConnId ||
+          activeDbRef.current !== targetDb
+        ) {
+          return;
+        }
+        tableDataDirtyRef.current = false;
+        setSelectedTable(tableName);
+        setActiveWorkspaceTab('table');
+      })();
+    },
+    [serverId, selectedTable, confirmDiscardTableEdits],
   );
 
-  const dbSelectOptions = useMemo(
-    () =>
-      visibleDatabases.map((d) => ({
-        value: d.name,
-        label: d.system ? `${d.name} (系统)` : d.name,
-      })),
-    [visibleDatabases],
-  );
+  const handleCreateConn = useCallback(() => {
+    setEditingConn(null);
+    setConnModalOpen(true);
+  }, []);
 
-  const filteredTables = useMemo(() => {
-    const q = tableSearch.trim().toLowerCase();
-    if (!q) return tables;
-    return tables.filter(
-      (t) => t.name.toLowerCase().includes(q) || (t.comment && t.comment.toLowerCase().includes(q)),
-    );
-  }, [tables, tableSearch]);
+  const handleEditConn = useCallback((conn: DBConnView) => {
+    setEditingConn(conn);
+    setConnModalOpen(true);
+  }, []);
 
   const selectedTableSummary = useMemo(
     () => tables.find((t) => t.name === selectedTable) ?? null,
@@ -1033,13 +1252,16 @@ export default function DatabaseView({
   };
 
   const handleConnSaved = (saved: DBConnView) => {
-    if (saved.serverId && saved.serverId !== activeServerRef.current) return;
+    const targetServer = activeServerRef.current;
+    if (saved.serverId && saved.serverId !== targetServer) return;
     const wasActive = saved.id === activeConnIdRef.current;
     const prevConn = connectionsRef.current.find((c) => c.id === saved.id);
     setConnections((prev) => {
       const exists = prev.some((c) => c.id === saved.id);
       return exists ? prev.map((c) => (c.id === saved.id ? saved : c)) : [saved, ...prev];
     });
+    setConnModalOpen(false);
+    setEditingConn(null);
     if (wasActive) {
       if (
         normalizeDBEngineType(saved.type) === 'redis' &&
@@ -1050,10 +1272,12 @@ export default function DatabaseView({
       }
       setConnReloadTick((t) => t + 1);
     } else {
-      activateConnection(saved.id, saved);
+      void (async () => {
+        if (!(await confirmDiscardConnectionEdits())) return;
+        if (activeServerRef.current !== targetServer) return;
+        activateConnection(saved.id, saved);
+      })();
     }
-    setConnModalOpen(false);
-    setEditingConn(null);
   };
 
   const handleOpenNewSqlTab = () => {
@@ -1079,7 +1303,21 @@ export default function DatabaseView({
     );
   }, []);
 
-  const handleCloseSqlTab = (tabId: string) => {
+  const handleCloseSqlTab = async (tabId: string) => {
+    if (sqlDirtyByTabRef.current[tabId]) {
+      const capturedServer = activeServerRef.current;
+      const capturedConn = activeConnIdRef.current;
+      const targetTab = sqlTabs.find((t) => t.id === tabId);
+      const ok = await onConfirm(
+        '关闭 SQL 标签页',
+        `标签页「${targetTab?.title ?? 'SQL 查询'}」绑定的脚本有未保存的修改，关闭后将丢失，确认关闭吗？`,
+        { danger: true, confirmLabel: '放弃并关闭' },
+      );
+      if (!ok || activeServerRef.current !== capturedServer || activeConnIdRef.current !== capturedConn) {
+        return;
+      }
+    }
+    delete sqlDirtyByTabRef.current[tabId];
     setSqlTabs((prev) => {
       const idx = prev.findIndex((t) => t.id === tabId);
       const next = prev.filter((t) => t.id !== tabId);
@@ -1101,7 +1339,6 @@ export default function DatabaseView({
     }
   }, [activeConn, activeEngine, activeDatabase, loadDatabases, loadTables]);
 
-  const { enabled: fxEnabled } = useFxLevel();
   const effectiveRedisTab: 'key' | 'console' | 'summary' =
     redisWorkspaceTab === 'key' && !selectedRedisKey ? 'summary' : redisWorkspaceTab;
   const activeSqlTabKey =
@@ -1128,9 +1365,16 @@ export default function DatabaseView({
     sidebarOpen,
   ]);
 
-  const activeConnIndex = useMemo(
-    () => connections.findIndex((c) => c.id === activeConnId),
-    [connections, activeConnId],
+  // 已保存过的容器不再重复出现在“发现容器”分组中，避免同一数据库上下重复占屏。
+  const unsavedDiscovered = useMemo(
+    () =>
+      discovered.filter((d) => {
+        const linked = d.alreadySavedConnId
+          ? connections.some((c) => c.id === d.alreadySavedConnId)
+          : connections.some((c) => containerMatch(c.containerId, d.containerId));
+        return !linked;
+      }),
+    [discovered, connections],
   );
 
   if (!isLocal && !connected) {
@@ -1147,542 +1391,63 @@ export default function DatabaseView({
     );
   }
 
-  // 已保存过的容器不再重复出现在“发现容器”分组中，避免同一数据库上下重复占屏。
-  const unsavedDiscovered = discovered.filter((d) => {
-    const linked = d.alreadySavedConnId
-      ? connections.some((c) => c.id === d.alreadySavedConnId)
-      : connections.some((c) => containerMatch(c.containerId, d.containerId));
-    return !linked;
-  });
-
-  const discoveredStateByConnId = new Map<string, DiscoveredDBContainer>();
-  for (const d of discovered) {
-    const match = d.alreadySavedConnId
-      ? connections.find((c) => c.id === d.alreadySavedConnId)
-      : connections.find((c) => containerMatch(c.containerId, d.containerId));
-    if (match) {
-      discoveredStateByConnId.set(match.id, d);
-    }
-  }
-
   const redisBannerError = redisSummaryError || redisKeysError;
 
   return (
     <div className="flex h-full overflow-hidden bg-surface">
       {/* 左侧可折叠导航栏（与容器/工作流页保持一致的 44px 顶栏 + 扁平列表风格） */}
       {sidebarOpen && (
-        <aside
-          aria-label="数据库连接与库表导航"
-          className="flex w-[244px] shrink-0 flex-col border-r border-line bg-surface-2 xl:w-[264px]"
-        >
-          {/* 44px 侧栏顶栏（与右侧连接顶栏严格等高对齐） */}
-          <div className="flex h-11 shrink-0 items-center justify-between gap-1.5 border-b border-line bg-surface px-3">
-            <span className="min-w-0 truncate text-xs font-semibold text-fg-2">
-              数据库连接{' '}
-              <span className="font-mono-code font-semibold text-fg-3">
-                ({connections.length})
-              </span>
-            </span>
-            <div className="flex shrink-0 items-center gap-1">
-              <button
-                type="button"
-                onClick={() => void loadSidebarData()}
-                disabled={loadingSidebar}
-                title="刷新连接与容器识别"
-                aria-label="刷新连接与容器识别"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-sm text-fg-3 transition hover:bg-accent-soft hover:text-accent-fg disabled:opacity-50"
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${loadingSidebar ? 'animate-spin text-accent-fg' : ''}`}
-                />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingConn(null);
-                  setConnModalOpen(true);
-                }}
-                title="新建数据库连接"
-                aria-label="新建数据库连接"
-                className="dv-btn-primary h-7 w-7 px-0"
-              >
-                <Plus className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            {/* 上半区：统一连接列表（仅未接入的容器才出现在发现子组，绝不重复渲染） */}
-            <div className={`shrink-0 overflow-y-auto ${connections.length === 0 && unsavedDiscovered.length === 0 ? 'flex-1' : 'max-h-[42%] border-b border-line'}`}>
-              {loadingSidebar && connections.length === 0 && unsavedDiscovered.length === 0 ? (
-                <div className="flex items-center justify-center gap-2 py-8 text-xs text-fg-3">
-                  <LatticeLoader />
-                  <span>加载连接…</span>
-                </div>
-              ) : connections.length === 0 && unsavedDiscovered.length === 0 ? (
-                <div className="flex h-full flex-col items-center justify-center gap-2 px-4 py-10 text-center text-xs text-fg-3">
-                  <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-line bg-surface text-fg-3">
-                    <Database className="h-4 w-4" />
-                  </div>
-                  <p className="text-pretty leading-relaxed">
-                    暂无连接
-                    <br />
-                    点击左侧栏「+」新建
-                  </p>
-                </div>
-              ) : (
-                <>
-                  {connections.length > 0 && (
-                    <AnimatedList
-                      activeIndex={activeConnIndex}
-                      indicatorClassName="rounded-md bg-surface shadow-xs ring-1 ring-inset ring-accent-border"
-                      className="space-y-1 p-1.5"
-                    >
-                      {connections.map((c, idx) => {
-                        const selected = c.id === activeConnId;
-                        const connEngine = normalizeDBEngineType(c.type);
-                        const linkedContainer = discoveredStateByConnId.get(c.id);
-                        const containerRunning =
-                          linkedContainer?.state.toLowerCase() === 'running';
-                        return (
-                          <AnimatedListItem key={c.id} index={idx}>
-                            <div
-                              className={`group relative flex items-center rounded-md transition-colors ${
-                                selected
-                                  ? fxEnabled
-                                    ? ''
-                                    : 'bg-surface shadow-xs ring-1 ring-inset ring-accent-border'
-                                  : 'hover:bg-surface/75'
-                              }`}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => selectConnection(c.id)}
-                                className="min-w-0 flex-1 rounded-md px-2.5 py-2 text-left"
-                              >
-                                <div className="flex items-center gap-1.5">
-                                  {linkedContainer ? (
-                                    <span
-                                      title={containerRunning ? '容器运行中' : '容器未运行'}
-                                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                                        containerRunning ? 'bg-success' : 'bg-line-strong'
-                                      }`}
-                                    />
-                                  ) : c.readOnly ? (
-                                    <Lock
-                                      className="h-3 w-3 shrink-0 text-success-fg"
-                                      aria-label="只读保护中"
-                                    />
-                                  ) : (
-                                    <LockOpen
-                                      className="h-3 w-3 shrink-0 text-warning-fg"
-                                      aria-label="读写模式"
-                                    />
-                                  )}
-                                  <span
-                                    className={`truncate text-xs font-semibold ${
-                                      selected ? 'text-accent-fg' : 'text-fg'
-                                    }`}
-                                  >
-                                    {c.name}
-                                  </span>
-                                  <Badge
-                                    tone={connEngine === 'redis' ? 'danger' : 'accent'}
-                                    mono
-                                    className="h-[18px] px-1.5"
-                                  >
-                                    {connEngine === 'redis' ? 'Redis' : 'MySQL'}
-                                  </Badge>
-                                </div>
-                                <div className="font-mono-code mt-0.5 truncate pl-3 text-xs text-fg-3">
-                                  {formatConnEndpoint(c)}
-                                </div>
-                              </button>
-
-                              {/* 悬停浮层操作键：常驻零占位，避免挤压连接名称与地址 */}
-                              <div
-                                className={`pointer-events-none absolute right-1.5 top-1/2 flex -translate-y-1/2 items-center gap-0.5 rounded-sm border border-line/80 px-0.5 py-0.5 opacity-0 shadow-xs transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 ${
-                                  selected ? 'bg-surface' : 'bg-surface-2'
-                                }`}
-                              >
-                                <button
-                                  type="button"
-                                  title="编辑连接"
-                                  aria-label={`编辑连接 ${c.name}`}
-                                  onClick={() => {
-                                    setEditingConn(c);
-                                    setConnModalOpen(true);
-                                  }}
-                                  className="inline-flex h-6 w-6 items-center justify-center rounded-sm text-fg-3 hover:bg-accent-soft hover:text-accent-fg"
-                                >
-                                  <Pencil className="h-3 w-3" />
-                                </button>
-                                <button
-                                  type="button"
-                                  title="删除连接"
-                                  aria-label={`删除连接 ${c.name}`}
-                                  onClick={() => void handleDeleteConn(c)}
-                                  className="inline-flex h-6 w-6 items-center justify-center rounded-sm text-fg-3 hover:bg-danger-soft hover:text-danger-fg"
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                </button>
-                              </div>
-                            </div>
-                          </AnimatedListItem>
-                        );
-                      })}
-                    </AnimatedList>
-                  )}
-
-                  {unsavedDiscovered.length > 0 && (
-                    <div className="border-t border-line bg-bg/60 px-2.5 py-2">
-                      <div className="mb-1 flex items-center justify-between px-0.5 text-caption font-semibold tracking-wide text-fg-3">
-                        <span className="inline-flex items-center gap-1">
-                          <Container className="h-3 w-3 text-accent-fg" />
-                          可一键接入 ({unsavedDiscovered.length})
-                        </span>
-                      </div>
-                      <div className="space-y-1">
-                        {unsavedDiscovered.map((d) => {
-                          const busy = connectingContainerId === d.containerId;
-                          const running = d.state.toLowerCase() === 'running';
-                          const discEngine = normalizeDBEngineType(d.dbType);
-                          return (
-                            <div
-                              key={d.containerId}
-                              className="flex items-center justify-between gap-1.5 rounded-md border border-line bg-surface px-2 py-1.5 text-xs"
-                            >
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-1.5">
-                                  <span
-                                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                                      running ? 'bg-success' : 'bg-line-strong'
-                                    }`}
-                                  />
-                                  <span
-                                    title={`${d.containerName} (${d.image})`}
-                                    className="truncate font-semibold text-fg"
-                                  >
-                                    {d.containerName}
-                                  </span>
-                                  <Badge
-                                    tone={discEngine === 'redis' ? 'danger' : 'accent'}
-                                    mono
-                                    className="h-[18px] px-1.5"
-                                  >
-                                    {discEngine === 'redis' ? 'Redis' : 'MySQL'}
-                                  </Badge>
-                                </div>
-                                <div className="font-mono-code mt-0.5 truncate pl-3 text-xs text-fg-3">
-                                  {shortImage(d.image).trim()} · :{d.suggestedPort}
-                                </div>
-                              </div>
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() =>
-                                  void handleConnectDiscovered(
-                                    d.containerId,
-                                    d.containerName,
-                                    d.dbType,
-                                  )
-                                }
-                                title={
-                                  d.hasDetectedPassword
-                                    ? '自动提取容器凭据并加密直连'
-                                    : '一键创建并连接此容器数据库'
-                                }
-                                className="dv-btn-tint-xs h-6 px-2"
-                              >
-                                {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : '接入'}
-                              </button>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-
-            {/* 下半区：MySQL 库表导航 或 Redis 键值浏览器 */}
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-2.5 py-2.5">
-              {!activeConn ? (
-                connections.length === 0 && unsavedDiscovered.length === 0 ? null : (
-                  <div className="flex flex-1 items-center justify-center px-3 text-center text-xs text-fg-3">
-                    选择连接以浏览库表 / 键值
-                  </div>
-                )
-              ) : activeEngine === 'redis' ? (
-                <>
-                  <div className="mb-1.5 flex items-center gap-1.5">
-                    <div className="min-w-0 flex-1">
-                      <Select
-                        size="xs"
-                        fullWidth
-                        mono
-                        ariaLabel="选择 Redis 逻辑库"
-                        value={String(activeRedisDb)}
-                        options={redisDbOptions}
-                        onChange={(nextVal) => handleSelectRedisDb(Number(nextVal))}
-                      />
-                    </div>
-                    <Select
-                      size="xs"
-                      align="right"
-                      ariaLabel="按类型筛选 Redis 键"
-                      value={redisTypeFilter}
-                      options={REDIS_TYPE_FILTER_OPTIONS}
-                      onChange={setRedisTypeFilter}
-                    />
-                  </div>
-
-                  <div
-                    className="mb-1.5"
-                    onKeyDown={(e) => {
-                      if (
-                        e.key === 'Enter' &&
-                        !e.nativeEvent.isComposing &&
-                        (e.target as HTMLElement | null)?.tagName === 'INPUT'
-                      ) {
-                        e.preventDefault();
-                        const trimmed = redisPatternInput.trim();
-                        if (trimmed !== appliedRedisPattern) {
-                          setAppliedRedisPattern(trimmed);
-                        } else {
-                          setRedisRefreshTick((t) => t + 1);
-                        }
-                      }
-                    }}
-                  >
-                    <SearchInput
-                      compact
-                      value={redisPatternInput}
-                      onChange={setRedisPatternInput}
-                      placeholder="SCAN 过滤（如 user:*）…"
-                      ariaLabel="SCAN 过滤 Redis 键"
-                      inputClassName="bg-surface"
-                    />
-                  </div>
-
-                  <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
-                    {loadingRedisKeys && redisKeys.length === 0 ? (
-                      <div className="flex h-24 items-center justify-center gap-2 text-xs text-fg-3">
-                        <Loader2 className="h-3.5 w-3.5 animate-spin text-accent-fg" />
-                        <span>扫描键列表…</span>
-                      </div>
-                    ) : redisKeysError && redisKeys.length === 0 ? (
-                      <div className="flex flex-col items-center justify-center gap-1.5 px-2 py-8 text-center text-xs text-fg-3">
-                        <span>连接未就绪</span>
-                        <span className="text-xs text-fg-3/90">
-                          请在右侧重试或核对连接地址
-                        </span>
-                      </div>
-                    ) : redisKeys.length === 0 ? (
-                      <div className="py-8 text-center text-xs text-fg-3">
-                        {appliedRedisPattern || redisTypeFilter
-                          ? '无匹配的键'
-                          : `db${activeRedisDb} 下暂无键`}
-                      </div>
-                    ) : (
-                      <div className="space-y-0.5">
-                        {redisKeys.map((k) => {
-                          const active =
-                            selectedRedisKey === k.key && effectiveRedisTab === 'key';
-                          const badge = redisTypeBadgeMeta(k.type);
-                          const ttlText = formatRedisTTL(k.ttlSec);
-                          return (
-                            <button
-                              key={k.key}
-                              type="button"
-                              title={`${k.key} (${k.type || 'key'} · TTL: ${ttlText})`}
-                              onClick={() => {
-                                setSelectedRedisKey(k.key);
-                                setRedisWorkspaceTab('key');
-                              }}
-                              className={`flex h-7 w-full items-center justify-between gap-2 rounded-sm px-2 text-left text-xs transition ${
-                                active
-                                  ? 'bg-accent-soft font-semibold text-accent-fg ring-1 ring-inset ring-accent-border'
-                                  : 'text-fg-2 hover:bg-surface hover:text-fg'
-                              }`}
-                            >
-                              <span className="flex min-w-0 items-center gap-1.5">
-                                <Badge
-                                  tone={redisTypeBadgeTone(k.type)}
-                                  mono
-                                  className="h-[18px] px-1.5"
-                                >
-                                  {badge.label}
-                                </Badge>
-                                <span className="font-mono-code truncate text-xs">{k.key}</span>
-                              </span>
-                              <span className="shrink-0 text-xs tabular-nums text-fg-3">
-                                {ttlText}
-                              </span>
-                            </button>
-                          );
-                        })}
-
-                        {redisHasMore && (
-                          <div className="pt-1.5">
-                            <button
-                              type="button"
-                              disabled={loadingMoreRedisKeys || loadingRedisKeys}
-                              onClick={() => void handleLoadMoreRedisKeys()}
-                              className="dv-btn-secondary h-7 w-full justify-center text-xs"
-                            >
-                              {loadingMoreRedisKeys && (
-                                <Loader2 className="h-3 w-3 animate-spin text-accent-fg" />
-                              )}
-                              <span>{loadingMoreRedisKeys ? '加载中…' : '加载更多'}</span>
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </>
-              ) : loadingDatabases && databases.length === 0 ? (
-                <div className="flex flex-1 items-center justify-center gap-2 text-xs text-fg-3">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-accent-fg" />
-                  <span>正在连接数据库…</span>
-                </div>
-              ) : databasesError && databases.length === 0 ? (
-                <div className="flex flex-1 flex-col items-center justify-center gap-1.5 px-3 text-center text-xs text-fg-3">
-                  <span>连接未就绪</span>
-                  <span className="text-xs text-fg-3/90">请在右侧重试或核对连接地址</span>
-                </div>
-              ) : (
-                <>
-                  <div className="mb-1.5 flex items-center justify-between gap-1.5">
-                    <div className="min-w-0 flex-1">
-                      {dbSelectOptions.length > 0 ? (
-                        <Select
-                          size="xs"
-                          fullWidth
-                          mono
-                          ariaLabel="选择当前数据库"
-                          value={activeDatabase}
-                          options={dbSelectOptions}
-                          onChange={(nextDb) => {
-                            if (nextDb === activeDatabase) return;
-                            void (async () => {
-                              if (!(await confirmDiscardTableEdits())) return;
-                              tableDataDirtyRef.current = false;
-                              tablesReqRef.current++;
-                              activeDbRef.current = nextDb;
-                              setActiveDatabase(nextDb);
-                              setTables([]);
-                              setTablesError('');
-                              setTableSearch('');
-                              setSelectedTable(null);
-                            })();
-                          }}
-                        />
-                      ) : (
-                        <div className="flex h-7 items-center rounded-md border border-line bg-surface px-2.5 text-xs text-fg-3">
-                          无可用数据库
-                        </div>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      aria-pressed={showSystemDbs}
-                      onClick={() => setShowSystemDbs((v) => !v)}
-                      title={showSystemDbs ? '隐藏系统库（mysql / information_schema 等）' : '显示系统库'}
-                      className={`inline-flex h-7 shrink-0 items-center rounded-sm border px-2 text-xs font-medium transition ${
-                        showSystemDbs
-                          ? 'dv-soft-accent-hover border-accent-border bg-accent-soft text-accent-fg'
-                          : 'border-transparent text-fg-3 hover:border-line hover:bg-surface hover:text-fg-2'
-                      }`}
-                    >
-                      系统库
-                    </button>
-                  </div>
-
-                  {activeDatabase && (
-                    <div className="mb-1.5">
-                      <SearchInput
-                        compact
-                        value={tableSearch}
-                        onChange={setTableSearch}
-                        placeholder={`过滤表 / 视图 (${tables.length})…`}
-                        ariaLabel="过滤数据表或视图"
-                        inputClassName="bg-surface"
-                      />
-                    </div>
-                  )}
-
-                  <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
-                    {loadingTables && tables.length === 0 ? (
-                      <div className="flex h-24 items-center justify-center gap-2 text-xs text-fg-3">
-                        <Loader2 className="h-3.5 w-3.5 animate-spin text-accent-fg" />
-                        <span>加载表清单…</span>
-                      </div>
-                    ) : tablesError ? (
-                      <div className="px-1 py-3 text-xs text-danger-fg">{tablesError}</div>
-                    ) : !activeDatabase ? (
-                      <div className="py-8 text-center text-xs text-fg-3">请选择数据库</div>
-                    ) : filteredTables.length === 0 ? (
-                      <div className="py-8 text-center text-xs text-fg-3">
-                        {tables.length === 0 ? '当前库下暂无数据表' : '无匹配的数据表'}
-                      </div>
-                    ) : (
-                      <div className="space-y-0.5">
-                        {filteredTables.map((t) => {
-                          const active =
-                            selectedTable === t.name && activeWorkspaceTab === 'table';
-                          const isView = t.type === 'VIEW';
-                          return (
-                            <button
-                              key={t.name}
-                              type="button"
-                              title={`${t.name}${t.comment ? ` — ${t.comment}` : ''} (${isView ? 'VIEW' : t.engine || 'TABLE'})`}
-                              onClick={() => {
-                                if (selectedTable === t.name) {
-                                  setActiveWorkspaceTab('table');
-                                  return;
-                                }
-                                void (async () => {
-                                  if (!(await confirmDiscardTableEdits())) return;
-                                  tableDataDirtyRef.current = false;
-                                  setSelectedTable(t.name);
-                                  setActiveWorkspaceTab('table');
-                                })();
-                              }}
-                              className={`flex h-7 w-full items-center justify-between gap-2 rounded-sm px-2 text-left text-xs transition ${
-                                active
-                                  ? 'bg-accent-soft font-semibold text-accent-fg ring-1 ring-inset ring-accent-border'
-                                  : 'text-fg-2 hover:bg-surface hover:text-fg'
-                              }`}
-                            >
-                              <span className="flex min-w-0 items-center gap-1.5">
-                                {isView ? (
-                                  <Eye className="h-3.5 w-3.5 shrink-0 text-info-fg" />
-                                ) : (
-                                  <Table2
-                                    className={`h-3.5 w-3.5 shrink-0 ${
-                                      active ? 'text-accent-fg' : 'text-fg-3'
-                                    }`}
-                                  />
-                                )}
-                                <span className="font-mono-code truncate text-xs">{t.name}</span>
-                              </span>
-                              <span className="font-mono-code tabular-nums shrink-0 text-xs text-fg-3">
-                                {isView ? 'VIEW' : formatRowEstimate(t.rowsEstimate)}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                </>
-              )}
-            </div>
-          </div>
-        </aside>
+        <DBSidebar
+          connections={connections}
+          discovered={discovered}
+          unsavedDiscovered={unsavedDiscovered}
+          loadingSidebar={loadingSidebar}
+          connectingContainerId={connectingContainerId}
+          activeConn={activeConn}
+          activeConnId={activeConnId}
+          activeEngine={activeEngine}
+          onRefreshSidebar={() => void loadSidebarData()}
+          onCreateConn={handleCreateConn}
+          onSelectConn={selectConnection}
+          onEditConn={handleEditConn}
+          onDeleteConn={(conn) => void handleDeleteConn(conn)}
+          onConnectDiscovered={(cid, name, dbType) =>
+            void handleConnectDiscovered(cid, name, dbType)
+          }
+          databases={databases}
+          loadingDatabases={loadingDatabases}
+          databasesError={databasesError}
+          showSystemDbs={showSystemDbs}
+          activeDatabase={activeDatabase}
+          tables={tables}
+          loadingTables={loadingTables}
+          tablesError={tablesError}
+          tableSearch={tableSearch}
+          selectedTable={selectedTable}
+          activeWorkspaceTab={activeWorkspaceTab}
+          onSelectDatabase={handleSelectDatabase}
+          onToggleSystemDbs={handleToggleSystemDbs}
+          onTableSearchChange={setTableSearch}
+          onSelectTable={handleSelectTable}
+          redisSummary={redisSummary}
+          activeRedisDb={activeRedisDb}
+          redisKeys={redisKeys}
+          redisHasMore={redisHasMore}
+          loadingRedisKeys={loadingRedisKeys}
+          loadingMoreRedisKeys={loadingMoreRedisKeys}
+          redisKeysError={redisKeysError}
+          redisPatternInput={redisPatternInput}
+          appliedRedisPattern={appliedRedisPattern}
+          redisTypeFilter={redisTypeFilter}
+          selectedRedisKey={selectedRedisKey}
+          effectiveRedisTab={effectiveRedisTab}
+          onSelectRedisDb={handleSelectRedisDb}
+          onRedisTypeFilterChange={setRedisTypeFilter}
+          onRedisPatternInputChange={setRedisPatternInput}
+          onSubmitRedisPattern={handleSubmitRedisPattern}
+          onSelectRedisKey={handleSelectRedisKey}
+          onLoadMoreRedisKeys={() => void handleLoadMoreRedisKeys()}
+        />
       )}
 
       {/* 右侧主工作台 */}
@@ -1739,8 +1504,8 @@ export default function DatabaseView({
                             <span>{d.containerName}</span>
                             <Badge
                               tone={discEngine === 'redis' ? 'danger' : 'accent'}
+                              size="xs"
                               mono
-                              className="h-[18px] px-1.5"
                             >
                               {discEngine === 'redis' ? 'Redis' : 'MySQL'}
                             </Badge>
@@ -1754,10 +1519,7 @@ export default function DatabaseView({
               action={
                 <SpecularButton
                   type="button"
-                  onClick={() => {
-                    setEditingConn(null);
-                    setConnModalOpen(true);
-                  }}
+                  onClick={handleCreateConn}
                   className="h-8 px-4 text-xs"
                 >
                   <Plus className="h-3.5 w-3.5" />
@@ -1834,10 +1596,7 @@ export default function DatabaseView({
 
                 <button
                   type="button"
-                  onClick={() => {
-                    setEditingConn(activeConn);
-                    setConnModalOpen(true);
-                  }}
+                  onClick={() => handleEditConn(activeConn)}
                   title="修改连接配置"
                   aria-label="修改连接配置"
                   className="dv-btn-secondary h-7 px-2.5 text-xs"
@@ -1909,10 +1668,7 @@ export default function DatabaseView({
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
-                          setEditingConn(activeConn);
-                          setConnModalOpen(true);
-                        }}
+                        onClick={() => handleEditConn(activeConn)}
                         className="dv-btn-secondary h-7 px-2.5 text-xs"
                       >
                         修改配置
@@ -1922,6 +1678,17 @@ export default function DatabaseView({
                 )}
 
                 {/* Redis 36px 底线滑动工作区标签栏 */}
+                {redisKeysCapped && (
+                  <div
+                    role="status"
+                    className="flex shrink-0 items-center justify-between gap-2 border-b border-line bg-surface-2 px-3.5 py-1.5 text-xs text-fg-2"
+                  >
+                    <span className="truncate">
+                      已加载达 {MAX_LOADED_REDIS_KEYS.toLocaleString()} 个键安全上限，请在左侧输入前缀通配符（如{' '}
+                      <code className="font-mono-code text-fg">user:*</code>）缩小检索范围
+                    </span>
+                  </div>
+                )}
                 <div
                   ref={redisTabs.containerRef}
                   role="tablist"
@@ -2014,14 +1781,25 @@ export default function DatabaseView({
                         keyName={selectedRedisKey}
                         refreshKey={refreshTick + redisRefreshTick + connReloadTick}
                         onKeyDeleted={(deletedKey) => {
-                          setRedisKeys((prev) => prev.filter((k) => k.key !== deletedKey));
+                          redisSeenKeysRef.current.delete(deletedKey);
+                          setRedisKeys((prev) => {
+                            const next = prev.filter((k) => k.key !== deletedKey);
+                            redisKeysRef.current = next;
+                            return next;
+                          });
                           setSelectedRedisKey((cur) => (cur === deletedKey ? null : cur));
                           setRedisWorkspaceTab((cur) => (cur === 'key' ? 'summary' : cur));
                         }}
                         onKeyRenamed={(oldKey, newKey) => {
-                          setRedisKeys((prev) =>
-                            prev.map((k) => (k.key === oldKey ? { ...k, key: newKey } : k)),
-                          );
+                          redisSeenKeysRef.current.delete(oldKey);
+                          redisSeenKeysRef.current.add(newKey);
+                          setRedisKeys((prev) => {
+                            const next = prev.map((k) =>
+                              k.key === oldKey ? { ...k, key: newKey } : k,
+                            );
+                            redisKeysRef.current = next;
+                            return next;
+                          });
                           setSelectedRedisKey((cur) => (cur === oldKey ? newKey : cur));
                         }}
                         onDataMutated={handleRedisDataMutated}
@@ -2071,233 +1849,246 @@ export default function DatabaseView({
             ) : (
               <>
                 {databasesError && (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-danger-border bg-danger-soft px-3.5 py-2 text-xs">
-                <div className="flex min-w-0 flex-1 items-center gap-2 text-danger-fg">
-                  <AlertCircle className="h-3.5 w-3.5 shrink-0 text-danger-fg" />
-                  <span className="truncate font-medium" title={databasesError}>
-                    数据库连接失败：{databasesError}
-                  </span>
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => void loadDatabases(activeConn)}
-                    className="dv-btn-secondary h-7 px-2.5 text-xs"
-                  >
-                    <RefreshCw className="h-3 w-3" />
-                    重试
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingConn(activeConn);
-                      setConnModalOpen(true);
-                    }}
-                    className="dv-btn-secondary h-7 px-2.5 text-xs"
-                  >
-                    修改配置
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* DevDeck 底线滑动工作区标签栏 */}
-            {(selectedTable || sqlTabs.length > 0) && (
-              <div
-                ref={sqlWorkspaceTabs.containerRef}
-                role="tablist"
-                aria-label="数据库工作区标签"
-                className="dv-no-scrollbar relative flex h-9 shrink-0 items-stretch gap-4 overflow-x-auto border-b border-line bg-surface-2 px-3.5"
-              >
-                {selectedTable && activeDatabase && (
-                  <>
-                    <button
-                      ref={sqlWorkspaceTabs.setTabRef('table:data')}
-                      type="button"
-                      role="tab"
-                      aria-selected={activeWorkspaceTab === 'table' && tableSubView === 'data'}
-                      onClick={() => {
-                        setActiveWorkspaceTab('table');
-                        setTableSubView('data');
-                      }}
-                      className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold transition ${
-                        activeWorkspaceTab === 'table' && tableSubView === 'data'
-                          ? 'text-accent-fg'
-                          : 'text-fg-3 hover:text-fg'
-                      }`}
-                    >
-                      <Table2 className="h-3.5 w-3.5 shrink-0" />
-                      <span className="font-mono-code max-w-[160px] truncate">{selectedTable}</span>
-                    </button>
-                    <button
-                      ref={sqlWorkspaceTabs.setTabRef('table:structure')}
-                      type="button"
-                      role="tab"
-                      aria-selected={activeWorkspaceTab === 'table' && tableSubView === 'structure'}
-                      onClick={() => {
-                        setActiveWorkspaceTab('table');
-                        setTableSubView('structure');
-                      }}
-                      className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold transition ${
-                        activeWorkspaceTab === 'table' && tableSubView === 'structure'
-                          ? 'text-accent-fg'
-                          : 'text-fg-3 hover:text-fg'
-                      }`}
-                    >
-                      <Columns3 className="h-3.5 w-3.5 shrink-0" />
-                      <span>表结构</span>
-                    </button>
-                    {sqlTabs.length > 0 && (
-                      <span className="my-2 w-px shrink-0 bg-line" aria-hidden="true" />
-                    )}
-                  </>
-                )}
-
-                {sqlTabs.map((tab) => {
-                  const active = activeWorkspaceTab === tab.id;
-                  return (
-                    <div
-                      key={tab.id}
-                      className={`group inline-flex shrink-0 items-center gap-1 text-xs transition ${
-                        active
-                          ? 'font-semibold text-accent-fg'
-                          : 'font-medium text-fg-3 hover:text-fg'
-                      }`}
-                    >
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-danger-border bg-danger-soft px-3.5 py-2 text-xs">
+                    <div className="flex min-w-0 flex-1 items-center gap-2 text-danger-fg">
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0 text-danger-fg" />
+                      <span className="truncate font-medium" title={databasesError}>
+                        数据库连接失败：{databasesError}
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
                       <button
-                        ref={sqlWorkspaceTabs.setTabRef(tab.id)}
                         type="button"
-                        role="tab"
-                        aria-selected={active}
-                        title={tab.title}
-                        onClick={() => setActiveWorkspaceTab(tab.id)}
-                        className="inline-flex h-full items-center gap-1.5"
+                        onClick={() => void loadDatabases(activeConn)}
+                        className="dv-btn-secondary h-7 px-2.5 text-xs"
                       >
-                        <SquareTerminal className="h-3.5 w-3.5 shrink-0" />
-                        <span className="max-w-[160px] truncate">{tab.title}</span>
+                        <RefreshCw className="h-3 w-3" />
+                        重试
                       </button>
                       <button
                         type="button"
-                        title={`关闭 ${tab.title}`}
-                        aria-label={`关闭 ${tab.title}`}
-                        onClick={() => handleCloseSqlTab(tab.id)}
-                        className="inline-flex h-4 w-4 items-center justify-center rounded-sm text-fg-3 transition hover:bg-line/70 hover:text-fg-2"
+                        onClick={() => handleEditConn(activeConn)}
+                        className="dv-btn-secondary h-7 px-2.5 text-xs"
                       >
-                        <X className="h-3 w-3" />
+                        修改配置
                       </button>
                     </div>
-                  );
-                })}
-
-                {sqlWorkspaceTabs.indicator.ready && (
-                  <span
-                    aria-hidden="true"
-                    className={`pointer-events-none absolute bottom-0 left-0 h-[2px] rounded-full bg-accent ${
-                      sqlWorkspaceTabs.animate
-                        ? 'transition-[transform,width] duration-[240ms] ease-[var(--ease-spring)] motion-reduce:transition-none'
-                        : ''
-                    }`}
-                    style={{
-                      width: `${sqlWorkspaceTabs.indicator.width}px`,
-                      transform: `translate3d(${sqlWorkspaceTabs.indicator.left}px, 0, 0)`,
-                    }}
-                  />
-                )}
-              </div>
-            )}
-
-            {/* 主内容面板区域 */}
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-              {selectedTable && activeDatabase && (
-                <>
-                  {/* 保持当前表的数据页挂载，切换至表结构或 SQL 标签时不丢失未提交草稿、WHERE 与分页 */}
-                  <div
-                    className={
-                      activeWorkspaceTab === 'table' && tableSubView === 'data'
-                        ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
-                        : 'hidden'
-                    }
-                  >
-                    <DBTableDataTab
-                      serverId={serverId}
-                      conn={activeConn}
-                      database={activeDatabase}
-                      table={selectedTable}
-                      tableType={selectedTableSummary?.type}
-                      refreshKey={refreshTick + schemaRefreshTick}
-                      onDirtyChange={handleTableDirtyChange}
-                      onConfirm={onConfirm}
-                      onDataMutated={() =>
-                        void loadTables(activeConn.id, activeDatabase, { silent: true })
-                      }
-                      onNotify={onNotify}
-                    />
                   </div>
-                  {activeWorkspaceTab === 'table' && tableSubView === 'structure' && (
-                    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                      <DBStructureTab
+                )}
+
+                {/* DevDeck 底线滑动工作区标签栏 */}
+                {(selectedTable || sqlTabs.length > 0) && (
+                  <div
+                    ref={sqlWorkspaceTabs.containerRef}
+                    role="tablist"
+                    aria-label="数据库工作区标签"
+                    className="dv-no-scrollbar relative flex h-9 shrink-0 items-stretch gap-4 overflow-x-auto border-b border-line bg-surface-2 px-3.5"
+                  >
+                    {selectedTable && activeDatabase && (
+                      <>
+                        <button
+                          ref={sqlWorkspaceTabs.setTabRef('table:data')}
+                          type="button"
+                          role="tab"
+                          aria-selected={activeWorkspaceTab === 'table' && tableSubView === 'data'}
+                          onClick={() => {
+                            setActiveWorkspaceTab('table');
+                            setTableSubView('data');
+                          }}
+                          className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold transition ${
+                            activeWorkspaceTab === 'table' && tableSubView === 'data'
+                              ? 'text-accent-fg'
+                              : 'text-fg-3 hover:text-fg'
+                          }`}
+                        >
+                          <Table2 className="h-3.5 w-3.5 shrink-0" />
+                          <span className="font-mono-code max-w-[160px] truncate">
+                            {selectedTable}
+                          </span>
+                        </button>
+                        <button
+                          ref={sqlWorkspaceTabs.setTabRef('table:structure')}
+                          type="button"
+                          role="tab"
+                          aria-selected={
+                            activeWorkspaceTab === 'table' && tableSubView === 'structure'
+                          }
+                          onClick={() => {
+                            setActiveWorkspaceTab('table');
+                            setTableSubView('structure');
+                          }}
+                          className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold transition ${
+                            activeWorkspaceTab === 'table' && tableSubView === 'structure'
+                              ? 'text-accent-fg'
+                              : 'text-fg-3 hover:text-fg'
+                          }`}
+                        >
+                          <Columns3 className="h-3.5 w-3.5 shrink-0" />
+                          <span>表结构</span>
+                        </button>
+                        {sqlTabs.length > 0 && (
+                          <span className="my-2 w-px shrink-0 bg-line" aria-hidden="true" />
+                        )}
+                      </>
+                    )}
+
+                    {sqlTabs.map((tab) => {
+                      const active = activeWorkspaceTab === tab.id;
+                      return (
+                        <div
+                          key={tab.id}
+                          className={`group inline-flex shrink-0 items-center gap-1 text-xs transition ${
+                            active
+                              ? 'font-semibold text-accent-fg'
+                              : 'font-medium text-fg-3 hover:text-fg'
+                          }`}
+                        >
+                          <button
+                            ref={sqlWorkspaceTabs.setTabRef(tab.id)}
+                            type="button"
+                            role="tab"
+                            aria-selected={active}
+                            title={tab.title}
+                            onClick={() => setActiveWorkspaceTab(tab.id)}
+                            className="inline-flex h-full items-center gap-1.5"
+                          >
+                            <SquareTerminal className="h-3.5 w-3.5 shrink-0" />
+                            <span className="max-w-[160px] truncate">{tab.title}</span>
+                          </button>
+                          <button
+                            type="button"
+                            title={`关闭 ${tab.title}`}
+                            aria-label={`关闭 ${tab.title}`}
+                            onClick={() => void handleCloseSqlTab(tab.id)}
+                            className="inline-flex h-4 w-4 items-center justify-center rounded-sm text-fg-3 transition hover:bg-line/70 hover:text-fg-2"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+
+                    {sqlWorkspaceTabs.indicator.ready && (
+                      <span
+                        aria-hidden="true"
+                        className={`pointer-events-none absolute bottom-0 left-0 h-[2px] rounded-full bg-accent ${
+                          sqlWorkspaceTabs.animate
+                            ? 'transition-[transform,width] duration-[240ms] ease-[var(--ease-spring)] motion-reduce:transition-none'
+                            : ''
+                        }`}
+                        style={{
+                          width: `${sqlWorkspaceTabs.indicator.width}px`,
+                          transform: `translate3d(${sqlWorkspaceTabs.indicator.left}px, 0, 0)`,
+                        }}
+                      />
+                    )}
+                  </div>
+                )}
+
+                {/* 主内容面板区域 */}
+                <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                  {selectedTable && activeDatabase && (
+                    <>
+                      {/* 保持当前表的数据页挂载，切换至表结构或 SQL 标签时不丢失未提交草稿、WHERE 与分页 */}
+                      <div
+                        className={
+                          activeWorkspaceTab === 'table' && tableSubView === 'data'
+                            ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
+                            : 'hidden'
+                        }
+                      >
+                        <DBTableDataTab
+                          serverId={serverId}
+                          conn={activeConn}
+                          database={activeDatabase}
+                          table={selectedTable}
+                          tableType={selectedTableSummary?.type}
+                          visible={activeWorkspaceTab === 'table' && tableSubView === 'data'}
+                          refreshKey={refreshTick + schemaRefreshTick}
+                          onDirtyChange={handleTableDirtyChange}
+                          onConfirm={onConfirm}
+                          onDataMutated={() =>
+                            void loadTables(activeConn.id, activeDatabase, { silent: true })
+                          }
+                          onNotify={onNotify}
+                        />
+                      </div>
+                      {activeWorkspaceTab === 'table' && tableSubView === 'structure' && (
+                        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                          <DBStructureTab
+                            serverId={serverId}
+                            connId={activeConn.id}
+                            database={activeDatabase}
+                            table={selectedTable}
+                            refreshKey={refreshTick + schemaRefreshTick}
+                            onNotify={onNotify}
+                          />
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  {/* 保持已打开的 SQL 控制台标签页挂载，切换标签不丢失脚本与结果 */}
+                  {sqlTabs.map((tab) => (
+                    <div
+                      key={`${serverId}:${activeConn.id}:${tab.id}`}
+                      className={
+                        activeWorkspaceTab === tab.id
+                          ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
+                          : 'hidden'
+                      }
+                    >
+                      <DBSqlConsoleTab
                         serverId={serverId}
-                        connId={activeConn.id}
-                        database={activeDatabase}
-                        table={selectedTable}
-                        refreshKey={refreshTick + schemaRefreshTick}
+                        conn={activeConn}
+                        activeDatabase={activeDatabase}
+                        tables={tables}
+                        visible={activeWorkspaceTab === tab.id}
+                        keepFullResult={retainedSqlTabSet.has(tab.id)}
+                        scripts={sqlScripts}
+                        loadingScripts={loadingSqlScripts}
+                        onScriptsChange={setSqlScripts}
+                        history={sqlHistory}
+                        loadingHistory={loadingSqlHistory}
+                        onHistoryChange={setSqlHistory}
+                        columnsByTable={sqlColumnsByTable}
+                        onEnsureTableColumns={ensureSqlTableColumns}
+                        onDirtyChange={(dirty) => handleSqlTabDirtyChange(tab.id, dirty)}
+                        onTitleChange={(nextTitle) => handleRenameSqlTab(tab.id, nextTitle)}
+                        onOpenAISettings={onOpenAISettings}
+                        onSchemaMaybeChanged={handleSchemaMaybeChanged}
+                        onConfirm={onConfirm}
                         onNotify={onNotify}
                       />
                     </div>
-                  )}
-                </>
-              )}
+                  ))}
 
-              {/* 保持已打开的 SQL 控制台标签页挂载，切换标签不丢失脚本与结果 */}
-              {sqlTabs.map((tab) => (
-                <div
-                  key={`${serverId}:${activeConn.id}:${tab.id}`}
-                  className={
-                    activeWorkspaceTab === tab.id
-                      ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
-                      : 'hidden'
-                  }
-                >
-                  <DBSqlConsoleTab
-                    serverId={serverId}
-                    conn={activeConn}
-                    activeDatabase={activeDatabase}
-                    tables={tables}
-                    onTitleChange={(nextTitle) => handleRenameSqlTab(tab.id, nextTitle)}
-                    onOpenAISettings={onOpenAISettings}
-                    onSchemaMaybeChanged={handleSchemaMaybeChanged}
-                    onConfirm={onConfirm}
-                    onNotify={onNotify}
-                  />
-                </div>
-              ))}
-
-              {activeWorkspaceTab === 'table' && (!selectedTable || !activeDatabase) && (
-                <div className="dv-grid-bg flex h-full items-center justify-center p-6">
-                  <div className="dv-card max-w-md px-6 py-6 text-center">
-                    <Table2 className="mx-auto mb-2.5 h-6 w-6 text-accent-fg" />
-                    <p className="text-sm font-semibold text-fg">
-                      {activeDatabase
-                        ? `当前库「${activeDatabase}」共 ${tables.length} 张表 / 视图`
-                        : '从左侧选择数据库与数据表'}
-                    </p>
-                    <p className="mt-1 text-xs text-fg-3">
-                      在左侧列表点击任一数据表浏览与筛选数据，或直接打开 SQL 查询控制台执行脚本。
-                    </p>
-                    <div className="mt-4 flex justify-center">
-                      <button
-                        type="button"
-                        onClick={handleOpenNewSqlTab}
-                        className="dv-btn-primary"
-                      >
-                        <SquareTerminal className="h-3.5 w-3.5" />
-                        新建 SQL 查询
-                      </button>
+                  {activeWorkspaceTab === 'table' && (!selectedTable || !activeDatabase) && (
+                    <div className="dv-grid-bg flex h-full items-center justify-center p-6">
+                      <div className="dv-card max-w-md px-6 py-6 text-center">
+                        <Table2 className="mx-auto mb-2.5 h-6 w-6 text-accent-fg" />
+                        <p className="text-sm font-semibold text-fg">
+                          {activeDatabase
+                            ? `当前库「${activeDatabase}」共 ${tables.length} 张表 / 视图`
+                            : '从左侧选择数据库与数据表'}
+                        </p>
+                        <p className="mt-1 text-xs text-fg-3">
+                          在左侧列表点击任一数据表浏览与筛选数据，或直接打开 SQL 查询控制台执行脚本。
+                        </p>
+                        <div className="mt-4 flex justify-center">
+                          <button
+                            type="button"
+                            onClick={handleOpenNewSqlTab}
+                            className="dv-btn-primary"
+                          >
+                            <SquareTerminal className="h-3.5 w-3.5" />
+                            新建 SQL 查询
+                          </button>
+                        </div>
+                      </div>
                     </div>
-                  </div>
+                  )}
                 </div>
-              )}
-            </div>
               </>
             )}
           </>

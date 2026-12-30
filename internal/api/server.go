@@ -32,7 +32,21 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const sessionCookieName = "devdeck_session"
+const (
+	sessionCookieName         = "devdeck_session"
+	defaultIdlePatrolInterval = 3 * time.Minute
+	defaultIdleResourceMaxAge = 5 * time.Minute
+)
+
+type idleTrimmer interface {
+	TrimIdle(time.Duration)
+}
+
+func trimIfSupported(target any, idleLimit time.Duration) {
+	if t, ok := target.(idleTrimmer); ok {
+		t.TrimIdle(idleLimit)
+	}
+}
 
 // RuntimeInfo 描述运行时元数据、安全配置以及退出回调。
 type RuntimeInfo struct {
@@ -73,6 +87,10 @@ type Server struct {
 	wsMu     sync.Mutex
 	wsClosed bool
 	activeWS map[*activeWSConn]struct{}
+
+	patrolMu     sync.Mutex
+	patrolCancel context.CancelFunc
+	patrolWG     sync.WaitGroup
 }
 
 // SetRuntime 绑定桌面运行时元数据与安全回调，须在开始服务请求前调用。
@@ -80,7 +98,7 @@ func (s *Server) SetRuntime(info RuntimeInfo) {
 	s.runtime = info
 }
 
-// SetDatabase 绑定用于持久化 AI 分析记录、终端历史/快捷命令与文件书签的 SQLite 句柄。
+// SetDatabase 绑定用于持久化 AI 分析记录、终端历史/快捷命令、文件书签与 SQL 脚本库的 SQLite 句柄。
 func (s *Server) SetDatabase(database *db.DB) {
 	s.db = database
 	if database != nil {
@@ -127,14 +145,74 @@ func NewServer(st *store.Store, mgr *docker.Manager, staticFS fs.FS) *Server {
 	if staticFS != nil {
 		s.fileServer = http.FileServer(http.FS(staticFS))
 	}
+	s.startIdlePatrolWithFn(defaultIdlePatrolInterval, func() {
+		s.TrimIdleResources(defaultIdleResourceMaxAge)
+	})
 	return s
 }
 
-// Close 释放 API 服务器持有的已劫持 WebSocket 连接、本地端口转发监听与数据库连接池等后台资源。
+func (s *Server) startIdlePatrolWithFn(interval time.Duration, fn func()) {
+	if s == nil || interval <= 0 || fn == nil {
+		return
+	}
+	s.patrolMu.Lock()
+	if s.patrolCancel != nil {
+		s.patrolMu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.patrolCancel = cancel
+	s.patrolWG.Add(1)
+	s.patrolMu.Unlock()
+
+	go func() {
+		defer s.patrolWG.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				fn()
+			}
+		}
+	}()
+}
+
+// TrimIdleResources 按自顶向下顺序先回收空闲 MySQL/Redis 连接池，再回收底层空闲 SSH/Docker 客户端。
+func (s *Server) TrimIdleResources(idleLimit time.Duration) {
+	if s == nil {
+		return
+	}
+	if idleLimit <= 0 {
+		idleLimit = 2 * time.Minute
+	}
+	if s.dbPool != nil {
+		trimIfSupported(s.dbPool, idleLimit)
+	}
+	if s.redisPool != nil {
+		trimIfSupported(s.redisPool, idleLimit)
+	}
+	if s.mgr != nil {
+		trimIfSupported(s.mgr, idleLimit)
+	}
+}
+
+// Close 释放 API 服务器持有的已劫持 WebSocket 连接、后台空闲巡检协程、本地端口转发监听与数据库连接池等后台资源。
 func (s *Server) Close() {
 	if s == nil {
 		return
 	}
+	s.patrolMu.Lock()
+	patrolCancel := s.patrolCancel
+	s.patrolCancel = nil
+	s.patrolMu.Unlock()
+	if patrolCancel != nil {
+		patrolCancel()
+	}
+	s.patrolWG.Wait()
+
 	s.wsMu.Lock()
 	s.wsClosed = true
 	conns := make([]*activeWSConn, 0, len(s.activeWS))

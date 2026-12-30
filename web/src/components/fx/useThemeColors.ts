@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 
-type RgbTuple = [number, number, number];
+export type RgbTuple = [number, number, number];
 
-interface ThemeColorTokens {
+export interface ThemeColorTokens {
   isDark: boolean;
   accentRgb: RgbTuple;
   accentNorm: RgbTuple;
@@ -49,24 +49,27 @@ function readVar(styles: CSSStyleDeclaration, name: string, fallback: string): s
   return v || fallback;
 }
 
+const SERVER_ACCENT_RGB: RgbTuple = [37, 99, 235];
+const SERVER_INFO_RGB: RgbTuple = [11, 165, 236];
+const SERVER_BG_RGB: RgbTuple = [246, 247, 249];
+const SERVER_TERM_BG_RGB: RgbTuple = [13, 16, 20];
+
+const SERVER_THEME_TOKENS: ThemeColorTokens = {
+  isDark: false,
+  accentRgb: SERVER_ACCENT_RGB,
+  accentNorm: norm(SERVER_ACCENT_RGB),
+  infoRgb: SERVER_INFO_RGB,
+  infoNorm: norm(SERVER_INFO_RGB),
+  dangerRgb: [240, 68, 56],
+  bgNorm: norm(SERVER_BG_RGB),
+  termBgNorm: norm(SERVER_TERM_BG_RGB),
+  termGreenRgb: [126, 198, 153],
+  termMutedRgb: [147, 156, 173],
+};
+
 function readThemeColorTokens(): ThemeColorTokens {
-  if (typeof document === 'undefined') {
-    const accentRgb: RgbTuple = [37, 99, 235];
-    const infoRgb: RgbTuple = [11, 165, 236];
-    const bgRgb: RgbTuple = [246, 247, 249];
-    const termBgRgb: RgbTuple = [13, 16, 20];
-    return {
-      isDark: false,
-      accentRgb,
-      accentNorm: norm(accentRgb),
-      infoRgb,
-      infoNorm: norm(infoRgb),
-      dangerRgb: [240, 68, 56],
-      bgNorm: norm(bgRgb),
-      termBgNorm: norm(termBgRgb),
-      termGreenRgb: [126, 198, 153],
-      termMutedRgb: [147, 156, 173],
-    };
+  if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') {
+    return SERVER_THEME_TOKENS;
   }
 
   const root = document.documentElement;
@@ -101,21 +104,90 @@ function readThemeColorTokens(): ThemeColorTokens {
   };
 }
 
-/** 动态读取主题令牌的 RGB 与归一化色值，供 WebGL / Canvas / SVG 特效同步使用。 */
+function rgbEqual(a: RgbTuple, b: RgbTuple): boolean {
+  return a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
+}
+
+function tokensEqual(a: ThemeColorTokens, b: ThemeColorTokens): boolean {
+  return (
+    a.isDark === b.isDark &&
+    rgbEqual(a.accentRgb, b.accentRgb) &&
+    rgbEqual(a.infoRgb, b.infoRgb) &&
+    rgbEqual(a.dangerRgb, b.dangerRgb) &&
+    rgbEqual(a.bgNorm, b.bgNorm) &&
+    rgbEqual(a.termBgNorm, b.termBgNorm) &&
+    rgbEqual(a.termGreenRgb, b.termGreenRgb) &&
+    rgbEqual(a.termMutedRgb, b.termMutedRgb)
+  );
+}
+
+let cachedTokens: ThemeColorTokens | null = null;
+let cachedThemeAttr: string | undefined;
+const listeners = new Set<() => void>();
+let teardownObserver: (() => void) | null = null;
+
+function refreshThemeSnapshot(): ThemeColorTokens {
+  const next = readThemeColorTokens();
+  cachedThemeAttr = typeof document !== 'undefined' ? document.documentElement.dataset.theme : undefined;
+  if (cachedTokens && tokensEqual(cachedTokens, next)) {
+    return cachedTokens;
+  }
+  cachedTokens = next;
+  return next;
+}
+
+function handleThemeMutation(): void {
+  const prev = cachedTokens;
+  const next = refreshThemeSnapshot();
+  if (next !== prev) {
+    for (const listener of listeners) {
+      listener();
+    }
+  }
+}
+
+/** 订阅模块级单例主题令牌外部存储。 */
+export function subscribeThemeColors(listener: () => void): () => void {
+  listeners.add(listener);
+  if (!teardownObserver && typeof document !== 'undefined') {
+    refreshThemeSnapshot();
+    let observer: MutationObserver | null = null;
+    if (typeof MutationObserver !== 'undefined') {
+      observer = new MutationObserver(handleThemeMutation);
+      observer.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['data-theme'],
+      });
+    }
+    teardownObserver = () => {
+      observer?.disconnect();
+      teardownObserver = null;
+    };
+  }
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0 && teardownObserver) {
+      teardownObserver();
+    }
+  };
+}
+
+/** 读取当前主题色值快照（色值未变时复用同一对象与归一化数组引用）。 */
+export function getThemeColorsSnapshot(): ThemeColorTokens {
+  if (typeof document === 'undefined') {
+    return SERVER_THEME_TOKENS;
+  }
+  if (teardownObserver && cachedTokens && document.documentElement.dataset.theme === cachedThemeAttr) {
+    return cachedTokens;
+  }
+  return refreshThemeSnapshot();
+}
+
+/** 动态读取主题令牌的 RGB 与归一化色值（模块级单例观察器，零挂载期二次计算样式）。 */
 export function useThemeColors(): ThemeColorTokens {
-  const [tokens, setTokens] = useState<ThemeColorTokens>(readThemeColorTokens);
-
-  useEffect(() => {
-    if (typeof document === 'undefined') return;
-    const update = () => setTokens(readThemeColorTokens());
-    update();
-    const observer = new MutationObserver(update);
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['data-theme'],
-    });
-    return () => observer.disconnect();
-  }, []);
-
-  return tokens;
+  return useSyncExternalStore(
+    subscribeThemeColors,
+    getThemeColorsSnapshot,
+    () => SERVER_THEME_TOKENS,
+  );
 }

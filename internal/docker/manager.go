@@ -87,6 +87,7 @@ func (m *Manager) GetClient(ctx context.Context, serverID string) (*Client, erro
 		return nil, err
 	}
 
+	var staleClosed *Client
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -94,13 +95,19 @@ func (m *Manager) GetClient(ctx context.Context, serverID string) (*Client, erro
 	}
 	if c, ok := m.clients[serverID]; ok {
 		if !c.IsClosed() {
+			c.touch()
 			m.mu.Unlock()
 			return c, nil
 		}
+		staleClosed = c
 		delete(m.clients, serverID)
 	}
 	if fl, busy := m.connecting[serverID]; busy {
 		m.mu.Unlock()
+		if staleClosed != nil {
+			_ = staleClosed.Close()
+			m.cleanupUpstreamJumps(staleClosed.proxyServerID)
+		}
 		return m.awaitDialFlight(ctx, fl)
 	}
 
@@ -112,6 +119,11 @@ func (m *Manager) GetClient(ctx context.Context, serverID string) (*Client, erro
 	m.connecting[serverID] = fl
 	gen := m.gens[serverID]
 	m.mu.Unlock()
+
+	if staleClosed != nil {
+		_ = staleClosed.Close()
+		m.cleanupUpstreamJumps(staleClosed.proxyServerID)
+	}
 
 	go func() {
 		defer dialCancel()
@@ -156,6 +168,7 @@ func (m *Manager) GetClient(ctx context.Context, serverID string) (*Client, erro
 			m.cleanupUpstreamJumps("")
 			return
 		}
+		client.touch()
 		m.clients[serverID] = client
 		fl.client = client
 		close(fl.done)
@@ -242,6 +255,8 @@ func (m *Manager) getJumpClient(ctx context.Context, proxyID string, jumpCfg sto
 		fl.client = jc
 		close(fl.done)
 		m.mu.Unlock()
+		// 立即复查一次引用关系，当场回收握手期间下游已取消或已删除留下的孤儿跳板连接。
+		m.cleanupUpstreamJumps("")
 	}()
 
 	select {
@@ -391,14 +406,19 @@ func (m *Manager) dialServer(ctx context.Context, selfID string, cfg store.Serve
 		m.evictBrokenJump(proxyID, jumpClient)
 		jumpClient2, err2 := m.getJumpClient(ctx, proxyID, jumpCfg)
 		if err2 != nil {
+			m.cleanupUpstreamJumps(proxyID)
 			return nil, fmt.Errorf("重连跳板机 (%s:%d) 失败: %w", jumpCfg.Host, jumpCfg.Port, err2)
 		}
 		client, err = ConnectSSHWithOptions(ctx, cfg, m.knownHostsPath, jumpClient2.DialRemoteTCP, scopedKey)
 	}
-	if err == nil && client != nil {
+	if err != nil {
+		m.cleanupUpstreamJumps(proxyID)
+		return nil, err
+	}
+	if client != nil {
 		client.proxyServerID = proxyID
 	}
-	return client, err
+	return client, nil
 }
 
 // Invalidate 在配置变更、删除或重置指纹后递增代数、取消在途拨号并关闭缓存客户端（含跳板传输与下游主机）。
@@ -630,6 +650,58 @@ func (m *Manager) ResetHostKeyByAddr(host string, port int, scopedKey string) (b
 		}
 	}
 	return removed, m.collectWithDependents(matched), nil
+}
+
+// TrimIdle 先休眠所有客户端上空闲的 SFTP 子系统会话，再安全淘汰关闭无任何在途通道/流且空闲超过 maxIdle 的客户端，并级联清理孤儿跳板连接。
+func (m *Manager) TrimIdle(maxIdle time.Duration) {
+	if m == nil || maxIdle <= 0 {
+		return
+	}
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
+	snapshot := make(map[string]*Client, len(m.clients))
+	for id, c := range m.clients {
+		if c != nil {
+			snapshot[id] = c
+		}
+	}
+	m.mu.Unlock()
+
+	sftpMaxIdle := min(maxIdle, 3*time.Minute)
+	for _, c := range snapshot {
+		c.evictIdleSFTP(sftpMaxIdle)
+		if !c.isBusy() && (c.IsClosed() || c.idleDuration() >= maxIdle) {
+			c.httpClient.CloseIdleConnections()
+		}
+	}
+
+	var evicted []*Client
+	m.mu.Lock()
+	if !m.closed {
+		for id, c := range snapshot {
+			cur, ok := m.clients[id]
+			if !ok || cur != c {
+				continue
+			}
+			if c.isBusy() {
+				continue
+			}
+			if !c.IsClosed() && c.idleDuration() < maxIdle {
+				continue
+			}
+			delete(m.clients, id)
+			evicted = append(evicted, c)
+		}
+	}
+	m.mu.Unlock()
+
+	for _, c := range evicted {
+		_ = c.Close()
+	}
+	m.cleanupUpstreamJumps("")
 }
 
 // CloseAll 关闭所有缓存的 Docker 客户端、跳板传输与在途拨号。

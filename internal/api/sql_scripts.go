@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -24,9 +25,17 @@ const (
 )
 
 var (
-	errSQLScriptNotFound = errors.New("SQL 脚本不存在")
-	errSQLScriptInvalid  = errors.New("SQL 脚本参数无效")
+	errSQLScriptNotFound  = errors.New("SQL 脚本不存在")
+	errSQLScriptInvalid   = errors.New("SQL 脚本参数无效")
+	sensitiveSQLHistoryRE = regexp.MustCompile(`(?i)\b(?:identified\s+(?:with\s+\S+\s+(?:by|as)|by)\b|set\s+password\b|(?:master|source)_password\s*=|start\s+(?:replica|slave)\b[\s\S]*?\bpassword\s*=|options\s*\([^)]*\bpassword\s+'|aes_(?:encrypt|decrypt)\s*\()`)
 )
+
+func resolveSQLHistoryDatabase(explicitDB, defaultDB string) string {
+	if dbName := strings.TrimSpace(explicitDB); dbName != "" {
+		return dbName
+	}
+	return strings.TrimSpace(defaultDB)
+}
 
 // SQLScript 表示一条保存在本地 SQLite 中的 MySQL 常用 SQL 脚本。
 type SQLScript struct {
@@ -83,6 +92,9 @@ func validateSQLScriptInput(in SQLScriptInput) (name, dbName, content string, er
 	dbName = strings.TrimSpace(in.Database)
 	content = strings.ReplaceAll(in.Content, "\r\n", "\n")
 
+	if !utf8.ValidString(name) || !utf8.ValidString(dbName) || !utf8.ValidString(content) {
+		return "", "", "", fmt.Errorf("%w: 输入包含非法 UTF-8 字符", errSQLScriptInvalid)
+	}
 	if name == "" {
 		return "", "", "", fmt.Errorf("%w: 脚本名称不能为空", errSQLScriptInvalid)
 	}
@@ -116,7 +128,7 @@ func (s *SQLScriptStore) List(ctx context.Context, serverID, connID string) ([]S
 		SELECT id, server_id, conn_id, database_name, name, content, created_at, updated_at
 		FROM db_sql_scripts
 		WHERE server_id = ? AND conn_id = ?
-		ORDER BY updated_at DESC, rowid DESC
+		ORDER BY updated_at DESC
 	`, serverID, connID)
 	if err != nil {
 		return nil, err
@@ -271,13 +283,26 @@ func (s *SQLScriptStore) RecordHistory(
 		return nil
 	}
 	cleanSQL := strings.TrimSpace(strings.ReplaceAll(sqlText, "\r\n", "\n"))
-	if cleanSQL == "" || strings.IndexByte(cleanSQL, 0) >= 0 {
+	if cleanSQL == "" || !utf8.ValidString(cleanSQL) || strings.IndexByte(cleanSQL, 0) >= 0 {
+		return nil
+	}
+	dbName := strings.TrimSpace(databaseName)
+	if !utf8.ValidString(dbName) || strings.ContainsAny(dbName, "\x00\r\n") || utf8.RuneCountInString(dbName) > 128 {
+		return nil
+	}
+	if sensitiveSQLHistoryRE.MatchString(cleanSQL) {
 		return nil
 	}
 	if len(cleanSQL) > maxSQLHistoryBytes {
-		cleanSQL = cleanSQL[:maxSQLHistoryBytes]
+		limit := maxSQLHistoryBytes
+		for limit > 0 && !utf8.RuneStart(cleanSQL[limit]) {
+			limit--
+		}
+		cleanSQL = strings.TrimSpace(cleanSQL[:limit])
+		if cleanSQL == "" {
+			return nil
+		}
 	}
-	dbName := strings.TrimSpace(databaseName)
 	if statementCount <= 0 {
 		statementCount = 1
 	}
@@ -294,7 +319,7 @@ func (s *SQLScriptStore) RecordHistory(
 		SELECT id, database_name, sql_text
 		FROM db_sql_history
 		WHERE server_id = ? AND conn_id = ?
-		ORDER BY executed_at DESC, rowid DESC
+		ORDER BY executed_at DESC
 		LIMIT 1
 	`, serverID, connID).Scan(&lastID, &lastDB, &lastSQL)
 	if err == nil && lastDB == dbName && lastSQL == cleanSQL {
@@ -324,7 +349,7 @@ func (s *SQLScriptStore) RecordHistory(
 		WHERE server_id = ? AND conn_id = ? AND id NOT IN (
 			SELECT id FROM db_sql_history
 			WHERE server_id = ? AND conn_id = ?
-			ORDER BY executed_at DESC, rowid DESC
+			ORDER BY executed_at DESC
 			LIMIT ?
 		)
 	`, serverID, connID, serverID, connID, maxSQLHistoryPerConn); err != nil {
@@ -342,7 +367,7 @@ func (s *SQLScriptStore) ListHistory(ctx context.Context, serverID, connID strin
 		SELECT id, server_id, conn_id, database_name, sql_text, duration_ms, statement_count, executed_at
 		FROM db_sql_history
 		WHERE server_id = ? AND conn_id = ?
-		ORDER BY executed_at DESC, rowid DESC
+		ORDER BY executed_at DESC
 		LIMIT ?
 	`, serverID, connID, maxSQLHistoryPerConn)
 	if err != nil {

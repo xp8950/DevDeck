@@ -166,6 +166,12 @@ export default function LocalUploadModal({
   useEffect(() => {
     if (!open) {
       setQuery('');
+      setEntries([]);
+      setRoots([]);
+      setSelectedPaths(new Set());
+      setError('');
+      setEditingPath(false);
+      lastClickedIdxRef.current = null;
       return;
     }
     const saved = readSavedLocalDir();

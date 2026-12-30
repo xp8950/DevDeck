@@ -591,6 +591,7 @@ func ClassifySQL(stmt string) SQLClassification {
 	case "CALL":
 		cls.IsReadOnly = false
 		cls.ReturnsRows = true
+		cls.TaintsSession = true
 
 	case "UPDATE":
 		cls.IsReadOnly = false

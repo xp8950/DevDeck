@@ -16,14 +16,15 @@ import (
 )
 
 const (
-	defaultScanCount       = 100
-	maxScanCount           = 500
-	maxScanIterations      = 6
-	maxScanTotalEvaluated  = 1500
-	defaultMemberPageCount = 200
-	maxMemberPageCount     = 500
-	maxStringPreviewBytes  = 512 * 1024
-	maxBatchDeleteKeys     = 200
+	defaultScanCount              = 100
+	maxScanCount                  = 500
+	maxScanIterations             = 6
+	maxScanTotalEvaluated         = 1500
+	defaultMemberPageCount        = 200
+	maxMemberPageCount            = 500
+	maxStringPreviewBytes         = 512 * 1024
+	maxCollectionItemPreviewBytes = 64 * 1024
+	maxBatchDeleteKeys            = 200
 )
 
 // RedisKeyMeta 表示 Key 浏览器列表中的单行元信息。
@@ -150,12 +151,16 @@ func (pm *PoolManager) withDBConn(
 	if err := validateRedisDB(db); err != nil {
 		return err
 	}
-	cfg, cli, err := pm.getConnAndClientForDB(ctx, serverID, connID, db)
+	cfg, cli, releasePool, err := pm.acquireConnAndClientForDB(ctx, serverID, connID, db)
 	if err != nil {
 		return err
 	}
+	defer releasePool()
+
 	conn := cli.Conn()
-	defer conn.Close()
+	defer func() {
+		_ = conn.Close()
+	}()
 
 	return fn(conn, cfg)
 }
@@ -276,12 +281,21 @@ func truncateStringPreview(raw string, limit int) (string, bool) {
 		return raw, false
 	}
 	cut := limit
-	if utf8.ValidString(raw) {
-		for cut > 0 && cut > limit-4 && !utf8.RuneStart(raw[cut]) {
-			cut--
-		}
+	for cut > 0 && cut > limit-4 && !utf8.RuneStart(raw[cut]) {
+		cut--
 	}
-	return raw[:cut], true
+	if !utf8.ValidString(raw[:cut]) {
+		cut = limit
+	}
+	return strings.Clone(raw[:cut]), true
+}
+
+func clampCollectionValue(raw string) string {
+	if len(raw) <= maxCollectionItemPreviewBytes {
+		return raw
+	}
+	preview, _ := truncateStringPreview(raw, maxCollectionItemPreviewBytes)
+	return preview
 }
 
 // GetKeyDetail 读取单个 Redis Key 的类型、编码、TTL 与有界内容（String 上限 512 KiB，集合类型支持分页）。
@@ -338,15 +352,37 @@ func (pm *PoolManager) GetKeyDetail(ctx context.Context, serverID, connID string
 
 		switch keyType {
 		case "string":
-			raw, err := conn.Get(ctx, in.Key).Result()
-			if err != nil {
-				if errors.Is(err, redis.Nil) {
-					return &NotFoundError{Message: "目标 Key 不存在或已过期"}
-				}
+			strPipe := conn.Pipeline()
+			strlenCmd := strPipe.StrLen(ctx, in.Key)
+			rangeCmd := strPipe.GetRange(ctx, in.Key, 0, maxStringPreviewBytes)
+			if _, pErr := strPipe.Exec(ctx); pErr != nil && !errors.Is(pErr, redis.Nil) {
+				return pErr
+			}
+			if err := strlenCmd.Err(); err != nil {
 				return err
 			}
-			detail.Length = int64(len(raw))
-			preview, truncated := truncateStringPreview(raw, maxStringPreviewBytes)
+			if err := rangeCmd.Err(); err != nil {
+				return err
+			}
+			totalLen := strlenCmd.Val()
+			rawRange := rangeCmd.Val()
+			if totalLen == 0 && len(rawRange) == 0 {
+				exists, exErr := conn.Exists(ctx, in.Key).Result()
+				if exErr != nil {
+					return exErr
+				}
+				if exists == 0 {
+					return &NotFoundError{Message: "目标 Key 不存在或已过期"}
+				}
+			}
+			if int64(len(rawRange)) > totalLen {
+				totalLen = int64(len(rawRange))
+			}
+			detail.Length = totalLen
+			preview, truncated := truncateStringPreview(rawRange, maxStringPreviewBytes)
+			if totalLen > maxStringPreviewBytes {
+				truncated = true
+			}
 			detail.StringValue = &preview
 			detail.Truncated = truncated
 
@@ -382,7 +418,7 @@ func (pm *PoolManager) GetKeyDetail(ctx context.Context, serverID, connID string
 					seen[pairs[i]] = struct{}{}
 					entries = append(entries, RedisHashEntry{
 						Field: pairs[i],
-						Value: pairs[i+1],
+						Value: clampCollectionValue(pairs[i+1]),
 					})
 				}
 				if cursor == 0 || len(entries) >= memberCount || evaluated >= maxScanTotalEvaluated {
@@ -409,7 +445,7 @@ func (pm *PoolManager) GetKeyDetail(ctx context.Context, serverID, connID string
 			for i, v := range vals {
 				items = append(items, RedisListItem{
 					Index: startIdx + int64(i),
-					Value: v,
+					Value: clampCollectionValue(v),
 				})
 			}
 			detail.Length = length
@@ -448,7 +484,7 @@ func (pm *PoolManager) GetKeyDetail(ctx context.Context, serverID, connID string
 						continue
 					}
 					seen[m] = struct{}{}
-					members = append(members, m)
+					members = append(members, clampCollectionValue(m))
 				}
 				if cursor == 0 || len(members) >= memberCount || evaluated >= maxScanTotalEvaluated {
 					break
@@ -485,7 +521,7 @@ func (pm *PoolManager) GetKeyDetail(ctx context.Context, serverID, connID string
 						seen[pairs[i]] = struct{}{}
 						sc, _ := strconv.ParseFloat(pairs[i+1], 64)
 						items = append(items, RedisZSetItem{
-							Member: pairs[i],
+							Member: clampCollectionValue(pairs[i]),
 							Score:  sc,
 						})
 					}
@@ -506,7 +542,7 @@ func (pm *PoolManager) GetKeyDetail(ctx context.Context, serverID, connID string
 				items := make([]RedisZSetItem, 0, len(zs))
 				for _, z := range zs {
 					items = append(items, RedisZSetItem{
-						Member: fmt.Sprint(z.Member),
+						Member: clampCollectionValue(fmt.Sprint(z.Member)),
 						Score:  z.Score,
 					})
 				}

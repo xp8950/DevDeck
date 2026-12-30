@@ -29,6 +29,7 @@ const (
 	maxSFTPDeleteWorkers    = 8
 	maxUploadPathDepth      = 32
 	maxUploadRelLen         = 1024
+	maxListSymlinkResolves  = 128
 )
 
 var (
@@ -98,8 +99,19 @@ type FileDeleteBatchResult struct {
 	Failed  []FileDeleteFailure `json:"failed"`
 }
 
-// SetSFTPOpener 绑定按需建立 SFTP 会话的工厂函数（用于 SSH 客户端及单元测试模拟）。
+// SetSFTPOpener 绑定按需建立 SFTP 会话的工厂函数（兼容无上下文签名，内部委托 SetSFTPOpenerContext）。
 func (c *Client) SetSFTPOpener(fn func() (*sftp.Client, error)) {
+	if fn == nil {
+		c.SetSFTPOpenerContext(nil)
+		return
+	}
+	c.SetSFTPOpenerContext(func(_ context.Context) (*sftp.Client, error) {
+		return fn()
+	})
+}
+
+// SetSFTPOpenerContext 绑定支持上下文取消透传的按需 SFTP 会话工厂函数。
+func (c *Client) SetSFTPOpenerContext(fn func(ctx context.Context) (*sftp.Client, error)) {
 	c.sftpMu.Lock()
 	old := c.sftpClient
 	c.sftpClient = nil
@@ -108,6 +120,52 @@ func (c *Client) SetSFTPOpener(fn func() (*sftp.Client, error)) {
 	if old != nil {
 		_ = old.Close()
 	}
+}
+
+func (c *Client) touchSFTP() {
+	if c == nil {
+		return
+	}
+	now := time.Now().UnixNano()
+	c.sftpLastUsed.Store(now)
+	c.lastUsed.Store(now)
+}
+
+func (c *Client) beginSFTP() func() {
+	if c == nil {
+		return func() {}
+	}
+	c.sftpActive.Add(1)
+	c.touchSFTP()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			c.touchSFTP()
+			c.sftpActive.Add(-1)
+		})
+	}
+}
+
+// evictIdleSFTP 在无在途 SFTP 操作且空闲超时时仅关闭并摘除 sftpClient，保留 openSFTP 工厂确保下次透明重连。
+func (c *Client) evictIdleSFTP(maxIdle time.Duration) bool {
+	if c == nil || maxIdle <= 0 || c.sftpActive.Load() > 0 {
+		return false
+	}
+	c.sftpMu.Lock()
+	if c.sftpClient == nil || c.sftpConnecting != nil || c.sftpActive.Load() > 0 {
+		c.sftpMu.Unlock()
+		return false
+	}
+	last := c.sftpLastUsed.Load()
+	if last > 0 && time.Since(time.Unix(0, last)) < maxIdle {
+		c.sftpMu.Unlock()
+		return false
+	}
+	sc := c.sftpClient
+	c.sftpClient = nil
+	c.sftpMu.Unlock()
+	_ = sc.Close()
+	return true
 }
 
 // SupportsSFTP 判断当前客户端是否具备 SFTP 宿主机文件操作能力。
@@ -129,6 +187,9 @@ func (c *Client) closeSFTP() {
 }
 
 func (c *Client) getSFTP(ctx context.Context) (*sftp.Client, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -145,6 +206,7 @@ func (c *Client) getSFTP(ctx context.Context) (*sftp.Client, error) {
 		if c.sftpClient != nil {
 			sc := c.sftpClient
 			c.sftpMu.Unlock()
+			c.touchSFTP()
 			return sc, nil
 		}
 		if ch := c.sftpConnecting; ch != nil {
@@ -173,19 +235,23 @@ func (c *Client) getSFTP(ctx context.Context) (*sftp.Client, error) {
 				close(ch)
 				c.sftpMu.Unlock()
 			}()
-			sc, err = opener()
+			sc, err = opener(ctx)
 		}()
 		if err != nil {
 			return nil, err
 		}
 		c.sftpMu.Lock()
-		if c.openSFTP == nil {
+		if c.openSFTP == nil || c.IsClosed() {
 			c.sftpMu.Unlock()
 			_ = sc.Close()
+			if c.IsClosed() {
+				return nil, fmt.Errorf("SSH 连接已关闭: %w", os.ErrClosed)
+			}
 			return nil, ErrSFTPUnsupported
 		}
 		c.sftpClient = sc
 		c.sftpMu.Unlock()
+		c.touchSFTP()
 		return sc, nil
 	}
 }
@@ -295,6 +361,9 @@ func (c *Client) withSFTP(ctx context.Context, retryable bool, fn func(sc *sftp.
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	done := c.beginSFTP()
+	defer done()
+
 	for attempt := 0; attempt < 2; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -409,6 +478,10 @@ func formatModeOctal(m os.FileMode) string {
 }
 
 func buildFileEntry(sc *sftp.Client, fullPath string, fi os.FileInfo) FileEntry {
+	return buildFileEntryWithOptions(sc, fullPath, fi, true)
+}
+
+func buildFileEntryWithOptions(sc *sftp.Client, fullPath string, fi os.FileInfo, resolveSymlink bool) FileEntry {
 	isSymlink := fi.Mode()&fs.ModeSymlink != 0
 	isDir := fi.IsDir()
 	entry := FileEntry{
@@ -421,7 +494,7 @@ func buildFileEntry(sc *sftp.Client, fullPath string, fi os.FileInfo) FileEntry 
 		IsDir:     isDir,
 		IsSymlink: isSymlink,
 	}
-	if isSymlink {
+	if isSymlink && resolveSymlink {
 		if target, err := sc.ReadLink(fullPath); err == nil {
 			entry.LinkTarget = target
 		}
@@ -578,6 +651,9 @@ func looksBinary(data []byte, truncated bool) bool {
 
 // ListFiles 列出远端目录内容（目录及目录软链优先，按名称忽略大小写排序）。
 func (c *Client) ListFiles(ctx context.Context, rawPath string) (FileListResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var out FileListResult
 	err := c.withSFTP(ctx, true, func(sc *sftp.Client) error {
 		target, home, err := resolveRemotePath(sc, rawPath)
@@ -591,16 +667,24 @@ func (c *Client) ListFiles(ctx context.Context, rawPath string) (FileListResult,
 		if !fi.IsDir() {
 			return &BadInputError{Code: "not_dir", Message: "目标路径不是目录"}
 		}
-		items, err := sc.ReadDir(target)
+		items, err := sc.ReadDirContext(ctx, target)
 		if err != nil {
 			return normalizeSFTPError(err, "读取目录列表失败")
 		}
 		entries := make([]FileEntry, 0, len(items))
+		resolvedSymlinks := 0
 		for _, item := range items {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			entries = append(entries, buildFileEntry(sc, path.Join(target, item.Name()), item))
+			resolveLink := false
+			if item.Mode()&fs.ModeSymlink != 0 {
+				if resolvedSymlinks < maxListSymlinkResolves {
+					resolvedSymlinks++
+					resolveLink = true
+				}
+			}
+			entries = append(entries, buildFileEntryWithOptions(sc, path.Join(target, item.Name()), item, resolveLink))
 		}
 		sortFileEntries(entries)
 		parent := ""
@@ -619,16 +703,25 @@ func (c *Client) ListFiles(ctx context.Context, rawPath string) (FileListResult,
 }
 
 type sftpReadCloser struct {
-	file *sftp.File
-	stop func()
+	file     *sftp.File
+	stop     func()
+	release  func()
+	once     sync.Once
+	closeErr error
 }
 
 func (r *sftpReadCloser) Read(p []byte) (int, error) { return r.file.Read(p) }
 func (r *sftpReadCloser) Close() error {
-	if r.stop != nil {
-		r.stop()
-	}
-	return r.file.Close()
+	r.once.Do(func() {
+		if r.stop != nil {
+			r.stop()
+		}
+		r.closeErr = r.file.Close()
+		if r.release != nil {
+			r.release()
+		}
+	})
+	return r.closeErr
 }
 
 // OpenFileRead 以只读流式方式打开远端普通文件（供 HTTP 流式下载使用）。
@@ -638,6 +731,14 @@ func (c *Client) OpenFileRead(ctx context.Context, rawPath string) (io.ReadClose
 		fi       os.FileInfo
 		resolved string
 	)
+	streamRelease := c.beginSFTP()
+	transferred := false
+	defer func() {
+		if !transferred {
+			streamRelease()
+		}
+	}()
+
 	err := c.withSFTP(ctx, true, func(sc *sftp.Client) error {
 		target, _, err := resolveRemotePath(sc, rawPath)
 		if err != nil {
@@ -657,9 +758,14 @@ func (c *Client) OpenFileRead(ctx context.Context, rawPath string) (io.ReadClose
 		if err != nil {
 			return normalizeSFTPError(err, "打开远端文件失败")
 		}
-		rc = &sftpReadCloser{file: f, stop: c.watchStalledSFTP(ctx, sc)}
+		rc = &sftpReadCloser{
+			file:    f,
+			stop:    c.watchStalledSFTP(ctx, sc),
+			release: streamRelease,
+		}
 		fi = stat
 		resolved = target
+		transferred = true
 		return nil
 	})
 	if err != nil {
@@ -1356,6 +1462,9 @@ func (c *Client) deleteSinglePath(
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	done := c.beginSFTP()
+	defer done()
+
 	for attempt := 0; attempt < 2; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err

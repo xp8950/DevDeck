@@ -29,14 +29,25 @@ export default function FpsBadge() {
 
     const onVis = () => {
       hidden = document.hidden;
-      if (!hidden && !raf) {
+      if (hidden) {
+        // 页面隐藏瞬间立即取消挂起的动画帧请求
+        if (raf) {
+          cancelAnimationFrame(raf);
+          raf = 0;
+        }
+        return;
+      }
+      if (!raf) {
         frames = 0;
         last = performance.now();
         raf = requestAnimationFrame(tick);
       }
     };
+
     document.addEventListener('visibilitychange', onVis);
-    raf = requestAnimationFrame(tick);
+    if (!hidden) {
+      raf = requestAnimationFrame(tick);
+    }
 
     return () => {
       if (raf) cancelAnimationFrame(raf);

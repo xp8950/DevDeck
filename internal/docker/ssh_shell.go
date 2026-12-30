@@ -173,7 +173,7 @@ func sshShellOpener(sshClient *ssh.Client, lim *sshChannelLimiter) func(ctx cont
 	}
 }
 
-// SetShellOpener 绑定宿主机交互式 SSH 伪终端工厂（用于 SSH 客户端及单元测试模拟）。
+// SetShellOpener 绑定宿主机交互式 SSH 伪终端工厂。
 func (c *Client) SetShellOpener(fn func(ctx context.Context, opts HostShellOptions) (PTYSession, error)) {
 	c.shellMu.Lock()
 	c.openShell = fn
@@ -195,5 +195,9 @@ func (c *Client) OpenHostShell(ctx context.Context, opts HostShellOptions) (PTYS
 	if opener == nil {
 		return nil, ErrShellUnsupported
 	}
-	return opener(ctx, opts)
+	pty, err := opener(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return c.trackPTYSession(pty), nil
 }

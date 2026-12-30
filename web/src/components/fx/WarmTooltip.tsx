@@ -23,7 +23,7 @@ interface WarmGroupCtx {
 
 const WarmTooltipContext = createContext<WarmGroupCtx | null>(null);
 
-/** 工具栏共享热窗 Tooltip 组：首显延时防误触，热窗内相邻瞬开。 */
+/** 工具栏共享热窗提示组：首显延时防误触，热窗内相邻瞬开。 */
 export function WarmTooltipGroup({
   delayMs = 380,
   warmWindowMs = 320,
@@ -64,18 +64,21 @@ export default function WarmTooltip({
 }: Props) {
   const { enabled } = useFxLevel();
   const group = useContext(WarmTooltipContext);
+  const groupRef = useRef(group);
+  groupRef.current = group;
+
   const id = useId();
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ left: number; top: number; origin: string } | null>(null);
   const timerRef = useRef<number | null>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
 
-  const clearTimer = () => {
+  const clearTimer = useCallback(() => {
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
-  };
+  }, []);
 
   const computePos = useCallback(
     (el: HTMLElement) => {
@@ -107,29 +110,35 @@ export default function WarmTooltip({
       if (!triggerRef.current || !triggerRef.current.isConnected) return;
       setPos(computePos(triggerRef.current));
       setOpen(true);
-      group?.setActiveId(id);
+      groupRef.current?.setActiveId(id);
     };
 
     if (wait <= 0) openNow();
     else timerRef.current = window.setTimeout(openNow, wait);
   };
 
-  const hide = () => {
+  const hide = useCallback(() => {
     clearTimer();
     if (open) {
-      if (group) {
-        group.warmUntilRef.current = Date.now() + group.warmWindowMs;
-        if (group.activeId === id) group.setActiveId(null);
+      const g = groupRef.current;
+      if (g) {
+        g.warmUntilRef.current = Date.now() + g.warmWindowMs;
+        if (g.activeId === id) g.setActiveId(null);
       }
     }
     setOpen(false);
-  };
+  }, [clearTimer, id, open]);
 
+  // 卸载清理定时器，并在自身处于激活态时复位组内 activeId
   useEffect(() => {
     return () => {
       clearTimer();
+      const g = groupRef.current;
+      if (g && g.activeId === id) {
+        g.setActiveId(null);
+      }
     };
-  }, []);
+  }, [clearTimer, id]);
 
   useEffect(() => {
     if (!open) return;
@@ -140,7 +149,7 @@ export default function WarmTooltip({
       window.removeEventListener('scroll', onScrollOrBlur, true);
       window.removeEventListener('blur', onScrollOrBlur);
     };
-  }, [open]);
+  }, [hide, open]);
 
   const origEnter = children.props.onMouseEnter as ((e: React.MouseEvent<HTMLElement>) => void) | undefined;
   const origLeave = children.props.onMouseLeave as ((e: React.MouseEvent<HTMLElement>) => void) | undefined;

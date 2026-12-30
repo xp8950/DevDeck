@@ -2,11 +2,13 @@
 package gitops
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"devdeck/internal/capped"
@@ -88,7 +91,7 @@ type Snapshot struct {
 // RefItem 描述仓库中的一个本地分支、远程跟踪分支或 Tag。
 type RefItem struct {
 	Name      string `json:"name"`
-	Kind      string `json:"kind"` // local | remote | tag
+	Kind      string `json:"kind"` // 引用类型：local | remote | tag
 	ShortSHA  string `json:"shortSha"`
 	UpdatedAt string `json:"updatedAt,omitempty"`
 }
@@ -120,7 +123,69 @@ const (
 var (
 	slugBadRE = regexp.MustCompile(`[^a-zA-Z0-9_-]+`)
 	hexSHARE  = regexp.MustCompile(`^[0-9a-fA-F]{7,40}$`)
+
+	sharedHooksMu sync.Mutex
 )
+
+func isEmptyDir(dir string) bool {
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	f, err := os.Open(dir)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	_, err = f.Readdirnames(1)
+	return errors.Is(err, io.EOF)
+}
+
+func prepareReadOnlyEmptyHooksDir(dir string) (string, error) {
+	if info, err := os.Stat(dir); err == nil && !info.IsDir() {
+		_ = os.Chmod(dir, 0o700)
+		_ = os.Remove(dir)
+	}
+	_ = os.Chmod(dir, 0o700)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	if entries, rErr := os.ReadDir(dir); rErr == nil {
+		for _, entry := range entries {
+			p := filepath.Join(dir, entry.Name())
+			_ = os.Chmod(p, 0o700)
+			_ = os.RemoveAll(p)
+		}
+	}
+	if !isEmptyDir(dir) {
+		return "", fmt.Errorf("共享空 hooks 目录非空: %s", dir)
+	}
+	_ = os.Chmod(dir, 0o500)
+	return dir, nil
+}
+
+// ensureEmptyHooksDir 返回固定路径的只读空目录以彻底禁用 Git Hooks；若目录缺失或被意外写入文件则自动清理重建。
+func ensureEmptyHooksDir() (string, error) {
+	targetDir := filepath.Join(os.TempDir(), "devdeck-empty-git-hooks")
+	sharedHooksMu.Lock()
+	defer sharedHooksMu.Unlock()
+	if isEmptyDir(targetDir) {
+		return targetDir, nil
+	}
+	return prepareReadOnlyEmptyHooksDir(targetDir)
+}
+
+func baseGitArgs(repoPath string, args ...string) []string {
+	fullArgs := make([]string, 0, len(args)+8)
+	fullArgs = append(fullArgs, "-c", "core.fsmonitor=false", "-c", "core.quotepath=false")
+	// Git 会把空 core.hooksPath 视为回退 .git/hooks，必须指向确定为空的目录才能禁用钩子。
+	if emptyHooksDir, hookErr := ensureEmptyHooksDir(); hookErr == nil && emptyHooksDir != "" {
+		fullArgs = append(fullArgs, "-c", "core.hooksPath="+emptyHooksDir)
+	}
+	fullArgs = append(fullArgs, "-C", repoPath)
+	fullArgs = append(fullArgs, args...)
+	return fullArgs
+}
 
 func slugWithHash(raw, fallback string) string {
 	base := strings.Trim(slugBadRE.ReplaceAllString(raw, "-"), "-_")
@@ -135,21 +200,9 @@ func runGitWithLimit(ctx context.Context, repoPath string, readOnly bool, maxByt
 	cmdCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
-	// Git 会把空 core.hooksPath 视为回退 .git/hooks，必须指向确定为空的临时目录才能禁用钩子。
-	emptyHooksDir, hookErr := os.MkdirTemp("", "devdeck-nohooks-*")
-	if hookErr == nil {
-		defer func() { _ = os.RemoveAll(emptyHooksDir) }()
-	}
-	fullArgs := make([]string, 0, len(args)+8)
-	fullArgs = append(fullArgs, "-c", "core.fsmonitor=false", "-c", "core.quotepath=false")
-	if hookErr == nil {
-		fullArgs = append(fullArgs, "-c", "core.hooksPath="+emptyHooksDir)
-	}
-	fullArgs = append(fullArgs, "-C", repoPath)
-	fullArgs = append(fullArgs, args...)
+	fullArgs := baseGitArgs(repoPath, args...)
 	cmd := exec.CommandContext(cmdCtx, "git", fullArgs...)
-	procutil.HideConsole(cmd)
-	cmd.WaitDelay = 2 * time.Second
+	procutil.PrepareCommand(cmd)
 	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 	if readOnly {
 		env = append(env, "GIT_OPTIONAL_LOCKS=0")
@@ -234,51 +287,86 @@ func ensureWorkTreeRepo(ctx context.Context, repoPath string) (string, error) {
 	return clean, nil
 }
 
+// porcelainDirtyCounter 以零拷贝流式状态机解析 `git status --porcelain=v1 -z` 的 NUL 分隔输出。
+type porcelainDirtyCounter struct {
+	count    int
+	skipNext bool
+	fieldLen int
+	b0       byte
+	b1       byte
+}
+
+func (c *porcelainDirtyCounter) Write(p []byte) (int, error) {
+	data := p
+	for len(data) > 0 {
+		if c.skipNext {
+			idx := bytes.IndexByte(data, 0)
+			if idx < 0 {
+				return len(p), nil
+			}
+			c.skipNext = false
+			c.fieldLen = 0
+			c.b0, c.b1 = 0, 0
+			data = data[idx+1:]
+			continue
+		}
+		idx := bytes.IndexByte(data, 0)
+		if idx < 0 {
+			if c.fieldLen == 0 {
+				c.b0 = data[0]
+				if len(data) >= 2 {
+					c.b1 = data[1]
+				}
+			} else if c.fieldLen == 1 {
+				c.b1 = data[0]
+			}
+			c.fieldLen += len(data)
+			return len(p), nil
+		}
+		seg := data[:idx]
+		if c.fieldLen == 0 {
+			if len(seg) >= 1 {
+				c.b0 = seg[0]
+			}
+			if len(seg) >= 2 {
+				c.b1 = seg[1]
+			}
+		} else if c.fieldLen == 1 && len(seg) >= 1 {
+			c.b1 = seg[0]
+		}
+		if c.fieldLen+len(seg) >= 3 {
+			c.count++
+			// R/C 记录在 -z 模式下紧跟原路径字段，跳过下一个 NUL 字段避免双倍计数。
+			if c.b0 == 'R' || c.b0 == 'C' || c.b1 == 'R' || c.b1 == 'C' {
+				c.skipNext = true
+			}
+		}
+		c.fieldLen = 0
+		c.b0, c.b1 = 0, 0
+		data = data[idx+1:]
+	}
+	return len(p), nil
+}
+
 func countDirty(ctx context.Context, repoPath string) (int, error) {
 	cmdCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	emptyHooksDir, hookErr := os.MkdirTemp("", "devdeck-nohooks-*")
-	if hookErr == nil {
-		defer func() { _ = os.RemoveAll(emptyHooksDir) }()
-	}
-	args := []string{"-c", "core.fsmonitor=false", "-c", "core.quotepath=false"}
-	if hookErr == nil {
-		args = append(args, "-c", "core.hooksPath="+emptyHooksDir)
-	}
-	args = append(args, "-C", repoPath, "status", "--porcelain=v1", "-z")
+	args := baseGitArgs(repoPath, "status", "--porcelain=v1", "-z")
 	cmd := exec.CommandContext(cmdCtx, "git", args...)
-	procutil.HideConsole(cmd)
-	cmd.WaitDelay = 2 * time.Second
+	procutil.PrepareCommand(cmd)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0")
+	var counter porcelainDirtyCounter
 	stderr := capped.New(64 << 10)
+	cmd.Stdout = &counter
 	cmd.Stderr = stderr
-	raw, err := cmd.Output()
-	if err != nil {
+	if err := cmd.Run(); err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = err.Error()
 		}
 		return 0, fmt.Errorf("git status: %s", logclean.Redact(msg))
 	}
-	count := 0
-	for i := 0; i < len(raw); {
-		end := strings.IndexByte(string(raw[i:]), 0)
-		if end < 0 {
-			break
-		}
-		entry := raw[i : i+end]
-		i += end + 1
-		if len(entry) >= 3 {
-			count++
-			// R/C 记录在 -z 模式下紧跟原路径字段，跳过避免双倍计数。
-			if entry[0] == 'R' || entry[0] == 'C' || entry[1] == 'R' || entry[1] == 'C' {
-				if next := strings.IndexByte(string(raw[i:]), 0); next >= 0 {
-					i += next + 1
-				}
-			}
-		}
-	}
-	return count, nil
+	return counter.count, nil
 }
 
 // ClassifyEnvTier 将环境名称或分支令牌归一化为 prod / staging / test / dev。

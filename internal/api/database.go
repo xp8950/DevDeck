@@ -519,7 +519,7 @@ func (s *Server) handleMutateDBTableRows(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleExecuteDBSql(w http.ResponseWriter, r *http.Request) {
-	serverID, connID, _, ok := s.requireMySQLConn(w, r)
+	serverID, connID, connView, ok := s.requireMySQLConn(w, r)
 	if !ok {
 		return
 	}
@@ -535,8 +535,9 @@ func (s *Server) handleExecuteDBSql(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.sqlScripts != nil {
+		histDB := resolveSQLHistoryDatabase(in.Database, connView.DefaultDatabase)
 		histCtx, histCancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Second)
-		_ = s.sqlScripts.RecordHistory(histCtx, serverID, connID, in.Database, in.SQL, res.TotalDurationMs, len(res.Results))
+		_ = s.sqlScripts.RecordHistory(histCtx, serverID, connID, histDB, in.SQL, res.TotalDurationMs, len(res.Results))
 		histCancel()
 	}
 	writeJSON(w, http.StatusOK, res)

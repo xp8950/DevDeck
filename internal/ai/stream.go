@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"devdeck/internal/logclean"
@@ -45,14 +46,27 @@ func ResolveStreamEndpoint(format, baseURL string, modelOpt ...string) (string, 
 	return u.String(), nil
 }
 
+var activeStreamTransport atomic.Pointer[http.Transport]
+
 var sharedStreamTransport = sync.OnceValue(func() http.RoundTripper {
 	if base, ok := http.DefaultTransport.(*http.Transport); ok {
 		cloned := base.Clone()
 		cloned.ResponseHeaderTimeout = 0
+		activeStreamTransport.Store(cloned)
 		return cloned
 	}
 	return http.DefaultTransport
 })
+
+// CloseIdleConnections 关闭默认 HTTP 传输层与已初始化 AI 流式传输层的空闲长连接。
+func CloseIdleConnections() {
+	if ci, ok := http.DefaultTransport.(interface{ CloseIdleConnections() }); ok {
+		ci.CloseIdleConnections()
+	}
+	if tr := activeStreamTransport.Load(); tr != nil {
+		tr.CloseIdleConnections()
+	}
+}
 
 func newStreamHTTPClient(timeoutSec int) *http.Client {
 	baseClient := newHTTPClient(timeoutSec)

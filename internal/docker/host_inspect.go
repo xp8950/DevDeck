@@ -419,6 +419,8 @@ func (c *Client) HostInspect(ctx context.Context) (HostInspectResult, error) {
 	if c.runCmd == nil {
 		return HostInspectResult{}, ErrMetricsUnsupported
 	}
+	doneOp := c.beginOp()
+	defer doneOp()
 	if ctx == nil {
 		ctx = context.Background()
 	}

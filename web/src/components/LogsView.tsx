@@ -2,6 +2,8 @@ import { Fragment, memo, useCallback, useDeferredValue, useEffect, useMemo, useR
 import {
   AlertTriangle,
   ArrowDownToLine,
+  ChevronDown,
+  ChevronUp,
   Download,
   Pause,
   Play,
@@ -17,12 +19,18 @@ import { useAutoScroll } from '../hooks/useAutoScroll';
 import { useClickOutside } from '../hooks/useClickOutside';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import { useLogFontSize } from '../hooks/useLogFontSize';
+import { useTrayHibernation } from '../hooks/useTrayHibernation';
+import { useVirtualRows } from '../hooks/useVirtualRows';
 import {
   DEFAULT_AUTO_STREAMS,
+  advanceLogWatermark,
   computeReconnectDelayMs,
+  createLogWatermark,
+  createResumeDeduper,
   isSSHChannelLimitError,
   shouldAutoReconnect,
   suggestReducedStreamIds,
+  type LogWatermark,
 } from '../logsReconnect';
 import {
   formatMergedLogsExport,
@@ -31,7 +39,10 @@ import {
 } from '../mergedLogs';
 import type { AutoRefreshSec, ContainerSummary, LogEntry } from '../types';
 import {
+  closeWebSocketCleanly,
   compileSearchRegex,
+  computeCenteredScrollTop,
+  computeLogRowHeight,
   detectLogLevel,
   extractLogDate,
   formatShortTime,
@@ -90,27 +101,34 @@ function containerTagClass(containerId: string): string {
 
 const MergedRow = memo(function MergedRow({
   item,
+  rowHeight,
   wrapLines,
+  highlighted,
   onOpen,
 }: {
   item: MergedLine;
+  rowHeight: number;
   wrapLines: boolean;
+  highlighted: boolean;
   onOpen: (id: string) => void;
 }) {
   const tagClass = containerTagClass(item.containerId);
   return (
     <div
-      className={`dv-log-row flex items-stretch transition-colors hover:bg-surface-2 ${
-        wrapLines ? 'w-full' : 'w-max min-w-full'
-      } ${logRowToneClass(
+      data-log-id={item.id}
+      style={!wrapLines ? { height: `${rowHeight}px` } : undefined}
+      className={`flex transition-colors hover:bg-surface-2 ${
+        wrapLines ? 'dv-log-row w-full items-stretch' : 'w-max min-w-full items-center overflow-y-hidden'
+      } ${highlighted ? 'dv-row-error-flash' : ''} ${logRowToneClass(
         item.level,
         item.stackTrace,
+        highlighted,
       )}`}
     >
-      <span className="flex w-[108px] shrink-0 select-none items-center overflow-hidden whitespace-nowrap border-r border-line px-2 py-[3px] text-xs tabular-nums text-fg-3">
+      <span className="flex h-full w-[108px] shrink-0 select-none items-center overflow-hidden whitespace-nowrap border-r border-line px-2 py-[3px] text-xs tabular-nums text-fg-3">
         {formatShortTime(item.ts)}
       </span>
-      <span className="flex w-[184px] shrink-0 items-center overflow-hidden border-r border-line px-2 py-[2px]">
+      <span className="flex h-full w-[184px] shrink-0 items-center overflow-hidden border-r border-line px-2 py-[2px]">
         <button
           type="button"
           onClick={() => onOpen(item.containerId)}
@@ -120,7 +138,7 @@ const MergedRow = memo(function MergedRow({
           {item.containerName}
         </button>
       </span>
-      <span className="flex w-14 shrink-0 select-none items-center justify-center py-[3px]">
+      <span className="flex h-full w-14 shrink-0 select-none items-center justify-center py-[3px]">
         <span className={`rounded-sm px-1.5 text-xs font-semibold leading-4 ${logLevelBadgeClass(item.level)}`}>
           {item.level}
         </span>
@@ -163,12 +181,15 @@ export default function LogsView({
   const [userCleared, setUserCleared] = useState(false);
   const [levelFilter, setLevelFilter] = useState<'all' | 'ERR' | 'WARN'>('all');
   const [hideDebug, setHideDebug] = useState(false);
-  const [wrapLines, setWrapLines] = useState(true);
+  const [wrapLines, setWrapLines] = useState(false);
   const [paused, setPaused] = useState(false);
   const [autoScroll, setAutoScroll] = useState(true);
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
   const [useRegex, setUseRegex] = useState(false);
+  const [matchCursor, setMatchCursor] = useState(-1);
+  const [highlightId, setHighlightId] = useState<number | null>(null);
+  const hibernated = useTrayHibernation(25_000);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
   const closeMore = useCallback(() => setMoreOpen(false), []);
@@ -188,8 +209,11 @@ export default function LogsView({
   const seqRef = useRef(0);
   const batchRef = useRef<MergedLine[]>([]);
   const lastTsByCtrRef = useRef<Map<string, number>>(new Map());
+  const watermarksByCtrRef = useRef<Map<string, LogWatermark>>(new Map());
   const pendingStackRef = useRef<string | null>(initialStack ?? null);
   const pausedRef = useRef(paused);
+  const wasHibernatedRef = useRef(false);
+  const highlightTimerRef = useRef<number>(0);
 
   const lastLineId = lines.length > 0 ? lines[lines.length - 1].id : 0;
   const { scrollRef, onScroll } = useAutoScroll(lastLineId, autoScroll, paused, setAutoScroll);
@@ -197,6 +221,24 @@ export default function LogsView({
   useEffect(() => {
     pausedRef.current = paused;
   }, [paused]);
+
+  useEffect(() => {
+    if (autoScroll && !paused && scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, [wrapLines, fontSize, autoScroll, paused, scrollRef]);
+
+  useEffect(() => {
+    setMatchCursor(-1);
+  }, [deferredSearch, useRegex, levelFilter, hideDebug]);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (initialStack) {
@@ -218,6 +260,7 @@ export default function LogsView({
     setReconnectingCount(0);
     batchRef.current = [];
     lastTsByCtrRef.current.clear();
+    watermarksByCtrRef.current.clear();
     setLines([]);
   }, [serverId]);
 
@@ -262,16 +305,25 @@ export default function LogsView({
     nameMapRef.current = nameMap;
   }, [nameMap]);
 
+  // 订阅集合、主机连接状态或手动重连变更时重置聚合缓冲区
   useEffect(() => {
-    let disposed = false;
+    wasHibernatedRef.current = false;
     batchRef.current = [];
     lastTsByCtrRef.current.clear();
+    watermarksByCtrRef.current.clear();
     setLines([]);
     setStreamError('');
     setChannelLimitHit(false);
     setEndedCount(0);
     setDroppedCount(0);
     setReconnectingCount(0);
+    setHighlightId(null);
+    setMatchCursor(-1);
+  }, [serverId, connected, subKey, reconnectTick]);
+
+  // 管理最多 12 路实时日志连接：托盘休眠超过 25s 时释放远端 SSH 通道并停表，恢复可见时无缝重连拉取最新 tail
+  useEffect(() => {
+    let disposed = false;
     const ids = connected && subKey ? subKey.split(',') : [];
     if (ids.length === 0) {
       setActiveCount(0);
@@ -284,6 +336,25 @@ export default function LogsView({
       const take = batchRef.current.splice(0, batchRef.current.length);
       setLines((prev) => mergeChronologicalLogBatch(prev, take, lastTsByCtrRef.current, MAX_LINES));
     };
+
+    if (hibernated) {
+      wasHibernatedRef.current = true;
+      flushQueuedBatch();
+      setActiveCount(0);
+      setReconnectingCount(0);
+      setConnecting(false);
+      return;
+    }
+
+    const isHibernationResume = wasHibernatedRef.current;
+    wasHibernatedRef.current = false;
+    if (isHibernationResume) {
+      setStreamError('');
+      setChannelLimitHit(false);
+      setEndedCount(0);
+      setDroppedCount(0);
+      setReconnectingCount(0);
+    }
 
     type SlotState = 'connecting' | 'open' | 'reconnecting' | 'ended' | 'dropped';
     interface StreamSlot {
@@ -343,14 +414,34 @@ export default function LogsView({
       flushQueuedBatch();
     }, 140);
 
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        flushQueuedBatch();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
     const connectSlot = (slot: StreamSlot, isRetry: boolean) => {
       if (disposed) return;
       if (slot.timer !== null) {
         window.clearTimeout(slot.timer);
         slot.timer = null;
       }
+      if (slot.ws) {
+        const staleWs = slot.ws;
+        slot.ws = null;
+        closeWebSocketCleanly(staleWs);
+      }
       slot.state = isRetry ? 'reconnecting' : 'connecting';
       syncCounts();
+
+      let wm = watermarksByCtrRef.current.get(slot.cid);
+      if (!wm) {
+        wm = createLogWatermark();
+        watermarksByCtrRef.current.set(slot.cid, wm);
+      }
+      const acceptEntry =
+        isRetry || isHibernationResume ? createResumeDeduper(wm) : null;
 
       const ws = new WebSocket(api.logsWsUrl(serverId, slot.cid, isRetry ? 20 : 60, true));
       slot.ws = ws;
@@ -381,6 +472,11 @@ export default function LogsView({
             const cname = nameMapRef.current.get(slot.cid) ?? slot.cid.slice(0, 12);
             for (const e of msg.entries as LogEntry[]) {
               const cleanLine = stripAnsi(e.line);
+              if (acceptEntry) {
+                if (!acceptEntry(e.ts, e.stream, cleanLine)) continue;
+              } else {
+                advanceLogWatermark(wm, e.ts, e.stream, cleanLine);
+              }
               const parsedTs = parseLogTimeMs(e.ts);
               if (parsedTs > 0) {
                 lastTsByCtrRef.current.set(slot.cid, parsedTs);
@@ -432,6 +528,7 @@ export default function LogsView({
       ws.onclose = () => {
         if (disposed || slot.ws !== ws) return;
         slot.ws = null;
+        closeWebSocketCleanly(ws);
         if (slot.state === 'ended') {
           flushQueuedBatch();
           syncCounts();
@@ -475,6 +572,7 @@ export default function LogsView({
 
     return () => {
       disposed = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       window.clearInterval(flushTimer);
       for (const s of slots) {
         if (s.timer !== null) {
@@ -484,11 +582,11 @@ export default function LogsView({
         if (s.ws) {
           const ws = s.ws;
           s.ws = null;
-          ws.close();
+          closeWebSocketCleanly(ws);
         }
       }
     };
-  }, [serverId, connected, subKey, reconnectTick]);
+  }, [serverId, connected, subKey, reconnectTick, hibernated]);
 
   const toggleSub = (id: string) => {
     if (subscribedIds.includes(id)) {
@@ -506,6 +604,8 @@ export default function LogsView({
     batchRef.current = [];
     lastTsByCtrRef.current.clear();
     setLines([]);
+    setMatchCursor(-1);
+    setHighlightId(null);
     setStreamError('');
   };
 
@@ -534,6 +634,73 @@ export default function LogsView({
       return matchRe.test(hay) || matchRe.test(item.containerName);
     });
   }, [lines, levelFilter, hideDebug, matchRe, useRegex]);
+
+  const rowHeight = useMemo(() => computeLogRowHeight(fontSize), [fontSize]);
+
+  type VirtualMergedRow =
+    | { kind: 'date'; key: string; dateKey: string }
+    | { kind: 'log'; item: MergedLine };
+
+  const { virtualItems, logVirtualIndices } = useMemo(() => {
+    const items: VirtualMergedRow[] = [];
+    const indices: number[] = [];
+    let lastDateKey = '';
+    for (const item of filtered) {
+      if (item.dateKey && item.dateKey !== lastDateKey) {
+        lastDateKey = item.dateKey;
+        items.push({ kind: 'date', key: `date-${item.dateKey}-${item.id}`, dateKey: item.dateKey });
+      }
+      indices.push(items.length);
+      items.push({ kind: 'log', item });
+    }
+    return { virtualItems: items, logVirtualIndices: indices };
+  }, [filtered]);
+
+  const virtualWindow = useVirtualRows(scrollRef, {
+    count: wrapLines ? 0 : virtualItems.length,
+    rowHeight,
+    overscan: 14,
+    threshold: 80,
+    resetKey: serverId,
+  });
+
+  const jumpSearchMatch = useCallback(
+    (delta: 1 | -1) => {
+      if (filtered.length === 0) return;
+      const nextIdx =
+        matchCursor < 0
+          ? delta > 0
+            ? 0
+            : filtered.length - 1
+          : (matchCursor + delta + filtered.length) % filtered.length;
+      setMatchCursor(nextIdx);
+      const target = filtered[nextIdx];
+      const vIdx = logVirtualIndices[nextIdx] ?? nextIdx;
+      setAutoScroll(false);
+      setHighlightId(target.id);
+      const el = scrollRef.current;
+      if (el) {
+        const domRow = el.querySelector<HTMLElement>(`[data-log-id="${target.id}"]`);
+        if (wrapLines) {
+          domRow?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        } else if (
+          virtualWindow.virtualized &&
+          (vIdx < virtualWindow.startIndex || vIdx >= virtualWindow.endIndex || !domRow)
+        ) {
+          el.scrollTop = computeCenteredScrollTop(vIdx, rowHeight, el.clientHeight);
+        } else if (domRow) {
+          domRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        } else {
+          el.scrollTop = computeCenteredScrollTop(vIdx, rowHeight, el.clientHeight);
+        }
+      }
+      if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = window.setTimeout(() => {
+        setHighlightId((cur) => (cur === target.id ? null : cur));
+      }, 2200);
+    },
+    [filtered, matchCursor, logVirtualIndices, wrapLines, virtualWindow, rowHeight, scrollRef, setAutoScroll],
+  );
 
   const { errCount, debugCount } = useMemo(() => {
     let err = 0;
@@ -590,6 +757,7 @@ export default function LogsView({
     [subscribedIds],
   );
   const showStreamGuidance =
+    !hibernated &&
     connected &&
     subscribedIds.length > 0 &&
     (channelLimitHit || isSSHChannelLimitError(streamError) || (!connecting && droppedCount > 0));
@@ -652,29 +820,62 @@ export default function LogsView({
       <div className="dv-module-header space-y-1.5 px-4 py-2">
         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-          <SearchInput
-            compact
-            value={search}
-            onChange={setSearch}
-            placeholder={useRegex ? '正则过滤日志或容器名…' : '搜索日志或容器名…'}
-            ariaLabel="搜索聚合日志"
-            className="min-w-[150px] max-w-xs flex-1"
-            inputClassName={invalidRegex ? 'border-danger/60' : ''}
-            rightSlot={
-              <button
-                type="button"
-                aria-pressed={useRegex}
-                aria-label="切换正则表达式"
-                onClick={() => setUseRegex((v) => !v)}
-                title="切换正则表达式"
-                className={`rounded-sm px-1 py-0.5 font-mono-code text-xs font-semibold leading-none transition ${
-                  useRegex ? 'bg-accent-solid text-white' : 'bg-sunken text-fg-3 hover:bg-line'
-                }`}
-              >
-                .*
-              </button>
-            }
-          />
+          <div
+            className="flex min-w-[150px] max-w-[360px] flex-1 items-center gap-1"
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === 'Enter' && search.trim() && !invalidRegex && filtered.length > 0) {
+                e.preventDefault();
+                jumpSearchMatch(e.shiftKey ? -1 : 1);
+              }
+            }}
+          >
+            <SearchInput
+              compact
+              value={search}
+              onChange={setSearch}
+              placeholder={useRegex ? '正则过滤日志或容器名…' : '搜索日志或容器名…'}
+              ariaLabel="搜索聚合日志"
+              className="min-w-0 flex-1"
+              inputClassName={invalidRegex ? 'border-danger/60' : ''}
+              rightSlot={
+                <button
+                  type="button"
+                  aria-pressed={useRegex}
+                  aria-label="切换正则表达式"
+                  onClick={() => setUseRegex((v) => !v)}
+                  title="切换正则表达式"
+                  className={`rounded-sm px-1 py-0.5 font-mono-code text-xs font-semibold leading-none transition ${
+                    useRegex ? 'bg-accent-solid text-white' : 'bg-sunken text-fg-3 hover:bg-line'
+                  }`}
+                >
+                  .*
+                </button>
+              }
+            />
+            {Boolean(search.trim() && !invalidRegex && filtered.length > 0) && (
+              <div className="flex shrink-0 items-center gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => jumpSearchMatch(-1)}
+                  title="上一处匹配 (Shift+Enter)"
+                  aria-label="上一处匹配"
+                  className="dv-btn-secondary h-7 w-6 px-0 text-fg-2"
+                >
+                  <ChevronUp className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => jumpSearchMatch(1)}
+                  title="下一处匹配 (Enter)"
+                  aria-label="下一处匹配"
+                  className="dv-btn-secondary h-7 w-6 px-0 text-fg-2"
+                >
+                  <ChevronDown className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
 
           <SegmentedControl
             size="xs"
@@ -941,6 +1142,35 @@ export default function LogsView({
               `暂无匹配日志行（已连接 ${activeCount} 个容器流）`
             )}
           </div>
+        ) : !wrapLines && virtualWindow.virtualized ? (
+          <>
+            {virtualWindow.topPad > 0 && (
+              <div aria-hidden="true" style={{ height: `${virtualWindow.topPad}px` }} />
+            )}
+            {virtualItems.slice(virtualWindow.startIndex, virtualWindow.endIndex).map((row) =>
+              row.kind === 'date' ? (
+                <div
+                  key={row.key}
+                  style={{ height: `${rowHeight}px` }}
+                  className="flex items-center gap-2 border-y border-line bg-bg px-3 text-xs font-semibold text-fg-3"
+                >
+                  <span>{row.dateKey}</span>
+                </div>
+              ) : (
+                <MergedRow
+                  key={row.item.id}
+                  item={row.item}
+                  rowHeight={rowHeight}
+                  wrapLines={wrapLines}
+                  highlighted={highlightId === row.item.id}
+                  onOpen={onOpenContainer}
+                />
+              ),
+            )}
+            {virtualWindow.bottomPad > 0 && (
+              <div aria-hidden="true" style={{ height: `${virtualWindow.bottomPad}px` }} />
+            )}
+          </>
         ) : (() => {
           let lastDateKey = '';
           return filtered.map((item) => {
@@ -953,7 +1183,13 @@ export default function LogsView({
                     <span>{item.dateKey}</span>
                   </div>
                 )}
-                <MergedRow item={item} wrapLines={wrapLines} onOpen={onOpenContainer} />
+                <MergedRow
+                  item={item}
+                  rowHeight={rowHeight}
+                  wrapLines={wrapLines}
+                  highlighted={highlightId === item.id}
+                  onOpen={onOpenContainer}
+                />
               </Fragment>
             );
           });

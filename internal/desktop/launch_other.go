@@ -8,9 +8,12 @@ import (
 )
 
 // FocusExistingWindow 非 Windows 平台暂不接管原生窗口置顶。
-func FocusExistingWindow() bool {
+func FocusExistingWindow(_ int) bool {
 	return false
 }
+
+// NotifyWorkflowAlert 非 Windows 平台暂不发送系统托盘通知。
+func NotifyWorkflowAlert(_, _, _, _ string) {}
 
 // RunAppWindow 非 Windows 平台默认回退至外部浏览器启动。
 func RunAppWindow(_ WindowConfig) (bool, error) {

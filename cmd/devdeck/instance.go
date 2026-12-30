@@ -114,32 +114,32 @@ func probeHealthURL(url string, client *http.Client) (string, bool) {
 	return body.Version, true
 }
 
-func findExistingInstance(dataDir string, probe func(url string) (string, bool)) (string, bool) {
+func findExistingInstance(dataDir string, probe func(url string) (string, bool)) (string, int, bool) {
 	path := instanceFilePath(dataDir)
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return "", false
+		return "", 0, false
 	}
 	var info instanceInfo
-	if err := json.Unmarshal(raw, &info); err != nil || info.Port <= 0 || info.Port > 65535 {
+	if err := json.Unmarshal(raw, &info); err != nil || info.PID <= 0 || info.Port <= 0 || info.Port > 65535 {
 		_ = os.Remove(path)
-		return "", false
+		return "", 0, false
 	}
 	url := fmt.Sprintf("http://%s", net.JoinHostPort(normalizeLocalHost(info.Host), strconv.Itoa(info.Port)))
 	for attempt := 0; attempt < 2; attempt++ {
 		if ver, ok := probe(url); ok {
 			if ver != "" && ver != buildinfo.Version {
 				// 运行中的实例版本较旧或不一致，不静默复用。
-				return "", false
+				return "", 0, false
 			}
-			return url, true
+			return url, info.PID, true
 		}
 		if attempt == 0 {
 			time.Sleep(150 * time.Millisecond)
 		}
 	}
 	_ = os.Remove(path)
-	return "", false
+	return "", 0, false
 }
 
 func defaultHealthProbe(url string) (string, bool) {

@@ -54,6 +54,10 @@ export default function FileEditorModal({
     activeKeyRef.current = open && filePath ? `${serverId}:${filePath}` : '';
     if (!open || !filePath) {
       setLoading(false);
+      setMeta(null);
+      setDraft('');
+      setLoadError('');
+      setSaveError('');
       return;
     }
     const ctrl = new AbortController();

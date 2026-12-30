@@ -1,4 +1,4 @@
-/** 三态 3×3 格阵加载指示器（working / done / error，支持可选真实秒表计时）。 */
+/** 三态 3×3 格阵加载指示器（运行 / 完成 / 异常，后台隐藏时停表并在恢复可见时同步真实秒表）。 */
 import { useEffect, useState } from 'react';
 import { useFxLevel } from './useFxLevel';
 
@@ -29,12 +29,41 @@ export default function LatticeLoader({
 
   useEffect(() => {
     if (!showTimer || status !== 'working') return;
+
     const startedAt = Date.now();
     setElapsedMs(0);
-    const id = window.setInterval(() => {
+    let timerId: number | null = null;
+
+    const stopTimer = () => {
+      if (timerId !== null) {
+        window.clearInterval(timerId);
+        timerId = null;
+      }
+    };
+
+    const startTimer = () => {
+      if (document.hidden || timerId !== null) return;
       setElapsedMs(Date.now() - startedAt);
-    }, 100);
-    return () => window.clearInterval(id);
+      timerId = window.setInterval(() => {
+        if (document.hidden) {
+          stopTimer();
+          return;
+        }
+        setElapsedMs(Date.now() - startedAt);
+      }, 100);
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) stopTimer();
+      else startTimer();
+    };
+
+    startTimer();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      stopTimer();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [showTimer, status]);
 
   const delays = pattern === 'spiral' ? SPIRAL_DELAYS : WAVE_DELAYS;

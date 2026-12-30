@@ -70,6 +70,8 @@ type Client struct {
 	transport       string
 	proxyServerID   string
 	closeFn         func() error
+	sessionLim      *sshChannelLimiter
+	dockerLim       *sshChannelLimiter
 	execCompose     func(ctx context.Context, opts composeExecOptions) (string, error)
 	readComposeFile func(ctx context.Context, remotePath string) (string, error)
 	downCompose     func(ctx context.Context, project, dir, fileName string) (string, error)
@@ -77,11 +79,17 @@ type Client struct {
 	sftpMu          sync.Mutex
 	sftpClient      *sftp.Client
 	sftpConnecting  chan struct{}
-	openSFTP        func() (*sftp.Client, error)
+	openSFTP        func(ctx context.Context) (*sftp.Client, error)
+	sftpActive      atomic.Int32
+	sftpLastUsed    atomic.Int64
 	shellMu         sync.Mutex
 	openShell       func(ctx context.Context, opts HostShellOptions) (PTYSession, error)
 	dialRemoteTCP   func(ctx context.Context, addr string) (net.Conn, error)
 	openCmdStream   func(ctx context.Context, cmd string) (io.ReadCloser, error)
+	activeRemoteTCP atomic.Int32
+	activeStreams   atomic.Int32
+	activeOps       atomic.Int32
+	lastUsed        atomic.Int64
 	closed          atomic.Bool
 	metricsMu       sync.Mutex
 	metricsInFlight *metricsFlight
@@ -111,12 +119,208 @@ func NewClient(dial DialFunc, transport string, closeFn func() error) *Client {
 		MaxIdleConnsPerHost: maxIdle,
 		IdleConnTimeout:     idleTimeout,
 	}
-	return &Client{
+	c := &Client{
 		httpClient: &http.Client{Transport: tr},
 		dial:       dial,
 		transport:  transport,
 		closeFn:    closeFn,
 	}
+	c.touch()
+	return c
+}
+
+func (c *Client) touch() {
+	if c != nil {
+		c.lastUsed.Store(time.Now().UnixNano())
+	}
+}
+
+func (c *Client) idleDuration() time.Duration {
+	if c == nil {
+		return 0
+	}
+	last := c.lastUsed.Load()
+	if last <= 0 {
+		return 0
+	}
+	return time.Since(time.Unix(0, last))
+}
+
+func (c *Client) beginOp() func() {
+	if c == nil {
+		return func() {}
+	}
+	c.activeOps.Add(1)
+	c.touch()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			c.touch()
+			c.activeOps.Add(-1)
+		})
+	}
+}
+
+func limiterInUse(l *sshChannelLimiter) bool {
+	if l == nil {
+		return false
+	}
+	l.mu.Lock()
+	busy := l.active > 0 || len(l.waiters) > 0
+	l.mu.Unlock()
+	return busy
+}
+
+func (c *Client) isBusy() bool {
+	if c == nil {
+		return false
+	}
+	if c.sftpActive.Load() > 0 ||
+		c.activeRemoteTCP.Load() > 0 ||
+		c.activeStreams.Load() > 0 ||
+		c.activeOps.Load() > 0 {
+		return true
+	}
+	if limiterInUse(c.sessionLim) || limiterInUse(c.dockerLim) {
+		return true
+	}
+	c.sftpMu.Lock()
+	sftpBusy := c.sftpConnecting != nil
+	c.sftpMu.Unlock()
+	if sftpBusy {
+		return true
+	}
+	c.metricsMu.Lock()
+	metricsBusy := c.metricsInFlight != nil
+	c.metricsMu.Unlock()
+	return metricsBusy
+}
+
+type trackedRemoteConn struct {
+	net.Conn
+	client *Client
+	once   sync.Once
+}
+
+func (tc *trackedRemoteConn) Read(p []byte) (int, error) {
+	n, err := tc.Conn.Read(p)
+	if n > 0 && tc.client != nil {
+		tc.client.touch()
+	}
+	return n, err
+}
+
+func (tc *trackedRemoteConn) Write(p []byte) (int, error) {
+	n, err := tc.Conn.Write(p)
+	if n > 0 && tc.client != nil {
+		tc.client.touch()
+	}
+	return n, err
+}
+
+func (tc *trackedRemoteConn) Close() error {
+	err := tc.Conn.Close()
+	tc.once.Do(func() {
+		if tc.client != nil {
+			tc.client.activeRemoteTCP.Add(-1)
+		}
+	})
+	return err
+}
+
+func (tc *trackedRemoteConn) CloseWrite() error {
+	if cw, ok := tc.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
+}
+
+type trackedStreamReadCloser struct {
+	io.ReadCloser
+	client *Client
+	once   sync.Once
+}
+
+func (tr *trackedStreamReadCloser) Close() error {
+	err := tr.ReadCloser.Close()
+	tr.once.Do(func() {
+		if tr.client != nil {
+			tr.client.touch()
+			tr.client.activeStreams.Add(-1)
+		}
+	})
+	return err
+}
+
+func (c *Client) trackStreamReadCloser(rc io.ReadCloser) io.ReadCloser {
+	if rc == nil || c == nil {
+		return rc
+	}
+	c.activeStreams.Add(1)
+	c.touch()
+	return &trackedStreamReadCloser{ReadCloser: rc, client: c}
+}
+
+type trackedStreamConn struct {
+	net.Conn
+	client *Client
+	once   sync.Once
+}
+
+func (tc *trackedStreamConn) Close() error {
+	err := tc.Conn.Close()
+	tc.once.Do(func() {
+		if tc.client != nil {
+			tc.client.touch()
+			tc.client.activeStreams.Add(-1)
+		}
+	})
+	return err
+}
+
+func (tc *trackedStreamConn) CloseWrite() error {
+	if cw, ok := tc.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
+}
+
+func (c *Client) trackStreamConn(conn net.Conn) net.Conn {
+	if conn == nil || c == nil {
+		return conn
+	}
+	c.activeStreams.Add(1)
+	c.touch()
+	return &trackedStreamConn{Conn: conn, client: c}
+}
+
+type trackedPTYSession struct {
+	PTYSession
+	client *Client
+	once   sync.Once
+}
+
+func (tp *trackedPTYSession) Close() error {
+	err := tp.PTYSession.Close()
+	tp.once.Do(func() {
+		if tp.client != nil {
+			tp.client.touch()
+			tp.client.activeStreams.Add(-1)
+		}
+	})
+	return err
+}
+
+func (c *Client) trackPTYSession(pty PTYSession) PTYSession {
+	if pty == nil || c == nil {
+		return pty
+	}
+	if _, already := pty.(*trackedPTYSession); already {
+		return pty
+	}
+	c.activeStreams.Add(1)
+	c.touch()
+	return &trackedPTYSession{PTYSession: pty, client: c}
 }
 
 // MarkClosed 标记底层连接已关闭（供传输层或保活协程在底层会话断开时调用）。
@@ -149,16 +353,32 @@ func (c *Client) DialRemoteTCP(ctx context.Context, addr string) (net.Conn, erro
 	if c.IsClosed() {
 		return nil, fmt.Errorf("SSH 连接已关闭: %w", net.ErrClosed)
 	}
+	c.touch()
 	conn, err := c.dialRemoteTCP(ctx, addr)
 	if err != nil {
 		return nil, err
 	}
-	return wrapSSHDeadlineConn(conn), nil
+	c.activeRemoteTCP.Add(1)
+	c.touch()
+	return &trackedRemoteConn{
+		Conn:   wrapSSHDeadlineConn(conn),
+		client: c,
+	}, nil
 }
 
 // SetCmdStreamOpener 绑定远端流式标准输出命令执行器（如流式 tar 打包下载）。
 func (c *Client) SetCmdStreamOpener(fn func(ctx context.Context, cmd string) (io.ReadCloser, error)) {
-	c.openCmdStream = fn
+	if fn == nil {
+		c.openCmdStream = nil
+		return
+	}
+	c.openCmdStream = func(ctx context.Context, cmd string) (io.ReadCloser, error) {
+		rc, err := fn(ctx, cmd)
+		if err != nil {
+			return nil, err
+		}
+		return c.trackStreamReadCloser(rc), nil
+	}
 }
 
 // Close 释放空闲 HTTP 连接、SFTP 会话，并在持有底层传输时将其关闭。
@@ -173,6 +393,9 @@ func (c *Client) Close() error {
 }
 
 func (c *Client) doRequest(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
+	doneOp := c.beginOp()
+	defer doneOp()
+
 	req, err := http.NewRequestWithContext(ctx, method, "http://docker"+path, body)
 	if err != nil {
 		return nil, err
@@ -185,7 +408,10 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body io.Rea
 		return nil, err
 	}
 	if resp.StatusCode >= 400 {
-		defer resp.Body.Close()
+		defer func() {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+		}()
 		msgBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		var apiErr struct {
 			Message string `json:"message"`
@@ -211,7 +437,11 @@ func (c *Client) doJSON(ctx context.Context, method, path string, in, out any) e
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		// 排空尾随换行或小响应残留字节，防止 net/http 触发 earlyCloseFn 频繁销毁 dial-stdio 会话。
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 8<<10))
+		_ = resp.Body.Close()
+	}()
 	if out == nil {
 		return nil
 	}
@@ -681,7 +911,7 @@ func (c *Client) OpenLogsSince(ctx context.Context, containerID string, follow b
 	if err != nil {
 		return nil, err
 	}
-	return resp.Body, nil
+	return c.trackStreamReadCloser(resp.Body), nil
 }
 
 // RunCommand 在基于 SSH 的远端主机上执行 shell 命令。
@@ -689,6 +919,8 @@ func (c *Client) RunCommand(ctx context.Context, cmd string) (string, error) {
 	if c.runCmd == nil {
 		return "", &BadInputError{Message: "当前连接不支持远程 SSH 命令"}
 	}
+	doneOp := c.beginOp()
+	defer doneOp()
 	return c.runCmd(ctx, cmd)
 }
 
@@ -726,6 +958,9 @@ func (c *Client) AttachExec(ctx context.Context, execID string) (net.Conn, *bufi
 	if err != nil {
 		return nil, nil, err
 	}
+	conn = c.trackStreamConn(conn)
+	stop := watchClose(ctx, conn)
+	defer stop()
 	body := `{"Detach":false,"Tty":true}`
 	reqStr := fmt.Sprintf(
 		"POST /exec/%s/start HTTP/1.1\r\nHost: docker\r\nContent-Type: application/json\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Length: %d\r\n\r\n%s",
@@ -733,10 +968,11 @@ func (c *Client) AttachExec(ctx context.Context, execID string) (net.Conn, *bufi
 	)
 	if _, err := io.WriteString(conn, reqStr); err != nil {
 		_ = conn.Close()
+		if ctx != nil && ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
 		return nil, nil, err
 	}
-	stop := watchClose(ctx, conn)
-	defer stop()
 	br := bufio.NewReader(conn)
 	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodPost})
 	if err != nil {

@@ -23,7 +23,7 @@ type OpenIDEResult struct {
 
 type ideCandidate struct {
 	label string
-	kind  string // jetbrains | vscode
+	kind  string // 编辑器类别：jetbrains | vscode
 	bin   string
 }
 
@@ -73,9 +73,7 @@ func OpenInIDE(repoPath, relPath string, line int, preferredEditor string) (Open
 	if err := cmd.Start(); err != nil {
 		return OpenIDEResult{}, fmt.Errorf("启动 %s 失败: %w", cand.label, err)
 	}
-	go func() {
-		_ = cmd.Wait()
-	}()
+	_ = cmd.Process.Release()
 
 	return OpenIDEResult{
 		Editor: cand.label,

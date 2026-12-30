@@ -23,7 +23,16 @@ import (
 	"google.golang.org/genai"
 )
 
-const emptyLocalAPIKeyPlaceholder = "devdeck-empty-local-key"
+const (
+	emptyLocalAPIKeyPlaceholder = "devdeck-empty-local-key"
+	maxEinoStreamBodyBytes      = 8 << 20
+	maxAnthropicSSELineBytes    = 1 << 20
+)
+
+var (
+	errStreamBodyTooLarge      = errors.New("AI 流式响应体积超出单轮 8MB 安全上限")
+	errAnthropicSSELineTooLong = errors.New("Anthropic 流式响应单行体积超出 1MB 安全上限")
+)
 
 var (
 	geminiModelsSuffixRE = regexp.MustCompile(`(?i)/models(?:/[^/]+:(?:stream)?generatecontent)?$`)
@@ -102,6 +111,71 @@ type einoRoundTripper struct {
 	extraQuery         url.Values
 }
 
+type limitedReadCloser struct {
+	r         io.ReadCloser
+	remaining int64
+	exceeded  bool
+}
+
+func newLimitedReadCloser(r io.ReadCloser, maxBytes int64) io.ReadCloser {
+	if r == nil || maxBytes <= 0 {
+		return r
+	}
+	return &limitedReadCloser{
+		r:         r,
+		remaining: maxBytes,
+	}
+}
+
+func (l *limitedReadCloser) Read(p []byte) (int, error) {
+	if l.exceeded {
+		return 0, errStreamBodyTooLarge
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if int64(len(p)) > l.remaining+1 {
+		p = p[:l.remaining+1]
+	}
+	n, err := l.r.Read(p)
+	if int64(n) > l.remaining {
+		n = int(l.remaining)
+		l.remaining = 0
+		l.exceeded = true
+		_ = l.r.Close()
+		return n, errStreamBodyTooLarge
+	}
+	l.remaining -= int64(n)
+	return n, err
+}
+
+func (l *limitedReadCloser) Close() error {
+	return l.r.Close()
+}
+
+func readBoundedSSELine(br *bufio.Reader, maxBytes int) (string, error) {
+	frag, err := br.ReadSlice('\n')
+	if err != bufio.ErrBufferFull {
+		if len(frag) > maxBytes {
+			return "", errAnthropicSSELineTooLong
+		}
+		return string(frag), err
+	}
+	if len(frag) > maxBytes {
+		return "", errAnthropicSSELineTooLong
+	}
+	var b strings.Builder
+	b.Write(frag)
+	for err == bufio.ErrBufferFull {
+		frag, err = br.ReadSlice('\n')
+		if b.Len()+len(frag) > maxBytes {
+			return "", errAnthropicSSELineTooLong
+		}
+		b.Write(frag)
+	}
+	return b.String(), err
+}
+
 func normalizeAnthropicSSEBody(orig io.ReadCloser) io.ReadCloser {
 	pr, pw := io.Pipe()
 	var origOnce sync.Once
@@ -117,7 +191,7 @@ func normalizeAnthropicSSEBody(orig io.ReadCloser) io.ReadCloser {
 		br := bufio.NewReaderSize(orig, 32<<10)
 		sawEvent := false
 		for {
-			line, err := br.ReadString('\n')
+			line, err := readBoundedSSELine(br, maxAnthropicSSELineBytes)
 			if len(line) > 0 {
 				trimmed := strings.TrimRight(line, "\r\n")
 				if trimmed == "" {
@@ -192,6 +266,9 @@ func (rt *einoRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 		return nil, err
 	}
 	body := resp.Body
+	if body != nil {
+		body = newLimitedReadCloser(body, maxEinoStreamBodyBytes)
+	}
 	isSSE := body != nil && strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
 	if rt.normalizeAnthropic && isSSE {
 		body = normalizeAnthropicSSEBody(body)

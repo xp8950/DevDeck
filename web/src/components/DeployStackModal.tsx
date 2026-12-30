@@ -70,6 +70,10 @@ export default function DeployStackModal({
     if (!open) {
       loadSeqRef.current++;
       setLoadingConfig(false);
+      setYaml('');
+      setDeployOut('');
+      setDeployErr('');
+      setLoadWarn('');
       return;
     }
     setDeployErr('');

@@ -1,4 +1,4 @@
-import { consumeSSEStream, upsertToolStep, type AISSEEvent } from './aiStream';
+import { consumeSSEStream, upsertToolStep, type AISSEEvent } from './aiStream.ts';
 
 function applyToolStepEvent(
   ev: AISSEEvent,
@@ -709,6 +709,7 @@ export const api = {
     emptyDirsCreated: number;
     failed: Array<{ relPath: string; error: string }>;
   }> => {
+    let gotDone = false;
     let result = {
       uploaded: 0,
       skipped: 0,
@@ -733,6 +734,7 @@ export const api = {
             currentPath: typeof raw.currentPath === 'string' ? raw.currentPath : '',
           });
         } else if (ev.type === 'done') {
+          gotDone = true;
           result = {
             uploaded: Number(raw.uploaded ?? 0),
             skipped: Number(raw.skipped ?? 0),
@@ -744,6 +746,9 @@ export const api = {
         }
       },
     });
+    if (!gotDone) {
+      throw new ApiError('上传连接意外中断，未收到服务端完成确认', 502);
+    }
     return result;
   },
   uploadFile: (

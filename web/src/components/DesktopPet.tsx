@@ -20,6 +20,8 @@ import {
 } from '../petConfig';
 import { useClickOutside } from '../hooks/useClickOutside';
 import { useEscapeKey } from '../hooks/useEscapeKey';
+import { useTrayHibernation } from '../hooks/useTrayHibernation';
+import { useFxOccluded } from './fx/fxOcclusion';
 import { useFxLevel } from './fx/useFxLevel';
 
 interface Particle {
@@ -49,8 +51,9 @@ const DEFAULT_DOCK = { right: 18, bottom: 54 };
 const IDLE_SLEEP_MS = 3 * 60 * 1000;
 const TEMP_STATE_MS = 5000;
 const TYPING_ACTIVE_MS = 4500;
+const TRAY_HIBERNATION_MS = 15_000;
 
-/** 悬浮 AI 娘桌宠：10 帧多动作（真眨眼、4 帧骨骼交替迈步、拎起晃脚）、弹簧物理与操作防打扰避让。 */
+/** 悬浮智能桌宠：10 帧多动作（真眨眼、4 帧骨骼交替迈步、拎起晃脚）、按需弹簧物理、托盘休眠显存回收与防打扰避让。 */
 export default function DesktopPet({
   prefs,
   activeAIPetId,
@@ -61,7 +64,10 @@ export default function DesktopPet({
   onHide,
 }: Props) {
   const { enabled: fxEnabled, reducedMotion } = useFxLevel();
+  const hibernated = useTrayHibernation(TRAY_HIBERNATION_MS);
+  const occluded = useFxOccluded();
   const animate = fxEnabled && !reducedMotion;
+  const canAnimateNow = animate && !hibernated && !occluded;
 
   const petId: PetId = prefs.selection === 'auto' ? activeAIPetId : prefs.selection;
   const meta = useMemo(() => getPetMeta(petId), [petId]);
@@ -82,7 +88,7 @@ export default function DesktopPet({
   const [dragging, setDragging] = useState(false);
   const [yielding, setYielding] = useState(false);
 
-  // 高频物理位置直接驱动 DOM，避免 60fps 触发 React 重渲染
+  // 高频物理位置直接驱动原生节点，避免每帧触发组件重渲染
   const rootRef = useRef<HTMLDivElement>(null);
   const rigRef = useRef<HTMLDivElement>(null);
   const shadowRef = useRef<HTMLSpanElement>(null);
@@ -95,17 +101,18 @@ export default function DesktopPet({
     viewport.h,
   );
   const posRef = useRef<{ right: number; bottom: number }>(initialPos);
-  const facingRef = useRef<1 | -1>(1); // 1 = 向右走（原图朝右），-1 = 向左走（镜像）
+  // 1 代表向右走（原图朝右），-1 代表向左走（水平镜像）
+  const facingRef = useRef<1 | -1>(1);
   const targetRightRef = useRef<number | null>(null);
   const targetBottomRef = useRef<number | null>(null);
   const isYieldTrotRef = useRef(false);
 
-  // 弹簧物理：缩放回弹 + 旋转倾角
+  // 弹簧物理：缩放回弹与旋转倾角
   const springRef = useRef({ sx: 1, sy: 1, vsx: 0, vsy: 0, rot: 0, vrot: 0 });
   const dragVelXRef = useRef(0);
   const lastPointerXRef = useRef(0);
 
-  // 状态/定时器引用
+  // 状态与定时器引用
   const stateRef = useRef<PetState>('idle');
   const frameRef = useRef<PetFrame>('idle');
   const lockedStateRef = useRef<PetState | null>(null);
@@ -116,17 +123,17 @@ export default function DesktopPet({
   const sizePxRef = useRef(sizePx);
   const viewportRef = useRef(viewport);
   const animateRef = useRef(animate);
+  const canAnimateNowRef = useRef(canAnimateNow);
+  const wakeMotionLoopRef = useRef<() => void>(() => {});
 
   const bubbleTimerRef = useRef<number | null>(null);
   const revertTimerRef = useRef<number | null>(null);
+  const yieldResetTimerRef = useRef<number | null>(null);
   const particleTimersRef = useRef<Set<number>>(new Set());
   const seqRef = useRef(0);
   const lastToastIdRef = useRef<number | null>(toastSignal?.id ?? null);
 
   // 自主行为与防打扰遥测
-  const nextDecisionAtRef = useRef(performance.now() + 6500);
-  const nextBlinkAtRef = useRef(performance.now() + 2800);
-  const blinkUntilRef = useRef(0);
   const walkAccumPxRef = useRef(0);
   const walkStepIdxRef = useRef(0);
   const preloadCacheRef = useRef<HTMLImageElement[]>([]);
@@ -145,7 +152,7 @@ export default function DesktopPet({
     moved: boolean;
   } | null>(null);
 
-  // 同步 refs
+  // 同步最新引用
   stateRef.current = petState;
   lockedStateRef.current = lockedState;
   draggingRef.current = dragging;
@@ -155,6 +162,7 @@ export default function DesktopPet({
   sizePxRef.current = sizePx;
   viewportRef.current = viewport;
   animateRef.current = animate;
+  canAnimateNowRef.current = canAnimateNow;
 
   const closeMenu = useCallback(() => setMenuOpen(false), []);
   useEscapeKey(menuOpen, closeMenu);
@@ -170,6 +178,7 @@ export default function DesktopPet({
   const impulseSquash = useCallback((dvx: number, dvy: number) => {
     springRef.current.vsx += dvx;
     springRef.current.vsy += dvy;
+    wakeMotionLoopRef.current();
   }, []);
 
   const syncDomPosition = useCallback((right: number, bottom: number) => {
@@ -178,34 +187,69 @@ export default function DesktopPet({
     rootRef.current.style.bottom = `${bottom.toFixed(1)}px`;
   }, []);
 
-  // 窗口尺寸或外部归位时夹紧位置
+  const cancelWalkToIdle = useCallback(
+    (clearLock = false) => {
+      targetRightRef.current = null;
+      targetBottomRef.current = null;
+      isYieldTrotRef.current = false;
+      setYielding(false);
+      if (clearLock || lockedStateRef.current === 'walk') {
+        setLockedState(null);
+        lockedStateRef.current = null;
+      }
+      if (stateRef.current === 'walk') {
+        setPetState('idle');
+        stateRef.current = 'idle';
+        setFrameSafe('idle');
+      }
+    },
+    [setFrameSafe],
+  );
+
+  // 窗口尺寸变化时夹紧停靠边界与在途巡逻目标，不中断正常行走
   useEffect(() => {
     const onResize = () => {
       const nextVp = { w: window.innerWidth, h: window.innerHeight };
       setViewport(nextVp);
+      const sz = sizePxRef.current;
       const clamped = clampPetPosition(
         posRef.current.right,
         posRef.current.bottom,
-        sizePxRef.current,
+        sz,
         nextVp.w,
         nextVp.h,
       );
       posRef.current = clamped;
       syncDomPosition(clamped.right, clamped.bottom);
+      if (targetRightRef.current !== null) {
+        const bounds = computePatrolBounds(sz, nextVp.w);
+        targetRightRef.current = Math.round(
+          Math.min(bounds.maxRight, Math.max(bounds.minRight, targetRightRef.current)),
+        );
+      }
+      if (targetBottomRef.current !== null) {
+        targetBottomRef.current = clampPetPosition(
+          clamped.right,
+          targetBottomRef.current,
+          sz,
+          nextVp.w,
+          nextVp.h,
+        ).bottom;
+      }
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, [syncDomPosition]);
 
-  // 外部点击「归位」或首次加载 prefs.pos 变化时同步
+  // 外部点击「归位」、偏好位置或体型尺寸变化时同步位置并安全复位行走帧
   useEffect(() => {
+    const vp = viewportRef.current;
     const base = prefs.pos ?? DEFAULT_DOCK;
-    const clamped = clampPetPosition(base.right, base.bottom, sizePx, viewport.w, viewport.h);
+    const clamped = clampPetPosition(base.right, base.bottom, sizePx, vp.w, vp.h);
     posRef.current = clamped;
-    targetRightRef.current = null;
-    targetBottomRef.current = null;
+    cancelWalkToIdle(false);
     syncDomPosition(clamped.right, clamped.bottom);
-  }, [prefs.pos, sizePx, viewport.w, viewport.h, syncDomPosition]);
+  }, [prefs.pos, sizePx, cancelWalkToIdle, syncDomPosition]);
 
   const showBubble = useCallback((text: string, ms = 2500) => {
     if (!text) return;
@@ -220,23 +264,20 @@ export default function DesktopPet({
     }, ms);
   }, []);
 
-  const spawnParticle = useCallback(
-    (glyph: string, color: string) => {
-      if (!animateRef.current) return;
-      const id = ++seqRef.current;
-      const leftPct = 34 + Math.random() * 32;
-      setParticles((prev) => [...prev.slice(-8), { id, glyph, color, leftPct }]);
-      const timerId = window.setTimeout(() => {
-        particleTimersRef.current.delete(timerId);
-        setParticles((prev) => prev.filter((p) => p.id !== id));
-      }, 1250);
-      particleTimersRef.current.add(timerId);
-    },
-    [],
-  );
+  const spawnParticle = useCallback((glyph: string, color: string) => {
+    if (!canAnimateNowRef.current || (typeof document !== 'undefined' && document.hidden)) return;
+    const id = ++seqRef.current;
+    const leftPct = 34 + Math.random() * 32;
+    setParticles((prev) => [...prev.slice(-8), { id, glyph, color, leftPct }]);
+    const timerId = window.setTimeout(() => {
+      particleTimersRef.current.delete(timerId);
+      setParticles((prev) => prev.filter((p) => p.id !== id));
+    }, 1250);
+    particleTimersRef.current.add(timerId);
+  }, []);
 
   const spawnDust = useCallback((rightPx: number, bottomPx: number) => {
-    if (!animateRef.current) return;
+    if (!canAnimateNowRef.current || (typeof document !== 'undefined' && document.hidden)) return;
     const id = ++seqRef.current;
     setDusts((prev) => [...prev.slice(-5), { id, rightPx, bottomPx }]);
     const timerId = window.setTimeout(() => {
@@ -252,6 +293,10 @@ export default function DesktopPet({
         window.clearTimeout(revertTimerRef.current);
         revertTimerRef.current = null;
       }
+      if (yieldResetTimerRef.current !== null) {
+        window.clearTimeout(yieldResetTimerRef.current);
+        yieldResetTimerRef.current = null;
+      }
       setPetState(next);
       stateRef.current = next;
       const lockVal = options?.lock ? next : null;
@@ -261,9 +306,13 @@ export default function DesktopPet({
       setYielding(false);
 
       if (next === 'walk') {
-        if (!animateRef.current) {
+        if (!canAnimateNowRef.current) {
           targetRightRef.current = null;
           targetBottomRef.current = null;
+          setPetState('idle');
+          stateRef.current = 'idle';
+          setLockedState(null);
+          lockedStateRef.current = null;
           setFrameSafe('idle');
         } else {
           const bounds = computePatrolBounds(sizePxRef.current, viewportRef.current.w);
@@ -279,11 +328,12 @@ export default function DesktopPet({
           }
           targetRightRef.current = Math.round(Math.min(bounds.maxRight, Math.max(bounds.minRight, dest)));
           targetBottomRef.current = null;
-          // right 变小 = 屏幕向右移动 (facing = 1)；right 变大 = 屏幕向左移动 (facing = -1)
+          // 右边距变小代表在屏幕中向右移动，反之向左移动并水平镜像
           facingRef.current = targetRightRef.current < posRef.current.right ? 1 : -1;
           walkAccumPxRef.current = 0;
           walkStepIdxRef.current = 0;
           setFrameSafe('walk1');
+          wakeMotionLoopRef.current();
         }
       } else {
         targetRightRef.current = null;
@@ -303,18 +353,14 @@ export default function DesktopPet({
         impulseSquash(0.16, -0.16);
         spawnParticle('♡', metaRef.current.color);
         spawnParticle('✦', metaRef.current.color);
-      } else if (next === 'sleep') {
-        spawnParticle('zZ', 'var(--accent-fg)');
       }
-
-      nextDecisionAtRef.current = performance.now() + (next === 'walk' ? 6800 : 4800 + Math.random() * 4200);
 
       if ((next === 'eat' || next === 'cute') && !options?.lock) {
         revertTimerRef.current = window.setTimeout(() => {
+          revertTimerRef.current = null;
           setPetState('idle');
           stateRef.current = 'idle';
           setFrameSafe('idle');
-          nextDecisionAtRef.current = performance.now() + 4500 + Math.random() * 3500;
         }, TEMP_STATE_MS);
       }
     },
@@ -326,16 +372,37 @@ export default function DesktopPet({
     return () => {
       if (bubbleTimerRef.current !== null) window.clearTimeout(bubbleTimerRef.current);
       if (revertTimerRef.current !== null) window.clearTimeout(revertTimerRef.current);
+      if (yieldResetTimerRef.current !== null) window.clearTimeout(yieldResetTimerRef.current);
       particleTimersRef.current.forEach((id) => window.clearTimeout(id));
       particleTimersRef.current.clear();
     };
   }, []);
 
-  // 预加载并驻留解码当前角色全部 10 帧贴图，切角或隐藏卸载时及时释放引用供 GC 回收
+  // 进入托盘休眠或全屏遮挡时立即清空在途瞬态粒子定时器
   useEffect(() => {
+    if (!hibernated && !occluded) return;
+    if (particleTimersRef.current.size > 0) {
+      particleTimersRef.current.forEach((id) => window.clearTimeout(id));
+      particleTimersRef.current.clear();
+      setParticles([]);
+      setDusts([]);
+    }
+  }, [hibernated, occluded]);
+
+  // 预加载当前角色全部 10 帧贴图；进入托盘休眠 15 秒时清空 src 释放约 10.5 MB 位图缓存，恢复可见时异步重新预热
+  useEffect(() => {
+    if (hibernated) {
+      for (const img of preloadCacheRef.current) {
+        img.src = '';
+        img.removeAttribute('src');
+      }
+      preloadCacheRef.current = [];
+      return;
+    }
+
     const imgs = PET_ALL_FRAMES.map((frame) => {
       const img = new Image();
-      img.decoding = 'sync';
+      img.decoding = 'async';
       img.src = getPetSpriteUrl(petId, frame);
       if (typeof img.decode === 'function') {
         img.decode().catch(() => {});
@@ -343,51 +410,146 @@ export default function DesktopPet({
       return img;
     });
     preloadCacheRef.current = imgs;
-    return () => {
-      preloadCacheRef.current = [];
-    };
-  }, [petId]);
 
-  // 氛围粒子循环（睡眠 / 干饭 / 卖萌）
-  useEffect(() => {
-    if (!animate || petState === 'idle' || petState === 'walk') return;
-    const intervalMs = petState === 'sleep' ? 1850 : petState === 'eat' ? 1350 : 1200;
-    const timer = window.setInterval(() => {
-      if (document.hidden || draggingRef.current) return;
-      if (petState === 'sleep') {
-        spawnParticle('zZ', 'var(--accent-fg)');
-      } else if (petState === 'eat') {
-        const glyphs = ['✦', '🍙', '🍰'];
-        spawnParticle(glyphs[Math.floor(Math.random() * glyphs.length)], 'var(--warning-fg)');
-      } else if (petState === 'cute') {
-        const glyphs = ['♡', '✦', '♪'];
-        spawnParticle(glyphs[Math.floor(Math.random() * glyphs.length)], meta.color);
+    return () => {
+      for (const img of imgs) {
+        img.src = '';
+        img.removeAttribute('src');
       }
-    }, intervalMs);
-    return () => window.clearInterval(timer);
-  }, [animate, petState, meta.color, spawnParticle]);
+      if (preloadCacheRef.current === imgs) {
+        preloadCacheRef.current = [];
+      }
+    };
+  }, [petId, hibernated]);
+
+  // 干饭与卖萌态的短期氛围粒子定时器（睡眠态改由纯样式循环渲染，隐藏或遮挡时彻底销毁定时器）
+  useEffect(() => {
+    if (!canAnimateNow || (petState !== 'eat' && petState !== 'cute')) return;
+
+    const intervalMs = petState === 'eat' ? 1350 : 1200;
+    let timerId: number | null = null;
+
+    const stopTimer = () => {
+      if (timerId !== null) {
+        window.clearInterval(timerId);
+        timerId = null;
+      }
+    };
+
+    const startTimer = () => {
+      if (document.hidden || timerId !== null) return;
+      timerId = window.setInterval(() => {
+        if (document.hidden) {
+          stopTimer();
+          return;
+        }
+        if (draggingRef.current) return;
+        if (petState === 'eat') {
+          const glyphs = ['✦', '🍙', '🍰'];
+          spawnParticle(glyphs[Math.floor(Math.random() * glyphs.length)], 'var(--warning-fg)');
+        } else if (petState === 'cute') {
+          const glyphs = ['♡', '✦', '♪'];
+          spawnParticle(glyphs[Math.floor(Math.random() * glyphs.length)], meta.color);
+        }
+      }, intervalMs);
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) stopTimer();
+      else startTimer();
+    };
+
+    startTimer();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      stopTimer();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [canAnimateNow, petState, meta.color, spawnParticle]);
 
   // 联动全局操作成功提示
   useEffect(() => {
     if (!toastSignal || toastSignal.id === lastToastIdRef.current) return;
     lastToastIdRef.current = toastSignal.id;
-    if (!toastSignal.ok || lockedState === 'sleep' || menuOpen) return;
+    if (!toastSignal.ok || lockedState === 'sleep' || menuOpen || hibernated || occluded) return;
     spawnParticle('✦', meta.color);
     impulseSquash(0.1, -0.1);
     if (petState === 'idle') {
       showBubble('搞定啦 ✦', 1800);
     }
-  }, [toastSignal, lockedState, menuOpen, meta.color, petState, impulseSquash, spawnParticle, showBubble]);
+  }, [toastSignal, lockedState, menuOpen, hibernated, occluded, meta.color, petState, impulseSquash, spawnParticle, showBubble]);
 
-  // 全局键鼠活跃度监听：用于「操作时防打扰避让」与鼠标高速扫过闪避
+  // 全局键鼠活跃度监听：仅在动效开启、未休眠、未遮挡且开启自主散步或操作避让时按需挂载
   useEffect(() => {
+    if (!animate || hibernated || occluded || (!prefs.autoWalk && !prefs.smartYield)) return;
+
+    const scheduleYieldReset = () => {
+      if (yieldResetTimerRef.current !== null) {
+        window.clearTimeout(yieldResetTimerRef.current);
+      }
+      yieldResetTimerRef.current = window.setTimeout(() => {
+        yieldResetTimerRef.current = null;
+        if (targetRightRef.current === null && targetBottomRef.current === null) {
+          isYieldTrotRef.current = false;
+          setYielding(false);
+        }
+      }, TYPING_ACTIVE_MS);
+    };
+
     const onTyping = (e: Event) => {
-      if (e instanceof KeyboardEvent && (e.key === 'Shift' || e.key === 'Control' || e.key === 'Alt' || e.key === 'Meta')) {
+      if (
+        e instanceof KeyboardEvent &&
+        (e.key === 'Shift' || e.key === 'Control' || e.key === 'Alt' || e.key === 'Meta')
+      ) {
         return;
       }
       const now = performance.now();
       lastTypingAtRef.current = now;
       lastActivityAtRef.current = now;
+
+      if (stateRef.current === 'sleep' && !lockedStateRef.current) {
+        setPetState('idle');
+        stateRef.current = 'idle';
+        setFrameSafe('idle');
+      }
+
+      const p = prefsRef.current;
+      if (p.smartYield && !draggingRef.current && !menuOpenRef.current) {
+        const sz = sizePxRef.current;
+        const vp = viewportRef.current;
+        const dock = clampPetPosition(
+          (p.pos ?? DEFAULT_DOCK).right <= 80 ? (p.pos ?? DEFAULT_DOCK).right : DEFAULT_DOCK.right,
+          (p.pos ?? DEFAULT_DOCK).bottom <= 90 ? (p.pos ?? DEFAULT_DOCK).bottom : DEFAULT_DOCK.bottom,
+          sz,
+          vp.w,
+          vp.h,
+        );
+        const awayFromDock =
+          Math.abs(posRef.current.right - dock.right) > 26 || Math.abs(posRef.current.bottom - dock.bottom) > 20;
+        if (awayFromDock && !isYieldTrotRef.current) {
+          isYieldTrotRef.current = true;
+          setYielding(true);
+          targetRightRef.current = dock.right;
+          targetBottomRef.current = dock.bottom;
+          facingRef.current = dock.right < posRef.current.right ? 1 : -1;
+          walkAccumPxRef.current = 0;
+          walkStepIdxRef.current = 0;
+          if (stateRef.current !== 'sleep') {
+            setPetState('idle');
+            stateRef.current = 'idle';
+          }
+          if (lockedStateRef.current === 'walk') {
+            setLockedState(null);
+            lockedStateRef.current = null;
+          }
+          if (now - lastYieldBubbleAtRef.current > 28000) {
+            showBubble(metaRef.current.lines.yield, 2400);
+            lastYieldBubbleAtRef.current = now;
+          }
+          wakeMotionLoopRef.current();
+        }
+        scheduleYieldReset();
+      }
     };
 
     const onMouseMove = (e: PointerEvent) => {
@@ -398,11 +560,16 @@ export default function DesktopPet({
       lastMouseRef.current = { x: e.clientX, y: e.clientY, t: now, speed };
       if (speed > 0.22) {
         lastActivityAtRef.current = now;
+        if (stateRef.current === 'sleep' && !lockedStateRef.current) {
+          setPetState('idle');
+          stateRef.current = 'idle';
+          setFrameSafe('idle');
+        }
       }
 
-      // 鼠标高速扫近桌宠时礼貌往反方向闪避（仅在开启防打扰且不在拖拽/菜单/睡眠锁定时）
+      // 鼠标高速扫近桌宠时礼貌往反方向闪避
       if (
-        !animateRef.current ||
+        !canAnimateNowRef.current ||
         !prefsRef.current.smartYield ||
         !prefsRef.current.autoWalk ||
         draggingRef.current ||
@@ -438,26 +605,206 @@ export default function DesktopPet({
       window.removeEventListener('input', onTyping);
       window.removeEventListener('pointermove', onMouseMove);
     };
-  }, [impulseSquash, showBubble, triggerState]);
+  }, [
+    animate,
+    hibernated,
+    occluded,
+    prefs.autoWalk,
+    prefs.smartYield,
+    impulseSquash,
+    setFrameSafe,
+    showBubble,
+    triggerState,
+  ]);
 
-  // 动画主循环：页面隐藏时自动停帧，静止态 ~30fps 节流，行走/拖拽/弹簧回弹保持 60fps
+  // 待机态自然眨眼：使用低频按需 setTimeout 替代高频每帧判断，隐藏或遮挡时零定时器
   useEffect(() => {
-    if (!animate) {
-      setFrameSafe(stateRef.current === 'walk' ? 'idle' : stateRef.current);
-      if (rigRef.current) rigRef.current.style.transform = 'none';
+    if (!canAnimateNow || petState !== 'idle' || dragging) return;
+
+    let blinkTimer: number | null = null;
+    let openEyeTimer: number | null = null;
+
+    const clearBlinkTimers = () => {
+      if (blinkTimer !== null) {
+        window.clearTimeout(blinkTimer);
+        blinkTimer = null;
+      }
+      if (openEyeTimer !== null) {
+        window.clearTimeout(openEyeTimer);
+        openEyeTimer = null;
+      }
+    };
+
+    const scheduleNextBlink = () => {
+      clearBlinkTimers();
+      if (document.hidden || stateRef.current !== 'idle' || draggingRef.current) return;
+      const delay = Math.random() < 0.2 ? 310 : 2800 + Math.random() * 2400;
+      blinkTimer = window.setTimeout(() => {
+        blinkTimer = null;
+        if (document.hidden || stateRef.current !== 'idle' || draggingRef.current || targetRightRef.current !== null) {
+          return;
+        }
+        setFrameSafe('blink');
+        openEyeTimer = window.setTimeout(() => {
+          openEyeTimer = null;
+          if (stateRef.current === 'idle' && !draggingRef.current && targetRightRef.current === null) {
+            setFrameSafe('idle');
+          }
+          scheduleNextBlink();
+        }, 140);
+      }, delay);
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        clearBlinkTimers();
+        if (stateRef.current === 'idle' && targetRightRef.current === null) {
+          setFrameSafe('idle');
+        }
+      } else {
+        scheduleNextBlink();
+      }
+    };
+
+    scheduleNextBlink();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearBlinkTimers();
+      if (frameRef.current === 'blink' && stateRef.current === 'idle') {
+        setFrameSafe('idle');
+      }
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [canAnimateNow, petState, dragging, setFrameSafe]);
+
+  // 自主散步与闲置入睡决策：低频按需 setTimeout 驱动，进入睡眠或页面隐藏后彻底停表
+  useEffect(() => {
+    if (
+      !canAnimateNow ||
+      !prefs.autoWalk ||
+      dragging ||
+      menuOpen ||
+      lockedState !== null ||
+      petState !== 'idle'
+    ) {
+      return;
+    }
+
+    let decisionTimer: number | null = null;
+
+    const clearDecision = () => {
+      if (decisionTimer !== null) {
+        window.clearTimeout(decisionTimer);
+        decisionTimer = null;
+      }
+    };
+
+    const scheduleDecision = (customDelayMs?: number) => {
+      clearDecision();
+      if (document.hidden) return;
+      const delay = customDelayMs ?? 4800 + Math.random() * 4200;
+      decisionTimer = window.setTimeout(() => {
+        decisionTimer = null;
+        if (
+          document.hidden ||
+          !canAnimateNowRef.current ||
+          !prefsRef.current.autoWalk ||
+          draggingRef.current ||
+          menuOpenRef.current ||
+          lockedStateRef.current !== null ||
+          stateRef.current !== 'idle'
+        ) {
+          return;
+        }
+
+        const now = performance.now();
+        const isTyping = now - lastTypingAtRef.current < TYPING_ACTIVE_MS;
+        if (isTyping || isYieldTrotRef.current || targetRightRef.current !== null) {
+          scheduleDecision(4500);
+          return;
+        }
+
+        const idleDur = now - lastActivityAtRef.current;
+        if (idleDur > IDLE_SLEEP_MS) {
+          triggerState('sleep', { silent: true });
+          return;
+        }
+
+        const roll = Math.random();
+        if (roll < 0.46) {
+          triggerState('walk', { silent: Math.random() > 0.22 });
+        } else if (roll < 0.78) {
+          scheduleDecision();
+        } else if (roll < 0.9) {
+          triggerState('eat', { silent: true });
+        } else {
+          triggerState('cute', { silent: true });
+        }
+      }, delay);
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) clearDecision();
+      else scheduleDecision();
+    };
+
+    scheduleDecision();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearDecision();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [canAnimateNow, prefs.autoWalk, dragging, menuOpen, lockedState, petState, triggerState]);
+
+  // 按需唤醒的运动物理循环：仅在行走、拖拽或弹簧冲击期间激活 rAF，运动收敛静止后彻底停止（静止态 0 rAF）
+  useEffect(() => {
+    const resetRigStyles = () => {
+      const sp = springRef.current;
+      sp.sx = 1;
+      sp.sy = 1;
+      sp.vsx = 0;
+      sp.vsy = 0;
+      sp.rot = 0;
+      sp.vrot = 0;
+      if (rigRef.current) {
+        rigRef.current.style.transform = '';
+      }
       if (shadowRef.current) {
         shadowRef.current.style.transform = 'translateX(-50%) scale(1)';
         shadowRef.current.style.opacity = '1';
       }
+    };
+
+    if (!canAnimateNow) {
+      wakeMotionLoopRef.current = () => {};
+      setFrameSafe(stateRef.current === 'walk' ? 'idle' : stateRef.current);
+      resetRigStyles();
       return;
     }
 
     let rafId = 0;
     let lastT = performance.now();
-    let lastIdlePaint = 0;
+
+    const hasSpringEnergy = () => {
+      const sp = springRef.current;
+      return (
+        Math.abs(sp.vsx) > 0.008 ||
+        Math.abs(sp.vsy) > 0.008 ||
+        Math.abs(sp.vrot) > 0.04 ||
+        Math.abs(sp.sx - 1) > 0.002 ||
+        Math.abs(sp.sy - 1) > 0.002 ||
+        Math.abs(sp.rot) > 0.04
+      );
+    };
+
+    const hasActiveMotion = () =>
+      draggingRef.current ||
+      targetRightRef.current !== null ||
+      targetBottomRef.current !== null ||
+      hasSpringEnergy();
 
     const stopLoop = () => {
-      if (rafId) {
+      if (rafId !== 0) {
         window.cancelAnimationFrame(rafId);
         rafId = 0;
       }
@@ -465,110 +812,25 @@ export default function DesktopPet({
 
     const step = (now: number) => {
       rafId = 0;
-      if (document.hidden) {
-        lastT = now;
+      if (document.hidden || !canAnimateNowRef.current) {
         return;
       }
-      const spCur = springRef.current;
-      const activeMotion =
-        draggingRef.current ||
-        targetRightRef.current !== null ||
-        targetBottomRef.current !== null ||
-        Math.abs(spCur.vsx) > 0.01 ||
-        Math.abs(spCur.vsy) > 0.01 ||
-        Math.abs(spCur.vrot) > 0.05;
-      if (!activeMotion && now - lastIdlePaint < 32) {
-        rafId = window.requestAnimationFrame(step);
-        return;
-      }
-      lastIdlePaint = now;
 
       const dt = Math.min(0.05, Math.max(0.001, (now - lastT) / 1000));
       lastT = now;
 
-      const animOn = animateRef.current;
-      const p = prefsRef.current;
       const sz = sizePxRef.current;
       const vp = viewportRef.current;
-      const curState = stateRef.current;
-      const isTyping = now - lastTypingAtRef.current < TYPING_ACTIVE_MS;
 
-      // 1. 操作防打扰：检测到打字/工作，且开启 smartYield，若当前偏离停靠角则小跑回右下角安静守候
-      if (animOn && p.smartYield && !draggingRef.current && !menuOpenRef.current && isTyping) {
-        const dock = clampPetPosition(
-          (p.pos ?? DEFAULT_DOCK).right <= 80 ? (p.pos ?? DEFAULT_DOCK).right : DEFAULT_DOCK.right,
-          (p.pos ?? DEFAULT_DOCK).bottom <= 90 ? (p.pos ?? DEFAULT_DOCK).bottom : DEFAULT_DOCK.bottom,
-          sz,
-          vp.w,
-          vp.h,
-        );
-        const awayFromDock =
-          Math.abs(posRef.current.right - dock.right) > 26 || Math.abs(posRef.current.bottom - dock.bottom) > 20;
-        if (awayFromDock && !isYieldTrotRef.current) {
-          isYieldTrotRef.current = true;
-          setYielding(true);
-          targetRightRef.current = dock.right;
-          targetBottomRef.current = dock.bottom;
-          facingRef.current = dock.right < posRef.current.right ? 1 : -1;
-          walkAccumPxRef.current = 0;
-          walkStepIdxRef.current = 0;
-          if (curState !== 'sleep') {
-            setPetState('idle');
-            stateRef.current = 'idle';
-          }
-          if (now - lastYieldBubbleAtRef.current > 28000) {
-            showBubble(metaRef.current.lines.yield, 2400);
-            lastYieldBubbleAtRef.current = now;
-          }
-        }
-      } else if (!isTyping && isYieldTrotRef.current && targetRightRef.current === null) {
-        isYieldTrotRef.current = false;
-        setYielding(false);
-      }
-
-      // 2. 自主生活状态机（仅在开启 autoWalk、未拖拽、未打开菜单、未锁定状态且未在打字防打扰时）
-      if (
-        animOn &&
-        p.autoWalk &&
-        !draggingRef.current &&
-        !menuOpenRef.current &&
-        !lockedStateRef.current &&
-        !isTyping &&
-        !isYieldTrotRef.current
-      ) {
-        const idleDur = now - lastActivityAtRef.current;
-        if (idleDur > IDLE_SLEEP_MS && curState !== 'sleep') {
-          triggerState('sleep', { silent: true });
-        } else if (now >= nextDecisionAtRef.current && curState !== 'eat' && curState !== 'cute') {
-          if (curState === 'sleep' && idleDur > IDLE_SLEEP_MS) {
-            nextDecisionAtRef.current = now + 10000;
-          } else {
-            const roll = Math.random();
-            if (roll < 0.46) {
-              triggerState('walk', { silent: Math.random() > 0.22 });
-            } else if (roll < 0.78) {
-              triggerState('idle', { silent: true });
-            } else if (roll < 0.90) {
-              triggerState('eat', { silent: true });
-            } else {
-              triggerState('cute', { silent: true });
-            }
-          }
-        }
-      }
-
-      // 3. 位移、帧切换与目标姿态
       let walkBob = 0;
       let targetRot = 0;
-      let breathSx = 1;
-      let breathSy = 1;
       let movingHoriz = false;
 
       if (draggingRef.current) {
         targetRot = Math.max(-22, Math.min(22, -dragVelXRef.current * 1.45));
         dragVelXRef.current *= 0.85;
         setFrameSafe('drag');
-      } else if (animOn && (targetRightRef.current !== null || targetBottomRef.current !== null)) {
+      } else if (targetRightRef.current !== null || targetBottomRef.current !== null) {
         const speed = isYieldTrotRef.current ? 150 : 78;
         const dr = targetRightRef.current !== null ? targetRightRef.current - posRef.current.right : 0;
         const db = targetBottomRef.current !== null ? targetBottomRef.current - posRef.current.bottom : 0;
@@ -588,7 +850,7 @@ export default function DesktopPet({
           );
           syncDomPosition(posRef.current.right, posRef.current.bottom);
 
-          // 按真实位移步距推进 4 帧交替迈步（迈右腿 -> 收腿交错 -> 迈左腿 -> 收腿交错），彻底消除滑步
+          // 按真实位移步距推进 4 帧交替迈步，彻底消除滑步
           const frameStridePx = Math.max(6.5, sz * 0.082);
           walkAccumPxRef.current += stepDist;
           while (walkAccumPxRef.current >= frameStridePx) {
@@ -600,62 +862,35 @@ export default function DesktopPet({
             }
           }
           setFrameSafe(PET_WALK_FRAMES[walkStepIdxRef.current]);
-          // 贴图本身已包含过步点抬身弹跳，外层仅保留轻微贴地弹性与左右摆头，避免支撑脚悬空
           walkBob = walkStepIdxRef.current % 2 === 1 ? 1.4 : 0;
-          targetRot = (walkStepIdxRef.current === 0 ? 1.6 : walkStepIdxRef.current === 2 ? -1.6 : 0);
+          targetRot = walkStepIdxRef.current === 0 ? 1.6 : walkStepIdxRef.current === 2 ? -1.6 : 0;
         } else {
           // 抵达目的地
           targetRightRef.current = null;
           targetBottomRef.current = null;
           if (isYieldTrotRef.current) {
             setFrameSafe('idle');
+            if (now - lastTypingAtRef.current >= TYPING_ACTIVE_MS) {
+              isYieldTrotRef.current = false;
+              setYielding(false);
+            }
           } else if (lockedStateRef.current === 'walk') {
             // 手动锁定散步模式：自动来回巡逻
             const bounds = computePatrolBounds(sz, vp.w);
             const mid = (bounds.minRight + bounds.maxRight) / 2;
-            targetRightRef.current = posRef.current.right > mid ? bounds.minRight + 16 : Math.min(bounds.maxRight, bounds.minRight + 320);
+            targetRightRef.current =
+              posRef.current.right > mid ? bounds.minRight + 16 : Math.min(bounds.maxRight, bounds.minRight + 320);
             facingRef.current = targetRightRef.current < posRef.current.right ? 1 : -1;
+            movingHoriz = true;
           } else {
             setPetState('idle');
             stateRef.current = 'idle';
             setFrameSafe('idle');
-            nextDecisionAtRef.current = now + 3800 + Math.random() * 4000;
           }
         }
-      } else if (animOn) {
-        // 静止状态微动效 + 真眨眼
-        if (curState === 'idle') {
-          const breath = Math.sin(now * 0.0026);
-          breathSy = 1 + breath * 0.016;
-          breathSx = 1 - breath * 0.013;
-          // 自然眨眼（每 2.8–5.2 秒眨一次，20% 概率连眨）
-          if (now >= nextBlinkAtRef.current) {
-            blinkUntilRef.current = now + 140;
-            nextBlinkAtRef.current = now + (Math.random() < 0.2 ? 310 : 2800 + Math.random() * 2400);
-          }
-          setFrameSafe(now < blinkUntilRef.current ? 'blink' : 'idle');
-        } else if (curState === 'eat') {
-          const nom = Math.sin(now * 0.013);
-          breathSy = 1 + nom * 0.028;
-          breathSx = 1 - nom * 0.022;
-          targetRot = Math.sin(now * 0.0065) * 2.0;
-          setFrameSafe('eat');
-        } else if (curState === 'sleep') {
-          const snore = Math.sin(now * 0.0019);
-          breathSy = 0.975 + snore * 0.024;
-          breathSx = 1.02 - snore * 0.018;
-          targetRot = Math.sin(now * 0.0014) * 1.2;
-          setFrameSafe('sleep');
-        } else if (curState === 'cute') {
-          walkBob = Math.abs(Math.sin(now * 0.0085)) * 8.5;
-          targetRot = Math.sin(now * 0.0085) * 3.8;
-          setFrameSafe('cute');
-        }
-      } else {
-        setFrameSafe(curState === 'walk' ? 'idle' : curState);
       }
 
-      // 4. 弹簧阻尼求解
+      // 弹簧阻尼求解
       const sp = springRef.current;
       const k = 180;
       const d = 14;
@@ -666,41 +901,62 @@ export default function DesktopPet({
       sp.vrot += ((targetRot - sp.rot) * 120 - sp.vrot * 13) * dt;
       sp.rot += sp.vrot * dt;
 
+      if (!hasActiveMotion()) {
+        // 运动与弹簧形变均已收敛静止：清空内联变换并彻底停止帧循环，交由合成器样式呈现呼吸动画
+        resetRigStyles();
+        return;
+      }
+
       if (rigRef.current) {
         const flipX = movingHoriz ? facingRef.current : 1;
-        const fx = flipX * sp.sx * breathSx;
-        const fy = sp.sy * breathSy;
-        rigRef.current.style.transform = animOn
-          ? `translateY(${(-walkBob).toFixed(2)}px) scaleX(${fx.toFixed(4)}) scaleY(${fy.toFixed(4)}) rotate(${sp.rot.toFixed(2)}deg)`
-          : 'none';
+        const fx = flipX * sp.sx;
+        const fy = sp.sy;
+        rigRef.current.style.transform = `translateY(${(-walkBob).toFixed(2)}px) scaleX(${fx.toFixed(4)}) scaleY(${fy.toFixed(4)}) rotate(${sp.rot.toFixed(2)}deg)`;
       }
       if (shadowRef.current) {
         const shadowScale = draggingRef.current ? 0.52 : Math.max(0.68, 1 - walkBob / 32);
         shadowRef.current.style.transform = `translateX(-50%) scale(${shadowScale.toFixed(3)})`;
         shadowRef.current.style.opacity = draggingRef.current ? '0.35' : '1';
       }
+
       rafId = window.requestAnimationFrame(step);
     };
 
-    const startLoop = () => {
-      if (document.hidden || rafId) return;
+    const wakeLoop = () => {
+      if (document.hidden || !canAnimateNowRef.current || rafId !== 0) return;
       lastT = performance.now();
-      lastIdlePaint = 0;
       rafId = window.requestAnimationFrame(step);
     };
+
+    wakeMotionLoopRef.current = wakeLoop;
+
+    // 若从遮挡或隐藏恢复时仍处于锁定散步态，恢复巡逻目标并唤醒循环；静止待机态保持零帧请求
+    if (lockedStateRef.current === 'walk' && targetRightRef.current === null) {
+      const bounds = computePatrolBounds(sizePxRef.current, viewportRef.current.w);
+      const mid = (bounds.minRight + bounds.maxRight) / 2;
+      targetRightRef.current =
+        posRef.current.right > mid ? bounds.minRight + 16 : Math.min(bounds.maxRight, bounds.minRight + 320);
+      facingRef.current = targetRightRef.current < posRef.current.right ? 1 : -1;
+    }
+    if (hasActiveMotion()) {
+      wakeLoop();
+    }
 
     const onVisibility = () => {
-      if (document.hidden) stopLoop();
-      else startLoop();
+      if (document.hidden) {
+        stopLoop();
+      } else if (hasActiveMotion()) {
+        wakeLoop();
+      }
     };
 
     document.addEventListener('visibilitychange', onVisibility);
-    startLoop();
     return () => {
+      wakeMotionLoopRef.current = () => {};
       stopLoop();
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [animate, setFrameSafe, showBubble, spawnDust, syncDomPosition, triggerState]);
+  }, [canAnimateNow, setFrameSafe, spawnDust, syncDomPosition]);
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -747,6 +1003,7 @@ export default function DesktopPet({
     );
     posRef.current = clamped;
     syncDomPosition(clamped.right, clamped.bottom);
+    wakeMotionLoopRef.current();
   };
 
   const onPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -775,6 +1032,10 @@ export default function DesktopPet({
         setPetState('idle');
         stateRef.current = 'idle';
       }
+      if (lockedStateRef.current === 'walk') {
+        setLockedState(null);
+        lockedStateRef.current = null;
+      }
       onChangePrefs({ ...prefsRef.current, pos: clamped });
       return;
     }
@@ -792,6 +1053,19 @@ export default function DesktopPet({
 
   const menuAlignCls = posRef.current.right < 190 ? 'right-0' : 'left-1/2 -translate-x-1/2';
   const bubbleAlignCls = posRef.current.right < 150 ? 'right-0' : 'left-1/2 -translate-x-1/2';
+
+  // 静止待机/睡眠/干饭/卖萌态直接复用合成器动画类，零主线程帧回调
+  const isWalkingOrDragging = dragging || petState === 'walk' || yielding;
+  const poseAnimCls =
+    canAnimateNow && !isWalkingOrDragging
+      ? petState === 'sleep'
+        ? 'dv-pet-sleep'
+        : petState === 'eat'
+          ? 'dv-pet-eat'
+          : petState === 'cute'
+            ? 'dv-pet-cute'
+            : 'dv-pet-idle'
+      : '';
 
   return (
     <>
@@ -879,7 +1153,7 @@ export default function DesktopPet({
               </span>
             </div>
 
-            {/* 角色选择（使用 1024 清透高清标志缩略图） */}
+            {/* 角色选择（使用高清标志缩略图） */}
             <div className="mb-2.5">
               <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-fg-3">
                 <span>切换角色（10 帧活桌宠）</span>
@@ -916,6 +1190,7 @@ export default function DesktopPet({
                       <img
                         src={getPetAvatarUrl(ch.id)}
                         alt={ch.id}
+                        decoding="async"
                         className="h-8 w-8 object-contain"
                         draggable={false}
                       />
@@ -1014,10 +1289,9 @@ export default function DesktopPet({
                   type="button"
                   title="复位到右下角安全停靠区"
                   onClick={() => {
+                    cancelWalkToIdle(true);
                     onChangePrefs({ ...prefs, pos: null });
                     posRef.current = { ...DEFAULT_DOCK };
-                    targetRightRef.current = null;
-                    targetBottomRef.current = null;
                     syncDomPosition(DEFAULT_DOCK.right, DEFAULT_DOCK.bottom);
                     impulseSquash(0.14, -0.14);
                   }}
@@ -1057,6 +1331,7 @@ export default function DesktopPet({
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerUp}
+          onLostPointerCapture={onPointerUp}
           className={`relative touch-none ${dragging ? 'cursor-grabbing' : 'cursor-grab'}`}
           style={{ width: `${sizePx}px`, height: `${sizePx}px` }}
         >
@@ -1066,6 +1341,15 @@ export default function DesktopPet({
             aria-hidden="true"
             className="pointer-events-none absolute bottom-1 left-1/2 h-3 w-[54%] -translate-x-1/2 rounded-full bg-black/14 blur-[6px] transition-opacity"
           />
+          {/* 持续睡眠态采用纯样式无限循环气泡，彻底消除周期性状态重渲染 */}
+          {canAnimateNow && petState === 'sleep' && (
+            <span
+              aria-hidden="true"
+              className="dv-pet-zzz pointer-events-none absolute left-[54%] top-2 z-20 text-sm font-semibold text-accent-fg"
+            >
+              zZ
+            </span>
+          )}
           {particles.map((p) => (
             <span
               key={p.id}
@@ -1076,13 +1360,18 @@ export default function DesktopPet({
               {p.glyph}
             </span>
           ))}
-          <div ref={rigRef} className="relative z-10 h-full w-full origin-[50%_92%] will-change-transform">
+          <div
+            ref={rigRef}
+            className={`relative z-10 h-full w-full origin-[50%_92%] ${
+              isWalkingOrDragging ? 'will-change-transform' : ''
+            }`}
+          >
             <img
               src={getPetSpriteUrl(petId, activeFrame)}
               alt={`${meta.id}（${meta.alias}）`}
-              decoding="sync"
+              decoding="async"
               draggable={false}
-              className="h-full w-full object-contain drop-shadow-[0_4px_10px_rgba(15,23,42,0.12)]"
+              className={`h-full w-full origin-[50%_92%] object-contain drop-shadow-[0_4px_10px_rgba(15,23,42,0.12)] ${poseAnimCls}`}
             />
           </div>
         </div>

@@ -1,4 +1,4 @@
-/** 推理与步骤实时轨迹头：执行中带秒表展开，完成后平滑折叠为单行摘要。 */
+/** 推理与步骤实时轨迹头：执行中带秒表展开，隐藏时停表并在恢复可见时同步时间戳，完成后平滑折叠。 */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronDown, ChevronRight, Sparkles } from 'lucide-react';
 import { useFxLevel } from './useFxLevel';
@@ -11,7 +11,7 @@ interface Props {
   label: string;
   /** 完成后收束成的摘要文案。 */
   doneLabel?: string;
-  /** 外部已有耗时（秒）；未传则在 working 态内置秒表计时。 */
+  /** 外部已有耗时（秒）；未传则在运行态内置秒表计时。 */
   elapsedSec?: number;
   /** 是否在完成时自动折叠内容区（默认 true）。 */
   collapseOnSettle?: boolean;
@@ -51,12 +51,41 @@ export default function ThoughtLine({
 
   useEffect(() => {
     if (!working || elapsedSec !== undefined) return;
-    const started = Date.now();
+
+    const startedAt = Date.now();
     setInternalSec(0);
-    const id = window.setInterval(() => {
-      setInternalSec(Math.floor((Date.now() - started) / 1000));
-    }, 500);
-    return () => window.clearInterval(id);
+    let timerId: number | null = null;
+
+    const stopTimer = () => {
+      if (timerId !== null) {
+        window.clearInterval(timerId);
+        timerId = null;
+      }
+    };
+
+    const startTimer = () => {
+      if (document.hidden || timerId !== null) return;
+      setInternalSec(Math.floor((Date.now() - startedAt) / 1000));
+      timerId = window.setInterval(() => {
+        if (document.hidden) {
+          stopTimer();
+          return;
+        }
+        setInternalSec(Math.floor((Date.now() - startedAt) / 1000));
+      }, 500);
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) stopTimer();
+      else startTimer();
+    };
+
+    startTimer();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      stopTimer();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [working, elapsedSec]);
 
   const shownSec = elapsedSec !== undefined ? elapsedSec : internalSec;

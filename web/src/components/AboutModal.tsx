@@ -44,6 +44,8 @@ interface Props {
   onChangeFxLevel?: (next: FxLevel) => void;
   petPrefs?: PetPrefs;
   onChangePetPrefs?: (next: PetPrefs) => void;
+  closeToTray?: boolean;
+  onChangeCloseToTray?: (next: boolean) => void;
   onClose: () => void;
   onNotify: NotifyFn;
   onConfirm: ConfirmFn;
@@ -61,6 +63,8 @@ export default function AboutModal({
   onChangeFxLevel,
   petPrefs,
   onChangePetPrefs,
+  closeToTray,
+  onChangeCloseToTray,
   onClose,
   onNotify,
   onConfirm,
@@ -232,7 +236,7 @@ export default function AboutModal({
                 </div>
               </div>
 
-              {/* 外观主题 + 界面特效（两行对齐） */}
+              {/* 外观、特效、桌宠与托盘偏好 */}
               <div className="divide-y divide-line overflow-hidden rounded-lg border border-line bg-surface">
                 {onChangeThemePreference && (
                   <div
@@ -358,6 +362,22 @@ export default function AboutModal({
                     </div>
                   </div>
                 )}
+
+                {onChangeCloseToTray && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                    <div>
+                      <div className="text-sm font-medium text-fg">关闭窗口时驻留系统托盘</div>
+                      <div className="mt-0.5 text-xs text-fg-3">
+                        保持后台端口转发、文件传输与定时巡检不断连，右键托盘图标可退出
+                      </div>
+                    </div>
+                    <ToggleSwitch
+                      checked={Boolean(closeToTray)}
+                      onChange={onChangeCloseToTray}
+                      ariaLabel="关闭窗口时驻留系统托盘"
+                    />
+                  </div>
+                )}
               </div>
 
               <div className="divide-y divide-line rounded-lg border border-line bg-surface">
@@ -417,7 +437,7 @@ export default function AboutModal({
 
               <div className="flex items-start gap-2 rounded-lg border border-line bg-surface-2 px-3.5 py-2.5 text-xs leading-5 text-fg-2">
                 <ShieldCheck className="mt-[3px] h-4 w-4 shrink-0 text-success-fg" />
-                <span>SSH 凭据与 AI Key 均以 AES-256-GCM 加密保存在本机，卸载默认保留。</span>
+                <span>SSH、数据库凭据与 AI Key 均以 AES-256-GCM 加密保存在本机，卸载默认保留。</span>
               </div>
 
               {exited && <InlineAlert tone="success" mono={false} message="后台服务正在退出，可安全关闭此窗口。" />}

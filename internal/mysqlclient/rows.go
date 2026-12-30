@@ -16,11 +16,12 @@ import (
 )
 
 const (
-	defaultPageSize = 100
-	maxPageSize     = 1000
-	maxSafeJSInt    = (1 << 53) - 1
-	maxHexPreview   = 256
-	maxTextCellLen  = 256 << 10
+	defaultPageSize       = 100
+	maxPageSize           = 1000
+	maxSafeJSInt          = (1 << 53) - 1
+	maxHexPreview         = 256
+	maxTextCellLen        = 256 << 10
+	maxResultBytes  int64 = 32 << 20
 )
 
 // DBTableRowsQuery 描述单表数据分页、排序与 WHERE 过滤请求。
@@ -168,6 +169,19 @@ func normalizeCellValue(raw any, dbType string) any {
 	}
 }
 
+func estimateCellBytes(v any) int64 {
+	switch val := v.(type) {
+	case nil:
+		return 4
+	case string:
+		return int64(len(val))
+	case []byte:
+		return int64(len(val))
+	default:
+		return 8
+	}
+}
+
 func scanResultRows(rows *sql.Rows, limit int) ([]string, []string, [][]any, bool, error) {
 	cols, err := rows.Columns()
 	if err != nil {
@@ -188,9 +202,10 @@ func scanResultRows(rows *sql.Rows, limit int) ([]string, []string, [][]any, boo
 		dests[i] = &rawVals[i]
 	}
 
+	var totalBytes int64
 	truncated := false
 	for rows.Next() {
-		if limit > 0 && len(out) >= limit {
+		if (limit > 0 && len(out) >= limit) || totalBytes >= maxResultBytes {
 			truncated = true
 			break
 		}
@@ -201,9 +216,17 @@ func scanResultRows(rows *sql.Rows, limit int) ([]string, []string, [][]any, boo
 			return nil, nil, nil, false, err
 		}
 		row := make([]any, len(cols))
+		var rowBytes int64
 		for i, v := range rawVals {
-			row[i] = normalizeCellValue(v, typeNames[i])
+			cell := normalizeCellValue(v, typeNames[i])
+			row[i] = cell
+			rowBytes += estimateCellBytes(cell)
 		}
+		if totalBytes+rowBytes > maxResultBytes {
+			truncated = true
+			break
+		}
+		totalBytes += rowBytes
 		out = append(out, row)
 	}
 	if err := rows.Err(); err != nil {
@@ -243,10 +266,11 @@ func (pm *PoolManager) QueryTableRows(
 		return DBTableRowsResult{}, &BadInputError{Code: "invalid_order_dir", Message: "排序方向仅支持 ASC 或 DESC"}
 	}
 
-	db, err := pm.GetPool(ctx, serverID, connID)
+	db, releasePool, err := pm.acquirePool(ctx, serverID, connID)
 	if err != nil {
 		return DBTableRowsResult{}, err
 	}
+	defer releasePool()
 
 	var totalEst int64
 	err = db.QueryRowContext(ctx, `
@@ -608,10 +632,11 @@ func (pm *PoolManager) MutateTableRows(
 		return DBMutateRowsResult{}, err
 	}
 
-	cfg, db, err := pm.getConnAndPool(ctx, serverID, connID)
+	cfg, db, releasePool, err := pm.acquireConnAndPool(ctx, serverID, connID)
 	if err != nil {
 		return DBMutateRowsResult{}, err
 	}
+	defer releasePool()
 	if !in.DryRun && cfg.ReadOnly {
 		return DBMutateRowsResult{}, &ReadOnlyError{
 			Message: "当前数据库连接已开启只读保护锁，请先解锁后再提交变更",

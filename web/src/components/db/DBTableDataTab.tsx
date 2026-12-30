@@ -69,6 +69,7 @@ export interface DBTableDataTabProps {
   database: string;
   table: string;
   tableType?: 'BASE TABLE' | 'VIEW';
+  visible?: boolean;
   refreshKey?: number;
   onDirtyChange?: (dirty: boolean) => void;
   onDataMutated?: () => void;
@@ -539,6 +540,7 @@ const TableDataGridBody = memo(function TableDataGridBody({
 
 interface TableDataGridProps extends TableDataGridBodyProps {
   scopeKey: string;
+  renderBody: boolean;
   pkSet: Set<string>;
   orderBy: string;
   orderDir: 'ASC' | 'DESC';
@@ -550,6 +552,7 @@ interface TableDataGridProps extends TableDataGridBodyProps {
 
 const TableDataGrid = memo(function TableDataGrid({
   scopeKey,
+  renderBody,
   columns,
   pkSet,
   orderBy,
@@ -719,7 +722,7 @@ const TableDataGrid = memo(function TableDataGrid({
           })}
         </tr>
       </thead>
-      <TableDataGridBody columns={columns} {...bodyProps} />
+      {renderBody ? <TableDataGridBody columns={columns} {...bodyProps} /> : null}
     </table>
   );
 });
@@ -730,6 +733,7 @@ export default function DBTableDataTab({
   database,
   table,
   tableType = 'BASE TABLE',
+  visible = true,
   refreshKey = 0,
   onDirtyChange,
   onDataMutated,
@@ -883,7 +887,7 @@ export default function DBTableDataTab({
         setError(errorMessage(err, '加载表数据失败'));
       })
       .finally(() => {
-        if (!controller.signal.aborted && reqId === reqSeqRef.current) {
+        if (reqId === reqSeqRef.current) {
           setLoading(false);
         }
       });
@@ -1797,6 +1801,7 @@ export default function DBTableDataTab({
           ) : (
             <TableDataGrid
               scopeKey={scopeKey}
+              renderBody={visible || isDirty}
               columns={columns}
               pkSet={pkSet}
               orderBy={effectiveQuery.orderBy}
@@ -1908,18 +1913,20 @@ export default function DBTableDataTab({
       </div>
 
       {/* 单元格长文本 / JSON 详情抽屉 */}
-      <DBCellDrawer
-        open={drawerCell !== null}
-        columnName={drawerCell?.columnName ?? ''}
-        columnType={drawerCell?.columnType ?? ''}
-        nullable={drawerCell?.nullable ?? true}
-        value={drawerCell?.value ?? null}
-        readOnly={drawerCell ? !drawerCell.canEdit : true}
-        onClose={() => setDrawerCell(null)}
-        onApplyEdit={drawerCell?.canEdit ? handleDrawerApplyEdit : undefined}
-        onConfirm={onConfirm}
-        onNotify={onNotify}
-      />
+      {drawerCell !== null && (
+        <DBCellDrawer
+          open
+          columnName={drawerCell.columnName}
+          columnType={drawerCell.columnType}
+          nullable={drawerCell.nullable}
+          value={drawerCell.value}
+          readOnly={!drawerCell.canEdit}
+          onClose={() => setDrawerCell(null)}
+          onApplyEdit={drawerCell.canEdit ? handleDrawerApplyEdit : undefined}
+          onConfirm={onConfirm}
+          onNotify={onNotify}
+        />
+      )}
 
       {/* SQL 变更预览确认弹窗（dryRun: true 预览 -> dryRun: false 事务提交） */}
       <Modal

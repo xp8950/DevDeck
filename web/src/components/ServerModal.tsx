@@ -144,11 +144,12 @@ export default function ServerModal({
     return base;
   };
 
-  // 打开弹窗时初始化；若管理模式打开瞬间列表尚未加载完，则待到达后自动选中首项。
+  // 打开弹窗时初始化；关闭时立即清空内存中的明文 SSH 密码与私钥草稿。
   useEffect(() => {
     if (!open) {
       wasOpenRef.current = false;
       autoSelectedRef.current = false;
+      resetForm();
       return;
     }
     if (!wasOpenRef.current) {

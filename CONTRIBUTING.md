@@ -10,6 +10,8 @@
 
 ## 本地开发流程
 
+架构分层、存储结构与安全约束请先阅读 [ARCHITECTURE.md](ARCHITECTURE.md)。
+
 1. Fork 本仓库并创建特性分支（如 `feat/xxx` 或 `fix/xxx`）。
 2. 先构建前端以生成 `embed.go` 所需的 `web/dist/`：
    ```powershell

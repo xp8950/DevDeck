@@ -48,10 +48,12 @@ func (pm *PoolManager) ExecuteCommand(ctx context.Context, serverID, connID stri
 		}
 	}
 
-	cfg, cli, err := pm.getConnAndClientForDB(ctx, serverID, connID, in.DB)
+	cfg, cli, releasePool, err := pm.acquireConnAndClientForDB(ctx, serverID, connID, in.DB)
 	if err != nil {
 		return RedisExecResult{}, err
 	}
+	defer releasePool()
+
 	if cfg.ReadOnly && !cls.IsReadOnly {
 		return RedisExecResult{}, &ReadOnlyError{
 			Message: fmt.Sprintf("当前连接处于只读保护模式，已拦截命令 %s；如需执行写入请先解除顶部只读锁", cls.Command),
@@ -69,7 +71,9 @@ func (pm *PoolManager) ExecuteCommand(ctx context.Context, serverID, connID stri
 	} else {
 		conn = cli.Conn()
 	}
-	defer conn.Close()
+	defer func() {
+		_ = conn.Close()
+	}()
 
 	rawArgs := make([]any, len(args))
 	for i, a := range args {
@@ -145,6 +149,9 @@ func formatRedisReply(val any) (string, string) {
 		var b strings.Builder
 		idx := 0
 		for k, mv := range v {
+			if b.Len() > maxExecOutputBytes+1024 {
+				break
+			}
 			if idx > 0 {
 				b.WriteByte('\n')
 			}

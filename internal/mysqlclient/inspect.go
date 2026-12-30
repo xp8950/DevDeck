@@ -80,10 +80,11 @@ func normalizeTableType(raw string) string {
 
 // ListDatabases 返回实例上的数据库列表（业务库优先，按名称字母序排列）。
 func (pm *PoolManager) ListDatabases(ctx context.Context, serverID, connID string) ([]DBDatabaseSummary, error) {
-	db, err := pm.GetPool(ctx, serverID, connID)
+	db, releasePool, err := pm.acquirePool(ctx, serverID, connID)
 	if err != nil {
 		return nil, err
 	}
+	defer releasePool()
 	rows, err := db.QueryContext(ctx, `
 		SELECT
 			SCHEMA_NAME,
@@ -131,10 +132,11 @@ func (pm *PoolManager) ListTables(ctx context.Context, serverID, connID, dbName 
 	if err := ValidateIdent(dbName); err != nil {
 		return nil, err
 	}
-	db, err := pm.GetPool(ctx, serverID, connID)
+	db, releasePool, err := pm.acquirePool(ctx, serverID, connID)
 	if err != nil {
 		return nil, err
 	}
+	defer releasePool()
 	rows, err := db.QueryContext(ctx, `
 		SELECT
 			TABLE_NAME,
@@ -338,10 +340,11 @@ func (pm *PoolManager) InspectTable(ctx context.Context, serverID, connID, dbNam
 	if err != nil {
 		return DBTableDetail{}, err
 	}
-	db, err := pm.GetPool(ctx, serverID, connID)
+	db, releasePool, err := pm.acquirePool(ctx, serverID, connID)
 	if err != nil {
 		return DBTableDetail{}, err
 	}
+	defer releasePool()
 
 	var rawType string
 	err = db.QueryRowContext(ctx, `
@@ -383,10 +386,11 @@ func (pm *PoolManager) BuildCompactSchemaSummary(ctx context.Context, serverID, 
 	if dbName == "" || ValidateIdent(dbName) != nil {
 		return ""
 	}
-	db, err := pm.GetPool(ctx, serverID, connID)
+	db, releasePool, err := pm.acquirePool(ctx, serverID, connID)
 	if err != nil {
 		return ""
 	}
+	defer releasePool()
 	rows, err := db.QueryContext(ctx, `
 		SELECT
 			TABLE_NAME,

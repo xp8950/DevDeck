@@ -1,5 +1,5 @@
 import { useEffect, useRef, type MouseEvent, type ReactNode } from 'react';
-import { prefersReducedMotion } from '../../utils';
+import { useFxLevel } from './useFxLevel';
 
 interface Props {
   children: ReactNode;
@@ -8,24 +8,41 @@ interface Props {
   maxOffset?: number;
 }
 
-/** 克制的微磁吸交互（默认强度减半，仅用于主 CTA）。 */
+/** 克制的微磁吸交互（关闭特效档直出静态节点，不常驻合成层提升）。 */
 export default function Magnet({
   children,
   className = '',
   strength = 0.07,
   maxOffset = 1.5,
 }: Props) {
+  const { enabled } = useFxLevel();
   const ref = useRef<HTMLDivElement>(null);
   const rafRef = useRef(0);
 
   useEffect(() => {
+    if (!enabled) {
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = 0;
+      }
+      if (ref.current) {
+        ref.current.style.transform = '';
+        ref.current.style.transition = '';
+      }
+    }
     return () => {
-      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = 0;
+      }
     };
-  }, []);
+  }, [enabled]);
+
+  if (!enabled) {
+    return <div className={`inline-flex ${className}`}>{children}</div>;
+  }
 
   const handleMove = (e: MouseEvent<HTMLDivElement>) => {
-    if (prefersReducedMotion()) return;
     const el = ref.current;
     if (!el || rafRef.current) return;
     const { clientX, clientY } = e;

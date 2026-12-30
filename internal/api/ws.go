@@ -268,7 +268,7 @@ func startAsyncResizer(parentCtx context.Context, apply func(cols, rows int)) (e
 	return enqueue, cancel
 }
 
-// pumpPTYWebSocket 在 WebSocket 与交互式 PTY 流之间双向转发数据，并以非阻塞合并方式处理 resize 控制帧。
+// pumpPTYWebSocket 在 WebSocket 与交互式 PTY 流之间双向转发数据，并以非阻塞串行合并方式处理初始尺寸与 resize 控制帧。
 func pumpPTYWebSocket(
 	ctx context.Context,
 	cancel context.CancelFunc,
@@ -278,9 +278,15 @@ func pumpPTYWebSocket(
 	closer io.Closer,
 	sendBytes func([]byte) error,
 	resizeFn func(cols, rows int),
+	initSize ...termSize,
 ) {
 	enqueueResize, stopResize := startAsyncResizer(ctx, resizeFn)
 	defer stopResize()
+	for _, sz := range initSize {
+		if sz.cols > 0 && sz.rows > 0 {
+			enqueueResize(sz.cols, sz.rows)
+		}
+	}
 
 	// 取消时关闭两端，避免 stdout 协程或 ws.ReadMessage 阻塞。
 	go func() {
@@ -381,7 +387,6 @@ func (s *Server) handleExecWS(w http.ResponseWriter, r *http.Request) {
 		_ = c.ResizeExec(rCtx, execID, rc, rr)
 		rCancel()
 	}
-	go resizeExec(cols, rows)
 
-	pumpPTYWebSocket(ctx, cancel, ws, conn, br, conn, sendBytes, resizeExec)
+	pumpPTYWebSocket(ctx, cancel, ws, conn, br, conn, sendBytes, resizeExec, termSize{cols: cols, rows: rows})
 }

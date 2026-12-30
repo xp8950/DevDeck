@@ -27,6 +27,8 @@ export interface NavIntent {
   volumeFilter?: 'all' | 'unused';
   filePath?: string;
   dbContainerId?: string;
+  workflowId?: string;
+  runId?: string;
 }
 
 export type ConfirmFn = (

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"devdeck/internal/docker"
@@ -26,10 +27,11 @@ const (
 	defaultReadTimeout  = 15 * time.Second
 	defaultWriteTimeout = 15 * time.Second
 
-	poolSize            = 4
-	pipelinePoolSize    = 2
-	poolConnMaxIdleTime = 2 * time.Minute
-	poolConnMaxLifetime = 15 * time.Minute
+	poolSize             = 4
+	pipelinePoolSize     = 2
+	poolConnMaxIdleTime  = 2 * time.Minute
+	poolConnMaxLifetime  = 15 * time.Minute
+	poolConnReapInterval = 30 * time.Second
 
 	maxRedisDBIndex   = 15
 	defaultRedisSlots = 16
@@ -147,6 +149,29 @@ type poolEntry struct {
 	client      *redis.Client
 	fingerprint string
 	connFP      string
+	lastUsed    atomic.Int64
+	refs        atomic.Int32
+}
+
+func (e *poolEntry) touch() {
+	if e != nil {
+		e.lastUsed.Store(time.Now().UnixNano())
+	}
+}
+
+func (e *poolEntry) acquireLease() func() {
+	if e == nil {
+		return func() {}
+	}
+	e.refs.Add(1)
+	e.touch()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			e.touch()
+			e.refs.Add(-1)
+		})
+	}
 }
 
 type poolGenSnapshot struct {
@@ -279,7 +304,8 @@ func (pm *PoolManager) buildRedisOptionsForDB(serverID string, cfg store.DBConnC
 		tlsCfg = nil
 	case store.DBTLSPreferred, store.DBTLSSkipVerify:
 		tlsCfg = &tls.Config{
-			InsecureSkipVerify: true, //nolint:gosec // 用户显式选择 preferred / skip-verify TLS 模式
+			// 用户显式选择 preferred / skip-verify TLS 模式时跳过证书链校验。
+			InsecureSkipVerify: true,
 			MinVersion:         tls.VersionTLS12,
 		}
 		if net.ParseIP(host) == nil {
@@ -291,23 +317,24 @@ func (pm *PoolManager) buildRedisOptionsForDB(serverID string, cfg store.DBConnC
 
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	opts := &redis.Options{
-		Network:          "tcp",
-		Addr:             addr,
-		Protocol:         2,
-		DisableIdentity:  true,
-		Username:         cfg.User,
-		Password:         cfg.Password,
-		DB:               db,
-		DialTimeout:      defaultDialTimeout,
-		ReadTimeout:      defaultReadTimeout,
-		WriteTimeout:     defaultWriteTimeout,
-		DialerRetries:    1,
-		MaxRetries:       -1,
-		PoolSize:         poolSize,
-		PipelinePoolSize: pipelinePoolSize,
-		ConnMaxIdleTime:  poolConnMaxIdleTime,
-		ConnMaxLifetime:  poolConnMaxLifetime,
-		TLSConfig:        tlsCfg,
+		Network:                     "tcp",
+		Addr:                        addr,
+		Protocol:                    2,
+		DisableIdentity:             true,
+		Username:                    cfg.User,
+		Password:                    cfg.Password,
+		DB:                          db,
+		DialTimeout:                 defaultDialTimeout,
+		ReadTimeout:                 defaultReadTimeout,
+		WriteTimeout:                defaultWriteTimeout,
+		DialerRetries:               1,
+		MaxRetries:                  -1,
+		PoolSize:                    poolSize,
+		PipelinePoolSize:            pipelinePoolSize,
+		ConnMaxIdleTime:             poolConnMaxIdleTime,
+		ConnMaxLifetime:             poolConnMaxLifetime,
+		ConnMaxLifetimeReapInterval: poolConnReapInterval,
+		TLSConfig:                   tlsCfg,
 		Dialer: func(dCtx context.Context, _, targetAddr string) (net.Conn, error) {
 			rawConn, err := pm.dialEndpoint(dCtx, serverID, targetAddr)
 			if err != nil {
@@ -335,56 +362,72 @@ func (pm *PoolManager) openRedisClientForDB(serverID string, cfg store.DBConnCon
 	return redis.NewClient(opts), nil
 }
 
+func (pm *PoolManager) acquireConnAndClient(ctx context.Context, serverID, connID string) (store.DBConnConfig, *redis.Client, func(), error) {
+	return pm.acquireConnAndClientInternal(ctx, serverID, connID, false, 0)
+}
+
+func (pm *PoolManager) acquireConnAndClientForDB(ctx context.Context, serverID, connID string, db int) (store.DBConnConfig, *redis.Client, func(), error) {
+	return pm.acquireConnAndClientInternal(ctx, serverID, connID, true, db)
+}
+
 func (pm *PoolManager) getConnAndClient(ctx context.Context, serverID, connID string) (store.DBConnConfig, *redis.Client, error) {
-	return pm.getConnAndClientInternal(ctx, serverID, connID, false, 0)
+	cfg, cli, rel, err := pm.acquireConnAndClient(ctx, serverID, connID)
+	if rel != nil {
+		rel()
+	}
+	return cfg, cli, err
 }
 
 func (pm *PoolManager) getConnAndClientForDB(ctx context.Context, serverID, connID string, db int) (store.DBConnConfig, *redis.Client, error) {
-	return pm.getConnAndClientInternal(ctx, serverID, connID, true, db)
+	cfg, cli, rel, err := pm.acquireConnAndClientForDB(ctx, serverID, connID, db)
+	if rel != nil {
+		rel()
+	}
+	return cfg, cli, err
 }
 
-func (pm *PoolManager) getConnAndClientInternal(
+func (pm *PoolManager) acquireConnAndClientInternal(
 	ctx context.Context,
 	serverID, connID string,
 	useOverrideDB bool,
 	overrideDB int,
-) (store.DBConnConfig, *redis.Client, error) {
+) (store.DBConnConfig, *redis.Client, func(), error) {
 	if useOverrideDB {
 		if err := validateRedisDB(overrideDB); err != nil {
-			return store.DBConnConfig{}, nil, err
+			return store.DBConnConfig{}, nil, nil, err
 		}
 	}
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
-			return store.DBConnConfig{}, nil, err
+			return store.DBConnConfig{}, nil, nil, err
 		}
 	}
 	if pm.store == nil {
-		return store.DBConnConfig{}, nil, errors.New("配置存储未初始化")
+		return store.DBConnConfig{}, nil, nil, errors.New("配置存储未初始化")
 	}
 	connKey := poolKey{serverID: serverID, connID: connID}
 
 	for attempt := 0; attempt < 3; attempt++ {
 		if ctx != nil {
 			if err := ctx.Err(); err != nil {
-				return store.DBConnConfig{}, nil, err
+				return store.DBConnConfig{}, nil, nil, err
 			}
 		}
 
 		pm.mu.Lock()
 		if pm.closed {
 			pm.mu.Unlock()
-			return store.DBConnConfig{}, nil, errors.New("Redis 连接池管理器已关闭")
+			return store.DBConnConfig{}, nil, nil, errors.New("Redis 连接池管理器已关闭")
 		}
 		snap := pm.snapshotGenLocked(connKey)
 		pm.mu.Unlock()
 
 		cfg, err := pm.store.GetDBConn(serverID, connID)
 		if err != nil {
-			return store.DBConnConfig{}, nil, err
+			return store.DBConnConfig{}, nil, nil, err
 		}
 		if store.NormalizeDBType(cfg.Type) != store.DBTypeRedis {
-			return store.DBConnConfig{}, nil, &BadInputError{
+			return store.DBConnConfig{}, nil, nil, &BadInputError{
 				Code:    "engine_mismatch",
 				Message: "当前连接不是 Redis 类型",
 			}
@@ -402,16 +445,17 @@ func (pm *PoolManager) getConnAndClientInternal(
 		pm.mu.Lock()
 		if pm.closed {
 			pm.mu.Unlock()
-			return store.DBConnConfig{}, nil, errors.New("Redis 连接池管理器已关闭")
+			return store.DBConnConfig{}, nil, nil, errors.New("Redis 连接池管理器已关闭")
 		}
 		if pm.snapshotGenLocked(connKey) != snap {
 			pm.mu.Unlock()
 			continue
 		}
 		if entry, ok := pm.pools[entryKey]; ok && entry.fingerprint == fp {
+			rel := entry.acquireLease()
 			cli := entry.client
 			pm.mu.Unlock()
-			return cfg, cli, nil
+			return cfg, cli, rel, nil
 		}
 		// 若连接配置（Host/Port/User/Password/TLS）已变化，清理该逻辑连接下全部旧 DB 池。
 		configChanged := false
@@ -442,7 +486,7 @@ func (pm *PoolManager) getConnAndClientInternal(
 
 		cli, err := pm.openRedisClientForDB(serverID, cfg, targetDB)
 		if err != nil {
-			return store.DBConnConfig{}, nil, err
+			return store.DBConnConfig{}, nil, nil, err
 		}
 
 		var replaced *redis.Client
@@ -450,7 +494,7 @@ func (pm *PoolManager) getConnAndClientInternal(
 		if pm.closed {
 			pm.mu.Unlock()
 			_ = cli.Close()
-			return store.DBConnConfig{}, nil, errors.New("Redis 连接池管理器已关闭")
+			return store.DBConnConfig{}, nil, nil, errors.New("Redis 连接池管理器已关闭")
 		}
 		if pm.snapshotGenLocked(connKey) != snap {
 			pm.mu.Unlock()
@@ -458,22 +502,25 @@ func (pm *PoolManager) getConnAndClientInternal(
 			continue
 		}
 		if existing, ok := pm.pools[entryKey]; ok && existing.fingerprint == fp {
+			rel := existing.acquireLease()
 			keep := existing.client
 			pm.mu.Unlock()
 			_ = cli.Close()
-			return cfg, keep, nil
+			return cfg, keep, rel, nil
 		}
 		if prev, ok := pm.pools[entryKey]; ok {
 			replaced = prev.client
 		}
-		pm.pools[entryKey] = &poolEntry{client: cli, fingerprint: fp, connFP: baseFP}
+		newEntry := &poolEntry{client: cli, fingerprint: fp, connFP: baseFP}
+		rel := newEntry.acquireLease()
+		pm.pools[entryKey] = newEntry
 		pm.mu.Unlock()
 		if replaced != nil {
 			_ = replaced.Close()
 		}
-		return cfg, cli, nil
+		return cfg, cli, rel, nil
 	}
-	return store.DBConnConfig{}, nil, errors.New("Redis 连接配置已变更，请重试")
+	return store.DBConnConfig{}, nil, nil, errors.New("Redis 连接配置已变更，请重试")
 }
 
 // GetClient 返回 (serverID, connID) 对应的缓存 *redis.Client 连接池。
@@ -523,10 +570,11 @@ func (pm *PoolManager) TestConnection(ctx context.Context, serverID string, cfg 
 
 // GetSummary 获取 Redis 实例运行摘要与逻辑库键分布（INFO / CONFIG GET 受限时自动降级）。
 func (pm *PoolManager) GetSummary(ctx context.Context, serverID, connID string) (RedisServerSummary, error) {
-	_, cli, err := pm.getConnAndClient(ctx, serverID, connID)
+	_, cli, releasePool, err := pm.acquireConnAndClient(ctx, serverID, connID)
 	if err != nil {
 		return RedisServerSummary{}, err
 	}
+	defer releasePool()
 
 	infoMap := make(map[string]string)
 	if raw, iErr := cli.Info(ctx).Result(); iErr == nil {
@@ -654,6 +702,46 @@ func (pm *PoolManager) InvalidateServer(serverID string) {
 		}
 	}
 	pm.mu.Unlock()
+	for _, cli := range toClose {
+		_ = cli.Close()
+	}
+}
+
+// TrimIdle 淘汰空闲超过 maxIdle 且无任何在途借出连接的 Redis 客户端池。
+func (pm *PoolManager) TrimIdle(maxIdle time.Duration) {
+	if pm == nil || maxIdle <= 0 {
+		return
+	}
+	var toClose []*redis.Client
+
+	pm.mu.Lock()
+	now := time.Now()
+	if !pm.closed {
+		for k, entry := range pm.pools {
+			if entry == nil || entry.client == nil {
+				delete(pm.pools, k)
+				continue
+			}
+			if entry.refs.Load() > 0 {
+				continue
+			}
+			last := entry.lastUsed.Load()
+			if last > 0 && now.Sub(time.Unix(0, last)) < maxIdle {
+				continue
+			}
+			st := entry.client.PoolStats()
+			if st.TotalConns != st.IdleConns {
+				continue
+			}
+			if st.PipelineStats != nil && st.PipelineStats.TotalConns != st.PipelineStats.IdleConns {
+				continue
+			}
+			delete(pm.pools, k)
+			toClose = append(toClose, entry.client)
+		}
+	}
+	pm.mu.Unlock()
+
 	for _, cli := range toClose {
 		_ = cli.Close()
 	}

@@ -35,7 +35,13 @@ import type {
   TerminalHistoryEntry,
   TerminalSnippet,
 } from '../types';
-import { errorMessage } from '../utils';
+import {
+  errorMessage,
+  purgeServerScopedKeys,
+  readBoundedDirCache,
+  writeBoundedDirCache,
+  type BoundedDirCacheValue,
+} from '../utils';
 import {
   LineTracker,
   buildCompletions,
@@ -65,11 +71,7 @@ interface HostTermTab {
   connState: TermConnState;
 }
 
-interface CachedDir {
-  entries: DirSuggestionEntry[];
-  home: string;
-  fetchedAt: number;
-}
+type CachedDir = BoundedDirCacheValue<DirSuggestionEntry>;
 
 interface Props {
   open: boolean;
@@ -79,6 +81,7 @@ interface Props {
   onClose: () => void;
   onOpenServers: () => void;
   onSessionCountChange: (count: number) => void;
+  onMaximizedChange?: (maximized: boolean) => void;
   onOpenFilePath?: (path: string) => void;
   onNotify: NotifyFn;
   onConfirm: ConfirmFn;
@@ -87,7 +90,6 @@ interface Props {
 const HEIGHT_STORAGE_KEY = 'devdeck_host_term_height';
 const AC_STORAGE_KEY = 'devdeck_host_term_autocomplete';
 const MIN_HEIGHT = 190;
-const DIR_CACHE_TTL_MS = 15_000;
 
 const HOST_QUICK_COMMANDS = [
   { label: 'docker ps', hint: '查看运行中容器', cmd: 'docker ps --format "table {{.Names}}\\t{{.Status}}\\t{{.Ports}}"' },
@@ -257,8 +259,8 @@ function TabTerminalPane({
     (dirPath: string) => {
       if (!dirPath) return;
       const cacheKey = `${tab.serverId}:${dirPath}`;
-      const cached = dirCacheRef.current.get(cacheKey);
-      if (cached && Date.now() - cached.fetchedAt < DIR_CACHE_TTL_MS) {
+      const cached = readBoundedDirCache(dirCacheRef.current, cacheKey);
+      if (cached) {
         setDirSnap((prev) =>
           prev.basePath === dirPath && prev.entries === cached.entries
             ? prev
@@ -282,20 +284,28 @@ function TabTerminalPane({
             isLinkDir: e.isLinkDir,
           }));
           const resolvedHome = res.home || homeRef.current || '/';
-          dirCacheRef.current.set(cacheKey, { entries, home: resolvedHome, fetchedAt: Date.now() });
+          const now = Date.now();
+          writeBoundedDirCache(
+            dirCacheRef.current,
+            cacheKey,
+            { entries, home: resolvedHome, fetchedAt: now },
+            { now },
+          );
           if (res.path && res.path !== dirPath) {
-            dirCacheRef.current.set(`${tab.serverId}:${res.path}`, {
-              entries,
-              home: resolvedHome,
-              fetchedAt: Date.now(),
-            });
+            writeBoundedDirCache(
+              dirCacheRef.current,
+              `${tab.serverId}:${res.path}`,
+              { entries, home: resolvedHome, fetchedAt: now },
+              { now },
+            );
           }
+          const storedEntries = dirCacheRef.current.get(cacheKey)?.entries ?? entries.slice(0, 1000);
           if (resolvedHome !== homeRef.current) {
             homeRef.current = resolvedHome;
             onCwdChange(tab.id, cwdRef.current || resolvedHome, resolvedHome);
           }
           // 记录调用方查询的 dirPath（而非 realpath 展开后的 res.path），避免软链目录下补全键失配
-          setDirSnap({ basePath: dirPath, entries });
+          setDirSnap({ basePath: dirPath, entries: storedEntries });
         })
         .catch(() => {
           // 补全探测失败时静默忽略，不影响终端正常输入
@@ -648,6 +658,7 @@ export default function HostTerminalDrawer({
   onClose,
   onOpenServers,
   onSessionCountChange,
+  onMaximizedChange,
   onOpenFilePath,
   onNotify,
   onConfirm,
@@ -705,9 +716,25 @@ export default function HostTerminalDrawer({
     latestHeightRef.current = height;
   }, [height]);
 
+  const onSessionCountChangeRef = useRef(onSessionCountChange);
+  onSessionCountChangeRef.current = onSessionCountChange;
+  const onMaximizedChangeRef = useRef(onMaximizedChange);
+  onMaximizedChangeRef.current = onMaximizedChange;
+
   useEffect(() => {
     onSessionCountChange(tabs.length);
   }, [tabs.length, onSessionCountChange]);
+
+  useEffect(() => {
+    onMaximizedChange?.(maximized);
+  }, [maximized, onMaximizedChange]);
+
+  useEffect(() => {
+    return () => {
+      onSessionCountChangeRef.current(0);
+      onMaximizedChangeRef.current?.(false);
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -772,8 +799,18 @@ export default function HostTerminalDrawer({
   const closeTab = (id: string) => {
     const idx = tabs.findIndex((t) => t.id === id);
     if (idx === -1) return;
+    const closedTab = tabs[idx];
     const next = tabs.filter((t) => t.id !== id);
     setTabs(next);
+    if (!next.some((t) => t.serverId === closedTab.serverId)) {
+      purgeServerScopedKeys(dirCacheRef.current, inFlightDirsRef.current, closedTab.serverId);
+      setHistoryMap((prev) => {
+        if (!(closedTab.serverId in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[closedTab.serverId];
+        return copy;
+      });
+    }
     if (activeTabId === id) {
       setActiveTabId(next.length === 0 ? null : next[Math.min(idx, next.length - 1)].id);
     }
@@ -846,6 +883,9 @@ export default function HostTerminalDrawer({
       { confirmLabel: '断开全部', danger: true },
     );
     if (!ok) return;
+    dirCacheRef.current.clear();
+    inFlightDirsRef.current.clear();
+    setHistoryMap({});
     setTabs([]);
     setActiveTabId(null);
     setMaximized(false);
@@ -1175,9 +1215,11 @@ export default function HostTerminalDrawer({
       {/* 嵌入深色终端内容区 */}
       {tabs.length === 0 ? (
         <div className="dv-term-panel relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden p-4 text-center">
-          <Suspense fallback={null}>
-            <FaultyTerminal />
-          </Suspense>
+          {open && (
+            <Suspense fallback={null}>
+              <FaultyTerminal />
+            </Suspense>
+          )}
           <div className="relative z-10 flex flex-col items-center">
           <div className="mb-2.5 flex h-9 w-9 items-center justify-center rounded-lg border border-term-line bg-term-surface text-term-muted">
             <Terminal className="h-4 w-4" />
@@ -1238,13 +1280,15 @@ export default function HostTerminalDrawer({
         </div>
       )}
 
-      <SnippetManagerModal
-        open={snippetModalOpen}
-        defaultScope="host"
-        onClose={() => setSnippetModalOpen(false)}
-        onNotify={onNotify}
-        onConfirm={onConfirm}
-      />
+      {snippetModalOpen && (
+        <SnippetManagerModal
+          open={snippetModalOpen}
+          defaultScope="host"
+          onClose={() => setSnippetModalOpen(false)}
+          onNotify={onNotify}
+          onConfirm={onConfirm}
+        />
+      )}
     </section>
   );
 }

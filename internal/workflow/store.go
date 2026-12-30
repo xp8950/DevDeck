@@ -34,17 +34,26 @@ type Service struct {
 
 	mu              sync.Mutex
 	wg              sync.WaitGroup
+	closed          bool
 	running         map[string]activeRun // 按 workflowID 索引
 	deleting        map[string]struct{}  // 正在删除中的 workflowID，防止 StartRun 并发插入
-	byRunID         map[string]string    // runID -> workflowID
+	byRunID         map[string]string    // 按 runID 反查所属 workflowID
 	lastAutoAttempt map[string]time.Time // workflowID -> 最近一次自动巡检调度尝试时间
 	schedCancel     context.CancelFunc
 	schedDone       chan struct{}
+	onScheduleAlert func(ScheduleAlert)
 }
 
 type activeRun struct {
 	runID  string
 	cancel context.CancelFunc
+}
+
+// SetScheduleAlertHandler 注册后台定时巡检发现新增报错、激增或执行失败时的通知回调。
+func (s *Service) SetScheduleAlertHandler(fn func(ScheduleAlert)) {
+	s.mu.Lock()
+	s.onScheduleAlert = fn
+	s.mu.Unlock()
 }
 
 // NewService 使用 database 和 Docker 管理器创建工作流服务。
@@ -658,7 +667,7 @@ func (s *Service) GetRunDetail(ctx context.Context, runID string) (RunDetail, er
 		}
 	}
 
-	clusters, err := getRunClustersWithDiffTx(ctx, tx, r.WorkflowID, r.ID, r.StartedAt, curRowID)
+	clusters, hasBaseline, err := getRunClustersWithDiffTx(ctx, tx, r.WorkflowID, r.ID, r.StartedAt, curRowID)
 	if err != nil {
 		return RunDetail{}, err
 	}
@@ -677,13 +686,13 @@ func (s *Service) GetRunDetail(ctx context.Context, runID string) (RunDetail, er
 		}
 	}
 
-	return RunDetail{Run: r, Steps: steps, Snapshot: snap, Clusters: clusters}, nil
+	return RunDetail{Run: r, Steps: steps, Snapshot: snap, Clusters: clusters, HasBaseline: hasBaseline}, nil
 }
 
-func getRunClustersWithDiffTx(ctx context.Context, tx *sql.Tx, workflowID, runID, curStarted string, curRowID int64) ([]ClusterRecord, error) {
+func getRunClustersWithDiffTx(ctx context.Context, tx *sql.Tx, workflowID, runID, curStarted string, curRowID int64) ([]ClusterRecord, bool, error) {
 	cur, err := queryClustersByRunTx(ctx, tx, runID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	var prevRunID string
@@ -706,19 +715,19 @@ func getRunClustersWithDiffTx(ctx context.Context, tx *sql.Tx, workflowID, runID
 			ORDER BY r.started_at DESC, r.rowid DESC LIMIT 1
 		`, workflowID, curStarted, curRowID).Scan(&prevRunID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	if prevRunID == "" {
 		for i := range cur {
 			cur[i].DiffStatus = "new"
 		}
-		return cur, nil
+		return cur, false, nil
 	}
 
 	prev, err := queryClustersByRunTx(ctx, tx, prevRunID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	prevMap := make(map[string]int, len(prev))
 	curSet := make(map[string]struct{}, len(cur))
@@ -728,7 +737,7 @@ func getRunClustersWithDiffTx(ctx context.Context, tx *sql.Tx, workflowID, runID
 
 	baselineMap, err := queryClusterBaselinesTx(ctx, tx, workflowID, curStarted, curRowID, 5)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	for i := range cur {
@@ -741,7 +750,8 @@ func getRunClustersWithDiffTx(ctx context.Context, tx *sql.Tx, workflowID, runID
 				cur[i].BaselineCount = math.Round(base*10) / 10
 				ratio := float64(cur[i].Count) / base
 				cur[i].SpikeRatio = math.Round(ratio*10) / 10
-				if cur[i].Count >= 4 && cur[i].Count-prevCount >= 3 && float64(cur[i].Count) >= base*2.0 {
+				if (cur[i].Severity == "ERR" || cur[i].Severity == "WARN") &&
+					cur[i].Count >= 4 && cur[i].Count-prevCount >= 3 && float64(cur[i].Count) >= base*2.0 {
 					cur[i].IsSpike = true
 				}
 			}
@@ -759,7 +769,7 @@ func getRunClustersWithDiffTx(ctx context.Context, tx *sql.Tx, workflowID, runID
 			cur = append(cur, p)
 		}
 	}
-	return cur, nil
+	return cur, true, nil
 }
 
 // queryClusterBaselinesTx 对最多 maxRuns 次更早且至少包含一条聚类的工作流运行

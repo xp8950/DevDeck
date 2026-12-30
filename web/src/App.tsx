@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Moon,
   RefreshCw,
   Search,
@@ -54,19 +55,27 @@ import WindowControls from './components/WindowControls';
 import {
   installDesktopExternalLinkHandler,
   isDesktopWindow,
+  persistCloseToTrayPreference,
+  readCloseToTrayPreference,
   startDesktopWindowDrag,
   startDesktopWindowResize,
+  subscribeDesktopAlertNavigation,
   subscribeDesktopMaximized,
+  syncDesktopCloseToTray,
   toggleMaximizeDesktopWindow,
 } from './desktopWindow';
 import ErrorBoundary from './components/ErrorBoundary';
+import HeaderTransferPopover from './components/HeaderTransferPopover';
 import HeaderTunnelsPopover from './components/HeaderTunnelsPopover';
 import HostSwitcher from './components/HostSwitcher';
+import Modal from './components/Modal';
 import Select from './components/Select';
 import FpsBadge from './components/fx/FpsBadge';
+import { setFxOccluded } from './components/fx/fxOcclusion';
 import LatticeLoader from './components/fx/LatticeLoader';
 import SwipeToast from './components/fx/SwipeToast';
 import WarmTooltip, { WarmTooltipGroup } from './components/fx/WarmTooltip';
+import { useFileTransferManager } from './hooks/useFileTransferManager';
 
 // 按需拆分子视图与低频弹窗代码，精简首屏打包体积。
 const DashboardView = lazy(() => import('./components/DashboardView'));
@@ -153,18 +162,14 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>('logs');
   const [serverModalOpen, setServerModalOpen] = useState(false);
-  const [serverModalEverOpened, setServerModalEverOpened] = useState(false);
   const [serverModalMode, setServerModalMode] = useState<'create' | 'manage'>('manage');
   const [aboutOpen, setAboutOpen] = useState(false);
-  const [aboutEverOpened, setAboutEverOpened] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('about');
   const [aiTick, setAiTick] = useState(0);
   const [createOpen, setCreateOpen] = useState(false);
-  const [createEverOpened, setCreateEverOpened] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [paletteEverOpened, setPaletteEverOpened] = useState(false);
   const [termDrawerOpen, setTermDrawerOpen] = useState(false);
-  const [termEverOpened, setTermEverOpened] = useState(false);
+  const [termMaximized, setTermMaximized] = useState(false);
   const [termSessionCount, setTermSessionCount] = useState(0);
   const [fileCwd, setFileCwd] = useState('');
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readInitialSidebarCollapsed);
@@ -179,7 +184,11 @@ export default function App() {
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() =>
     resolveTheme(readThemePreference(), getSystemPrefersDark()),
   );
-  const [navState, setNavState] = useState<{ intent?: NavIntent; tick: number }>({ tick: 0 });
+  const [navState, setNavState] = useState<{
+    intent?: NavIntent;
+    tick: number;
+    serverId?: string;
+  }>({ tick: 0 });
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [toast, setToast] = useState<{ id: number; ok: boolean; text: string } | null>(null);
 
@@ -314,6 +323,16 @@ export default function App() {
     setToast({ id: ++toastSeqRef.current, ok, text });
   }, []);
 
+  const fileTransfer = useFileTransferManager(notify);
+  const cancelForMissingServersRef = useRef(fileTransfer.cancelForMissingServers);
+  cancelForMissingServersRef.current = fileTransfer.cancelForMissingServers;
+
+  useEffect(() => {
+    if (fileTransfer.conflictDialog) {
+      setPaletteOpen(false);
+    }
+  }, [fileTransfer.conflictDialog]);
+
   const confirm: ConfirmFn = useCallback(
     (title, message, opts) => confirmQueueCtrlRef.current!.enqueue(title, message, opts),
     [],
@@ -327,40 +346,42 @@ export default function App() {
 
   const openServers = (mode: 'create' | 'manage') => {
     setServerModalMode(mode);
-    setServerModalEverOpened(true);
     setServerModalOpen(true);
   };
 
   const openSettings = (targetTab: SettingsTab = 'about') => {
     setSettingsTab(targetTab);
-    setAboutEverOpened(true);
     setAboutOpen(true);
   };
 
   const openCreateContainer = () => {
-    setCreateEverOpened(true);
     setCreateOpen(true);
   };
 
   const openPalette = () => {
-    setPaletteEverOpened(true);
     setPaletteOpen(true);
   };
 
-  const navigateModule = (m: Module, intent?: NavIntent) => {
-    setNavState((s) => ({ intent, tick: s.tick + 1 }));
+  const navigateModule = (m: Module, intent?: NavIntent, targetServerId?: string) => {
+    const forServer = targetServerId ?? activeServerIdRef.current;
+    setNavState((s) => ({
+      intent,
+      tick: s.tick + 1,
+      serverId: intent ? forServer : undefined,
+    }));
     setModule(m);
   };
 
   const openContainer = useCallback((cid: string, targetTab: Tab = 'logs') => {
-    setNavState((s) => (s.intent ? { intent: undefined, tick: s.tick + 1 } : s));
+    setNavState((s) =>
+      s.intent ? { intent: undefined, tick: s.tick + 1, serverId: undefined } : s,
+    );
     setSelectedId(cid);
     setTab(targetTab);
     setModule('containers');
   }, []);
 
   const toggleHostTerminal = useCallback(() => {
-    setTermEverOpened(true);
     setTermDrawerOpen((v) => !v);
   }, []);
 
@@ -416,6 +437,7 @@ export default function App() {
         const list = await api.listServers();
         if (reqId !== serversReqRef.current) return;
         setServers(list);
+        cancelForMissingServersRef.current(new Set(list.map((s) => s.id)));
         const firstLoad = !serversLoadedOnceRef.current;
         serversLoadedOnceRef.current = true;
         let resolvedNext = activeServerIdRef.current;
@@ -487,7 +509,7 @@ export default function App() {
     } finally {
       if (reqId === hostReqRef.current) {
         hostInFlightRef.current = false;
-        if (!silent) setLoadingContainers(false);
+        setLoadingContainers(false);
       }
     }
   }, [notify]);
@@ -499,7 +521,11 @@ export default function App() {
   useEffect(() => {
     if (!serversLoaded) return;
     hostSyncedRef.current = { serverId: null, hasData: false };
-    setNavState((s) => (s.intent ? { intent: undefined, tick: s.tick + 1 } : s));
+    setNavState((s) =>
+      s.intent && !s.intent.workflowId && s.serverId !== activeServerId
+        ? { intent: undefined, tick: s.tick + 1, serverId: undefined }
+        : s,
+    );
     setServerInfo(null);
     setContainers([]);
     setSelectedId(null);
@@ -509,8 +535,20 @@ export default function App() {
     void loadHostData(activeServerId);
   }, [serversLoaded, activeServerId, loadHostData]);
 
-  const anyBlockingModalOpen = serverModalOpen || aboutOpen || createOpen || confirmState !== null;
+  const anyBlockingModalOpen =
+    serverModalOpen ||
+    aboutOpen ||
+    createOpen ||
+    confirmState !== null ||
+    fileTransfer.conflictDialog !== null;
   const anyModalOpen = anyBlockingModalOpen || paletteOpen;
+  const fxOccluded = anyModalOpen || (termDrawerOpen && termMaximized);
+
+  useEffect(() => {
+    setFxOccluded(fxOccluded);
+  }, [fxOccluded]);
+
+  useEffect(() => () => setFxOccluded(false), []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -519,11 +557,7 @@ export default function App() {
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k') {
         if ((anyBlockingModalOpen || hasOtherDialog) && !paletteOpen) return;
         e.preventDefault();
-        setPaletteOpen((v) => {
-          const next = !v;
-          if (next) setPaletteEverOpened(true);
-          return next;
-        });
+        setPaletteOpen((v) => !v);
       } else if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'Backquote') {
         if (anyBlockingModalOpen || hasOtherDialog) return;
         e.preventDefault();
@@ -640,14 +674,34 @@ export default function App() {
 
   const [desktopWindow] = useState<boolean>(() => isDesktopWindow());
   const [windowMaximized, setWindowMaximized] = useState(false);
+  const [closeToTray, setCloseToTray] = useState<boolean>(readCloseToTrayPreference);
+
+  const handleChangeCloseToTray = useCallback((next: boolean) => {
+    setCloseToTray(next);
+    persistCloseToTrayPreference(next);
+    syncDesktopCloseToTray(next);
+  }, []);
+
+  useEffect(() => {
+    if (!desktopWindow) return;
+    syncDesktopCloseToTray(closeToTray);
+  }, [desktopWindow, closeToTray]);
 
   useEffect(() => {
     if (!desktopWindow) return;
     const unsubMax = subscribeDesktopMaximized(setWindowMaximized);
     const unsubLinks = installDesktopExternalLinkHandler();
+    const unsubAlerts = subscribeDesktopAlertNavigation((wfId, runId) => {
+      setNavState((s) => ({
+        intent: { workflowId: wfId, runId: runId || undefined },
+        tick: s.tick + 1,
+      }));
+      setModule('workflows');
+    });
     return () => {
       unsubMax();
       unsubLinks();
+      unsubAlerts();
     };
   }, [desktopWindow]);
 
@@ -748,10 +802,30 @@ export default function App() {
               ]}
             />
           )}
+          <HeaderTransferPopover
+            transfer={fileTransfer.transfer}
+            open={fileTransfer.popoverOpen}
+            onOpenChange={(next) => {
+              if (next) setTunnelPopoverOpen(false);
+              fileTransfer.setPopoverOpen(next);
+            }}
+            onCancel={fileTransfer.cancelTransfer}
+            onDismiss={fileTransfer.dismissTransfer}
+            onJumpToTarget={(srvId, dir) => {
+              if (activeServerId !== srvId) {
+                selectServer(srvId);
+              }
+              navigateModule('files', { filePath: dir }, srvId);
+              fileTransfer.setPopoverOpen(false);
+            }}
+          />
           <HeaderTunnelsPopover
             tunnels={tunnels}
             open={tunnelPopoverOpen}
-            onOpenChange={setTunnelPopoverOpen}
+            onOpenChange={(next) => {
+              if (next) fileTransfer.setPopoverOpen(false);
+              setTunnelPopoverOpen(next);
+            }}
             activeServerId={activeServerId}
             activeServerName={
               servers.find((s) => s.id === activeServerId)?.name ?? '远程主机'
@@ -950,6 +1024,7 @@ export default function App() {
             {module === 'files' && (
               <FilesView
                 serverId={activeServerId}
+                serverName={servers.find((s) => s.id === activeServerId)?.name ?? '远程主机'}
                 isLocal={isLocal}
                 connecting={connectingHost}
                 retrying={loadingContainers}
@@ -958,6 +1033,16 @@ export default function App() {
                 refreshTick={refreshTick}
                 initialPath={navState.intent?.filePath}
                 intentTick={navState.tick}
+                hotkeysDisabled={
+                  anyModalOpen ||
+                  termDrawerOpen ||
+                  fileTransfer.popoverOpen ||
+                  tunnelPopoverOpen
+                }
+                isUploading={fileTransfer.isUploading}
+                completedTransfer={fileTransfer.completedSignal}
+                onStartDropUpload={fileTransfer.startDropUpload}
+                onStartLocalUpload={fileTransfer.startLocalUpload}
                 onAddServer={() => openServers('create')}
                 onRetry={triggerRefresh}
                 onResetHostKey={activeResetHostKey}
@@ -991,6 +1076,9 @@ export default function App() {
                 activeServerId={activeServerId}
                 refreshTick={refreshTick}
                 aiTick={aiTick}
+                initialWorkflowId={navState.intent?.workflowId}
+                initialRunId={navState.intent?.runId}
+                intentTick={navState.tick}
                 onNotify={notify}
                 onConfirm={confirm}
                 onOpenAISettings={() => openSettings('ai')}
@@ -1018,7 +1106,7 @@ export default function App() {
               onReloadHost={loadHostData}
               onAddServer={() => openServers('create')}
               onResetHostKey={activeResetHostKey}
-              onOpenCreateContainer={() => setCreateOpen(true)}
+              onOpenCreateContainer={openCreateContainer}
               onOpenFilePath={(path) => navigateModule('files', { filePath: path })}
               onOpenDatabase={(cid) => navigateModule('database', { dbContainerId: cid })}
               onOpenAISettings={() => openSettings('ai')}
@@ -1032,7 +1120,7 @@ export default function App() {
         </ErrorBoundary>
         </div>
 
-        {termEverOpened && (
+        {(termDrawerOpen || termSessionCount > 0) && (
           <Suspense fallback={null}>
             <HostTerminalDrawer
               open={termDrawerOpen}
@@ -1042,6 +1130,7 @@ export default function App() {
               onClose={() => setTermDrawerOpen(false)}
               onOpenServers={() => openServers('create')}
               onSessionCountChange={setTermSessionCount}
+              onMaximizedChange={setTermMaximized}
               onOpenFilePath={(path) => navigateModule('files', { filePath: path })}
               onNotify={notify}
               onConfirm={confirm}
@@ -1051,7 +1140,7 @@ export default function App() {
         </div>
       </div>
 
-      {(serverModalOpen || serverModalEverOpened) && (
+      {serverModalOpen && (
         <Suspense fallback={null}>
           <ServerModal
             open={serverModalOpen}
@@ -1064,7 +1153,7 @@ export default function App() {
         </Suspense>
       )}
 
-      {(aboutOpen || aboutEverOpened) && (
+      {aboutOpen && (
         <Suspense fallback={null}>
           <AboutModal
             open={aboutOpen}
@@ -1077,6 +1166,8 @@ export default function App() {
             onChangeFxLevel={handleChangeFxLevel}
             petPrefs={petPrefs}
             onChangePetPrefs={handleChangePetPrefs}
+            closeToTray={desktopWindow ? closeToTray : undefined}
+            onChangeCloseToTray={desktopWindow ? handleChangeCloseToTray : undefined}
             onClose={() => setAboutOpen(false)}
             onNotify={notify}
             onConfirm={confirm}
@@ -1085,7 +1176,7 @@ export default function App() {
         </Suspense>
       )}
 
-      {(createOpen || createEverOpened) && (
+      {createOpen && (
         <Suspense fallback={null}>
           <CreateContainerModal
             open={createOpen}
@@ -1096,7 +1187,7 @@ export default function App() {
         </Suspense>
       )}
 
-      {(paletteOpen || paletteEverOpened) && (
+      {paletteOpen && (
         <Suspense fallback={null}>
           <CommandPalette
             open={paletteOpen}
@@ -1116,6 +1207,80 @@ export default function App() {
           />
         </Suspense>
       )}
+
+      <Modal
+        open={fileTransfer.conflictDialog !== null}
+        title="目标文件已存在"
+        subtitle={
+          fileTransfer.conflictDialog
+            ? `${fileTransfer.conflictDialog.serverName}:${fileTransfer.conflictDialog.targetDir}`
+            : undefined
+        }
+        icon={<AlertTriangle className="h-4 w-4" />}
+        iconBgClass="bg-warning-soft text-warning-fg border border-warning-border"
+        maxWidthClass="max-w-lg"
+        closeLabel="取消剩余上传"
+        onClose={() => fileTransfer.settleConflict('cancel')}
+      >
+        <div className="space-y-3 p-5 text-xs text-fg-2">
+          <p>远端已存在同名文件，请选择处理方式：</p>
+          <div className="font-mono-code break-all rounded-md border border-line bg-surface-2 px-3 py-2 text-xs font-semibold text-fg">
+            {fileTransfer.conflictDialog?.relPath}
+          </div>
+          {fileTransfer.conflictDialog && fileTransfer.conflictDialog.remainingCount > 0 && (
+            <p className="text-xs text-fg-3">
+              队列中还有 {fileTransfer.conflictDialog.remainingCount} 个待处理文件，选择「全部覆盖」或「全部跳过」后不再重复询问。
+            </p>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-surface-2 px-5 py-3">
+          <button
+            type="button"
+            onClick={() => fileTransfer.settleConflict('cancel')}
+            className="rounded-md px-2.5 py-1.5 text-xs font-medium text-fg-3 transition hover:bg-line/60 hover:text-fg"
+          >
+            取消剩余上传
+          </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {fileTransfer.conflictDialog && fileTransfer.conflictDialog.remainingCount > 0 && (
+              <button
+                type="button"
+                onClick={() => fileTransfer.settleConflict('skip_all')}
+                className="dv-btn-secondary"
+              >
+                全部跳过
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => fileTransfer.settleConflict('skip_one')}
+              className="dv-btn-secondary"
+            >
+              {fileTransfer.conflictDialog && fileTransfer.conflictDialog.remainingCount > 0
+                ? '跳过此项'
+                : '跳过'}
+            </button>
+            <button
+              type="button"
+              onClick={() => fileTransfer.settleConflict('overwrite_one')}
+              className="dv-btn-tint"
+            >
+              {fileTransfer.conflictDialog && fileTransfer.conflictDialog.remainingCount > 0
+                ? '覆盖此项'
+                : '覆盖上传'}
+            </button>
+            {fileTransfer.conflictDialog && fileTransfer.conflictDialog.remainingCount > 0 && (
+              <button
+                type="button"
+                onClick={() => fileTransfer.settleConflict('overwrite_all')}
+                className="dv-btn-danger"
+              >
+                全部覆盖
+              </button>
+            )}
+          </div>
+        </div>
+      </Modal>
 
       <ConfirmDialog
         state={confirmState}

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useFxLevel } from './useFxLevel';
 
 interface AnimatedListProps {
@@ -19,20 +19,24 @@ export function AnimatedList({
 }: AnimatedListProps) {
   const { enabled } = useFxLevel();
   const wrapRef = useRef<HTMLDivElement>(null);
+  const activeIndexRef = useRef(activeIndex);
+  activeIndexRef.current = activeIndex;
+
   const [rect, setRect] = useState<{ top: number; height: number; ready: boolean }>({
     top: 0,
     height: 0,
     ready: false,
   });
 
-  const measure = () => {
+  const measure = useCallback(() => {
     const container = wrapRef.current;
-    if (!container || activeIndex < 0) {
+    const idx = activeIndexRef.current;
+    if (!container || idx < 0) {
       setRect((prev) => (prev.ready ? { ...prev, ready: false } : prev));
       return;
     }
     const items = container.querySelectorAll<HTMLElement>(':scope > [data-animated-item]');
-    const target = items[activeIndex];
+    const target = items[idx];
     if (!target) {
       setRect((prev) => (prev.ready ? { ...prev, ready: false } : prev));
       return;
@@ -42,19 +46,20 @@ export function AnimatedList({
     setRect((prev) =>
       prev.ready && prev.top === top && prev.height === height ? prev : { top, height, ready: true },
     );
-  };
+  }, []);
 
   useLayoutEffect(() => {
     measure();
-  }, [activeIndex]);
+  }, [activeIndex, measure]);
 
+  // 仅在容器挂载时创建一次尺寸观察器，避免切换选中项时反复销毁重建
   useEffect(() => {
     const container = wrapRef.current;
     if (!container) return;
     const ro = new ResizeObserver(measure);
     ro.observe(container);
     return () => ro.disconnect();
-  }, [activeIndex]);
+  }, [measure]);
 
   return (
     <div ref={wrapRef} className={`relative ${className}`}>

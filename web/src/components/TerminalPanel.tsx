@@ -190,7 +190,7 @@ export default function TerminalPanel({
         ))}
       </div>
 
-      {onNotify && onConfirm && (
+      {snippetModalOpen && onNotify && onConfirm && (
         <SnippetManagerModal
           open={snippetModalOpen}
           defaultScope="container"

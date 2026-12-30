@@ -10,8 +10,29 @@ interface WebViewHost {
 type DesktopGlobal = Window & {
   __devdeckDesktop?: boolean;
   __devdeckWindowState?: (maximized: boolean) => void;
+  __devdeckNavigateAlert?: (workflowId: string, runId: string) => void;
   chrome?: { webview?: WebViewHost };
 };
+
+const CLOSE_TO_TRAY_STORAGE_KEY = 'devdeck_close_to_tray';
+
+export function readCloseToTrayPreference(): boolean {
+  try {
+    const raw = localStorage.getItem(CLOSE_TO_TRAY_STORAGE_KEY);
+    if (raw === '0') return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+export function persistCloseToTrayPreference(enabled: boolean): void {
+  try {
+    localStorage.setItem(CLOSE_TO_TRAY_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // 忽略本地存储异常
+  }
+}
 
 function getDesktopGlobal(): DesktopGlobal | null {
   if (typeof window === 'undefined') return null;
@@ -57,7 +78,26 @@ export function syncDesktopTheme(theme: 'dark' | 'light'): void {
   postDesktopMessage(theme === 'dark' ? 'win:theme:dark' : 'win:theme:light');
 }
 
-export function openExternalUrl(href: string): void {
+export function syncDesktopCloseToTray(enabled: boolean): void {
+  postDesktopMessage(enabled ? 'win:tray:on' : 'win:tray:off');
+}
+
+/** 订阅后台定时巡检系统托盘通知点击事件，自动唤醒并跳转到目标工作流运行页。 */
+export function subscribeDesktopAlertNavigation(
+  onNavigate: (workflowId: string, runId: string) => void,
+): () => void {
+  const g = getDesktopGlobal();
+  if (!g || !isDesktopWindow()) return () => {};
+  g.__devdeckNavigateAlert = onNavigate;
+  postDesktopMessage('win:sync-alert');
+  return () => {
+    if (g.__devdeckNavigateAlert === onNavigate) {
+      delete g.__devdeckNavigateAlert;
+    }
+  };
+}
+
+function openExternalUrl(href: string): void {
   postDesktopMessage(`win:open:${href}`);
 }
 

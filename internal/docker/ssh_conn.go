@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -858,6 +859,8 @@ func ConnectSSHWithOptions(
 			close(done)
 			if c := clientRef.Load(); c != nil {
 				c.MarkClosed()
+				c.closeSFTP()
+				c.httpClient.CloseIdleConnections()
 			}
 			closeErr = sshClient.Close()
 			_ = rawConn.Close()
@@ -881,14 +884,9 @@ func ConnectSSHWithOptions(
 	}()
 
 	probe := func(fn func(*ssh.Client, string) (net.Conn, error), label string) error {
-		c := NewClient(func(_ context.Context, _, _ string) (net.Conn, error) {
+		return probeSSHTransport(ctx, func() (net.Conn, error) {
 			return fn(sshClient, socketPath)
-		}, label, nil)
-		defer c.Close()
-		probeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-		defer cancel()
-		_, err := c.Info(probeCtx)
-		return err
+		}, label)
 	}
 
 	useStdio := false
@@ -939,6 +937,8 @@ func ConnectSSHWithOptions(
 		return &releaseConn{Conn: conn, release: rel}, nil
 	}
 	client := NewClient(dialFn, transportName, closeFn)
+	client.sessionLim = sessionLim
+	client.dockerLim = dockerLim
 	clientRef.Store(client)
 	select {
 	case <-done:
@@ -959,13 +959,119 @@ func ConnectSSHWithOptions(
 		return wrapSSHDeadlineConn(conn), nil
 	})
 	client.SetCmdStreamOpener(sshCommandStreamOpener(sshClient, sessionLim))
-	client.SetSFTPOpener(func() (*sftp.Client, error) {
-		return retrySSHOpen(context.Background(), onPressure, func() (*sftp.Client, error) {
-			return sftp.NewClient(sshClient, sftp.MaxConcurrentRequestsPerFile(16))
-		})
-	})
+	client.SetSFTPOpenerContext(openSFTPViaSSH(sshClient, sessionLim))
 	client.SetShellOpener(sshShellOpener(sshClient, sessionLim))
 	return client, nil
+}
+
+// probeSSHTransport 使用禁用 Keep-Alive 的短生命周期客户端探测远端 Docker 端点，并在探测超时后立即关闭迟到连接。
+func probeSSHTransport(parentCtx context.Context, dialFn func() (net.Conn, error), label string) error {
+	probeCtx, cancel := context.WithTimeout(parentCtx, 8*time.Second)
+	defer cancel()
+	c := NewClient(func(dCtx context.Context, _, _ string) (net.Conn, error) {
+		conn, err := dialFn()
+		if err != nil {
+			return nil, err
+		}
+		if probeCtx.Err() != nil || (dCtx != nil && dCtx.Err() != nil) {
+			_ = conn.Close()
+			if probeCtx.Err() != nil {
+				return nil, probeCtx.Err()
+			}
+			return nil, dCtx.Err()
+		}
+		return conn, nil
+	}, label, nil)
+	if tr, ok := c.httpClient.Transport.(*http.Transport); ok {
+		tr.DisableKeepAlives = true
+	}
+	defer c.Close()
+	_, err := c.Info(probeCtx)
+	return err
+}
+
+// sftpSessionCloser 包装 SFTP 标准输入管道，在关闭时发送 SSH_MSG_CHANNEL_CLOSE 并归还会话限流槽位，
+// 确保远端 sftp-server 卡在 NFS/FUSE D 状态时 sftp.Client.Close 仍能立即唤醒 recv 零死锁退出。
+type sftpSessionCloser struct {
+	stdin   io.WriteCloser
+	sess    *ssh.Session
+	release func()
+	once    sync.Once
+}
+
+func (s *sftpSessionCloser) Write(p []byte) (int, error) {
+	return s.stdin.Write(p)
+}
+
+func (s *sftpSessionCloser) Close() error {
+	var closeErr error
+	s.once.Do(func() {
+		if s.stdin != nil {
+			_ = s.stdin.Close()
+		}
+		if s.sess != nil {
+			closeErr = s.sess.Close()
+		}
+		if s.release != nil {
+			s.release()
+		}
+	})
+	return closeErr
+}
+
+func openSFTPViaSSH(sshClient *ssh.Client, sessionLim *sshChannelLimiter) func(context.Context) (*sftp.Client, error) {
+	return func(ctx context.Context) (*sftp.Client, error) {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		sess, rel, err := acquireAndOpenSSH(ctx, sessionLim, sshPriorityHigh, func() (*ssh.Session, error) {
+			return sshClient.NewSession()
+		})
+		if err != nil {
+			return nil, err
+		}
+		sess.Stderr = io.Discard
+		stdin, err := sess.StdinPipe()
+		if err != nil {
+			_ = sess.Close()
+			if rel != nil {
+				rel()
+			}
+			return nil, err
+		}
+		stdout, err := sess.StdoutPipe()
+		if err != nil {
+			_ = sess.Close()
+			if rel != nil {
+				rel()
+			}
+			return nil, err
+		}
+		closer := &sftpSessionCloser{
+			stdin:   stdin,
+			sess:    sess,
+			release: rel,
+		}
+		stopCancel := watchClose(ctx, closer)
+		if err := sess.RequestSubsystem("sftp"); err != nil {
+			stopCancel()
+			_ = closer.Close()
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, err
+		}
+		sc, err := sftp.NewClientPipe(stdout, closer, sftp.MaxConcurrentRequestsPerFile(16))
+		stopCancel()
+		if err != nil {
+			_ = closer.Close()
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, err
+		}
+		return sc, nil
+	}
 }
 
 type sshStreamReadCloser struct {

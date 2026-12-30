@@ -1,4 +1,4 @@
-/** 按住确认按钮：rAF 驱动液面波纹上升填充与松手阻尼回弹。 */
+/** 按住确认按钮：帧动画驱动液面波纹上升填充与松手阻尼回弹（禁用态立即中止帧循环）。 */
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useFxLevel } from './useFxLevel';
 
@@ -29,6 +29,8 @@ export default function HoldButton({
   const progressRef = useRef(0);
   const holdingRef = useRef(false);
   const firedRef = useRef(false);
+  const disabledRef = useRef(disabled);
+  disabledRef.current = disabled;
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
 
@@ -42,6 +44,15 @@ export default function HoldButton({
   const stepAnimation = useCallback(() => {
     let lastTs = performance.now();
     const tick = (now: number) => {
+      if (disabledRef.current) {
+        rafRef.current = 0;
+        holdingRef.current = false;
+        progressRef.current = 0;
+        setHolding(false);
+        setProgress(0);
+        return;
+      }
+
       const dt = Math.min(48, Math.max(0, now - lastTs));
       lastTs = now;
 
@@ -59,7 +70,7 @@ export default function HoldButton({
         }
         rafRef.current = requestAnimationFrame(tick);
       } else {
-        // 未满松手时按指数阻尼快速平滑退回
+        // 未满松手时按阻尼快速平滑退回
         const next = Math.max(0, progressRef.current - dt / 220);
         progressRef.current = next;
         setProgress(next);
@@ -80,7 +91,7 @@ export default function HoldButton({
     if (!holdingRef.current) return;
     holdingRef.current = false;
     setHolding(false);
-    if (progressRef.current > 0 && !firedRef.current) {
+    if (progressRef.current > 0 && !firedRef.current && !disabledRef.current) {
       stepAnimation();
     }
   }, [stepAnimation]);
@@ -96,6 +107,16 @@ export default function HoldButton({
     setHolding(true);
     stepAnimation();
   }, [disabled, enabled, stepAnimation]);
+
+  // 禁用态变为 true 时立即中止动画循环并归零进度
+  useEffect(() => {
+    if (!disabled) return;
+    stopLoop();
+    holdingRef.current = false;
+    progressRef.current = 0;
+    setHolding(false);
+    setProgress(0);
+  }, [disabled, stopLoop]);
 
   useEffect(() => {
     firedRef.current = false;
@@ -153,7 +174,7 @@ export default function HoldButton({
       }
       className={`dv-btn-danger-solid relative select-none overflow-hidden ${className}`}
     >
-      {/* rAF 驱动液面上升填充层 */}
+      {/* 帧动画驱动液面上升填充层 */}
       {enabled && progress > 0 && (
         <svg
           aria-hidden="true"

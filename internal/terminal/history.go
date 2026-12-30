@@ -1,4 +1,4 @@
-// Package terminal 提供宿主机终端命令历史存储与敏感命令过滤。
+// Package terminal 提供宿主机终端命令历史、自定义快捷命令片段存储与敏感命令过滤。
 package terminal
 
 import (

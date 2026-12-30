@@ -1376,6 +1376,10 @@
   animation: none !important;
 }
 
+:root[data-fx="off"] .dv-pulse,
+:root[data-fx="off"] .dv-shimmer,
+:root[data-fx="off"] .dv-indeterminate-bar,
+:root[data-fx="off"] .dv-lattice-dot,
 :root[data-fx="off"] .dv-gradient-text-ai,
 :root[data-fx="off"] .dv-thought-shimmer,
 :root[data-fx="off"] .dv-signal-ring,
@@ -1385,6 +1389,12 @@
 :root[data-fx="off"] .dv-token-fade-in,
 :root[data-fx="off"] .dv-btn-primary::after {
   animation: none !important;
+}
+:root[data-fx="off"] .dv-indeterminate-bar {
+  width: 100%;
+  opacity: 0.65;
+  transform: none;
+  will-change: auto;
 }
 :root[data-fx="off"] .dv-gradient-text-ai,
 :root[data-fx="off"] .dv-thought-shimmer {
@@ -1396,7 +1406,7 @@
   display: none;
 }
 
-/* ── AI 娘桌宠待机/进食/睡眠/卖萌动作 ── */
+/* ── 桌宠待机/进食/睡眠/卖萌动作 ── */
 @keyframes dv-pet-idle {
   0%, 100% { transform: translateY(0) scale(1, 1); }
   50% { transform: translateY(-4px) scale(1.015, 0.985); }
@@ -1419,6 +1429,12 @@
   0% { opacity: 1; transform: translate(-50%, 0) scale(0.8); }
   100% { opacity: 0; transform: translate(-50%, -46px) scale(1.2); }
 }
+@keyframes dv-pet-zzz-loop {
+  0% { opacity: 0; transform: translate3d(-50%, 2px, 0) scale(0.76); }
+  14% { opacity: 0.95; }
+  68% { opacity: 0; transform: translate3d(-30%, -44px, 0) scale(1.18); }
+  100% { opacity: 0; transform: translate3d(-30%, -44px, 0) scale(1.18); }
+}
 @keyframes dv-pet-dust {
   0% { opacity: 0.72; transform: translate(0, 0) scale(0.6); }
   100% { opacity: 0; transform: translate(0, -12px) scale(1.85); }
@@ -1428,12 +1444,14 @@
 .dv-pet-sleep { animation: dv-pet-sleep 3.4s ease-in-out infinite; }
 .dv-pet-cute { animation: dv-pet-cute 1.1s ease-in-out infinite; }
 .dv-pet-particle { animation: dv-pet-float 1.2s ease-out forwards; }
+.dv-pet-zzz { animation: dv-pet-zzz-loop 2.1s ease-out infinite; }
 .dv-pet-dust { animation: dv-pet-dust 0.54s ease-out forwards; }
 :root[data-fx="off"] .dv-pet-idle,
 :root[data-fx="off"] .dv-pet-eat,
 :root[data-fx="off"] .dv-pet-sleep,
 :root[data-fx="off"] .dv-pet-cute,
 :root[data-fx="off"] .dv-pet-particle,
+:root[data-fx="off"] .dv-pet-zzz,
 :root[data-fx="off"] .dv-pet-dust {
   animation: none !important;
 }
@@ -1514,6 +1532,7 @@
   .dv-pet-sleep,
   .dv-pet-cute,
   .dv-pet-particle,
+  .dv-pet-zzz,
   .dv-pet-dust,
   .dv-stream-caret {
     animation: none !important;

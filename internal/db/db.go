@@ -38,14 +38,15 @@ func sqliteDSN(dbPath string, readOnly bool) string {
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "foreign_keys(ON)")
 	q.Add("_pragma", "temp_store(MEMORY)")
-	q.Add("_pragma", "cache_size(-16000)")
 	if readOnly {
+		q.Add("_pragma", "cache_size(-4000)")
 		q.Add("_pragma", "query_only(ON)")
 		q.Set("mode", "ro")
 	} else {
+		q.Add("_pragma", "cache_size(-8000)")
 		q.Add("_pragma", "journal_mode(WAL)")
 		q.Add("_pragma", "synchronous(NORMAL)")
-		q.Add("_pragma", "journal_size_limit(67108864)")
+		q.Add("_pragma", "journal_size_limit(4194304)")
 	}
 	u := url.URL{
 		Scheme:   "file",
@@ -84,7 +85,8 @@ func Open(dataDir string) (*DB, error) {
 		return nil, fmt.Errorf("open sqlite read pool: %w", err)
 	}
 	readDB.SetMaxOpenConns(4)
-	readDB.SetMaxIdleConns(4)
+	readDB.SetMaxIdleConns(1)
+	readDB.SetConnMaxIdleTime(2 * time.Minute)
 	if err := readDB.Ping(); err != nil {
 		_ = readDB.Close()
 		_ = writeDB.Close()
@@ -114,7 +116,8 @@ func OpenReadOnly(dataDir string) (*DB, error) {
 		return nil, fmt.Errorf("open sqlite read-only pool: %w", err)
 	}
 	readDB.SetMaxOpenConns(2)
-	readDB.SetMaxIdleConns(2)
+	readDB.SetMaxIdleConns(1)
+	readDB.SetConnMaxIdleTime(30 * time.Second)
 	if err := readDB.Ping(); err != nil {
 		_ = readDB.Close()
 		return nil, fmt.Errorf("ping sqlite read-only pool: %w", err)
@@ -146,6 +149,25 @@ func (d *DB) ReadDB() *sql.DB { return d.read }
 
 // Path 返回 SQLite 数据库文件的文件系统路径。
 func (d *DB) Path() string { return d.path }
+
+// TrimMemory 执行被动 WAL 检查点并收缩读写连接的 SQLite 页缓存内存。
+func (d *DB) TrimMemory(ctx context.Context) {
+	if d == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	trimCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if d.write != nil {
+		_, _ = d.write.ExecContext(trimCtx, `PRAGMA wal_checkpoint(PASSIVE)`)
+		_, _ = d.write.ExecContext(trimCtx, `PRAGMA shrink_memory`)
+	}
+	if d.read != nil {
+		_, _ = d.read.ExecContext(trimCtx, `PRAGMA shrink_memory`)
+	}
+}
 
 // Close 关闭读写两个连接池，并在退出前尽力执行统计优化与 WAL 截断检查点。
 func (d *DB) Close() error {

@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"devdeck/internal/docker"
@@ -24,7 +26,9 @@ const (
 	poolConnMaxIdleTime = 2 * time.Minute
 	poolConnMaxLifetime = 15 * time.Minute
 
-	defaultDialTimeout = 15 * time.Second
+	defaultDialTimeout  = 15 * time.Second
+	defaultWriteTimeout = 30 * time.Second
+	defaultReadTimeout  = 5 * time.Minute
 )
 
 // BadInputError 表示客户端请求参数校验失败（映射为 HTTP 400）。
@@ -104,12 +108,112 @@ type poolKey struct {
 type poolEntry struct {
 	db          *sql.DB
 	fingerprint string
+	lastUsed    atomic.Int64
+	refs        atomic.Int32
+}
+
+func (e *poolEntry) touch() {
+	if e != nil {
+		e.lastUsed.Store(time.Now().UnixNano())
+	}
+}
+
+func (e *poolEntry) acquireLease() func() {
+	if e == nil {
+		return func() {}
+	}
+	e.refs.Add(1)
+	e.touch()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			e.touch()
+			e.refs.Add(-1)
+		})
+	}
 }
 
 type poolGenSnapshot struct {
 	globalGen uint64
 	serverGen uint64
 	connGen   uint64
+}
+
+// abortableMySQLConn 包装底层数据库连接，支持在截断海量查询结果集时直接置超期截止时间并中断套接字，
+// 避免 go-sql-driver/mysql 在 rows.Close 中全量排空剩余数百万行阻塞 SSH 通道。
+type abortableMySQLConn struct {
+	net.Conn
+	pm        *PoolManager
+	ptr       uintptr
+	onTouch   func()
+	aborted   atomic.Bool
+	closeOnce sync.Once
+	closeErr  error
+}
+
+func (c *abortableMySQLConn) Read(p []byte) (int, error) {
+	if c.aborted.Load() {
+		return 0, net.ErrClosed
+	}
+	n, err := c.Conn.Read(p)
+	if c.onTouch != nil {
+		c.onTouch()
+	}
+	return n, err
+}
+
+func (c *abortableMySQLConn) Write(p []byte) (int, error) {
+	if c.aborted.Load() {
+		return 0, net.ErrClosed
+	}
+	n, err := c.Conn.Write(p)
+	if c.onTouch != nil {
+		c.onTouch()
+	}
+	return n, err
+}
+
+func (c *abortableMySQLConn) SetDeadline(t time.Time) error {
+	if c.aborted.Load() {
+		return nil
+	}
+	return c.Conn.SetDeadline(t)
+}
+
+func (c *abortableMySQLConn) SetReadDeadline(t time.Time) error {
+	if c.aborted.Load() {
+		return nil
+	}
+	return c.Conn.SetReadDeadline(t)
+}
+
+func (c *abortableMySQLConn) SetWriteDeadline(t time.Time) error {
+	if c.aborted.Load() {
+		return nil
+	}
+	return c.Conn.SetWriteDeadline(t)
+}
+
+func (c *abortableMySQLConn) Close() error {
+	c.closeOnce.Do(func() {
+		if c.pm != nil && c.ptr != 0 {
+			c.pm.unregisterRawConn(c.ptr)
+		}
+		c.closeErr = c.Conn.Close()
+	})
+	if c.aborted.Load() {
+		return nil
+	}
+	return c.closeErr
+}
+
+func (c *abortableMySQLConn) abort() {
+	if c == nil {
+		return
+	}
+	_ = c.Conn.SetDeadline(time.Now().Add(-time.Second))
+	c.aborted.Store(true)
+	_ = c.Close()
 }
 
 // PoolManager 按 (serverID, connID) 缓存有界 *sql.DB 连接池，并通过 SSH 隧道透明转发远端数据库流量。
@@ -123,6 +227,9 @@ type PoolManager struct {
 	serverGens map[string]uint64
 	connGens   map[poolKey]uint64
 	pools      map[poolKey]*poolEntry
+
+	rawConnMu sync.Mutex
+	rawConns  map[uintptr]*abortableMySQLConn
 }
 
 // NewPoolManager 创建由 mgr 与 st 驱动的 MySQL 连接池管理器。
@@ -133,7 +240,99 @@ func NewPoolManager(mgr *docker.Manager, st *store.Store) *PoolManager {
 		serverGens: make(map[string]uint64),
 		connGens:   make(map[poolKey]uint64),
 		pools:      make(map[poolKey]*poolEntry),
+		rawConns:   make(map[uintptr]*abortableMySQLConn),
 	}
+}
+
+func (pm *PoolManager) wrapAndRegisterRawConn(conn net.Conn, onTouch func()) net.Conn {
+	if conn == nil || pm == nil {
+		return conn
+	}
+	ac := &abortableMySQLConn{
+		Conn:    conn,
+		pm:      pm,
+		onTouch: onTouch,
+	}
+	ptr := reflect.ValueOf(ac).Pointer()
+	ac.ptr = ptr
+	pm.rawConnMu.Lock()
+	if pm.rawConns == nil {
+		pm.rawConns = make(map[uintptr]*abortableMySQLConn)
+	}
+	pm.rawConns[ptr] = ac
+	pm.rawConnMu.Unlock()
+	return ac
+}
+
+func (pm *PoolManager) unregisterRawConn(ptr uintptr) {
+	if pm == nil || ptr == 0 {
+		return
+	}
+	pm.rawConnMu.Lock()
+	delete(pm.rawConns, ptr)
+	pm.rawConnMu.Unlock()
+}
+
+func (pm *PoolManager) findRegisteredRawConn(ptr uintptr) *abortableMySQLConn {
+	if pm == nil || ptr == 0 {
+		return nil
+	}
+	pm.rawConnMu.Lock()
+	ac := pm.rawConns[ptr]
+	pm.rawConnMu.Unlock()
+	return ac
+}
+
+func (pm *PoolManager) matchAbortableReflectValue(v reflect.Value, depth int) *abortableMySQLConn {
+	if !v.IsValid() || depth > 2 {
+		return nil
+	}
+	if v.Kind() == reflect.Interface {
+		if v.IsNil() {
+			return nil
+		}
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Pointer || v.IsNil() {
+		return nil
+	}
+	if ac := pm.findRegisteredRawConn(v.Pointer()); ac != nil {
+		return ac
+	}
+	if v.CanInterface() {
+		if unwrapper, ok := v.Interface().(interface{ NetConn() net.Conn }); ok {
+			if inner := unwrapper.NetConn(); inner != nil {
+				if ac := pm.matchAbortableReflectValue(reflect.ValueOf(inner), depth+1); ac != nil {
+					return ac
+				}
+			}
+		}
+	}
+	elem := v.Elem()
+	if elem.Kind() != reflect.Struct {
+		return nil
+	}
+	for i := 0; i < elem.NumField(); i++ {
+		if ac := pm.matchAbortableReflectValue(elem.Field(i), depth+1); ac != nil {
+			return ac
+		}
+	}
+	return nil
+}
+
+func (pm *PoolManager) lookupAbortableConn(sqlConn *sql.Conn) *abortableMySQLConn {
+	if pm == nil || sqlConn == nil {
+		return nil
+	}
+	var found *abortableMySQLConn
+	_ = sqlConn.Raw(func(driverConn any) error {
+		if driverConn == nil {
+			return nil
+		}
+		found = pm.matchAbortableReflectValue(reflect.ValueOf(driverConn), 0)
+		return nil
+	})
+	return found
 }
 
 func (pm *PoolManager) snapshotGenLocked(key poolKey) poolGenSnapshot {
@@ -176,6 +375,10 @@ func (pm *PoolManager) dialEndpoint(ctx context.Context, serverID, addr string) 
 }
 
 func (pm *PoolManager) buildMySQLConfig(serverID string, cfg store.DBConnConfig, dbName string) (*mysql.Config, error) {
+	return pm.buildMySQLConfigWithTouch(serverID, cfg, dbName, nil)
+}
+
+func (pm *PoolManager) buildMySQLConfigWithTouch(serverID string, cfg store.DBConnConfig, dbName string, onTouch func()) (*mysql.Config, error) {
 	host := strings.TrimSpace(cfg.Host)
 	if host == "" {
 		return nil, &BadInputError{Message: "数据库地址不能为空"}
@@ -191,8 +394,8 @@ func (pm *PoolManager) buildMySQLConfig(serverID string, cfg store.DBConnConfig,
 	mcfg.Addr = net.JoinHostPort(host, strconv.Itoa(port))
 	mcfg.DBName = strings.TrimSpace(dbName)
 	mcfg.Timeout = defaultDialTimeout
-	mcfg.ReadTimeout = 0
-	mcfg.WriteTimeout = 0
+	mcfg.ReadTimeout = defaultReadTimeout
+	mcfg.WriteTimeout = defaultWriteTimeout
 	mcfg.ParseTime = false
 	mcfg.MultiStatements = false
 	mcfg.InterpolateParams = false
@@ -218,13 +421,24 @@ func (pm *PoolManager) buildMySQLConfig(serverID string, cfg store.DBConnConfig,
 	}
 
 	mcfg.DialFunc = func(dCtx context.Context, _, addr string) (net.Conn, error) {
-		return pm.dialEndpoint(dCtx, serverID, addr)
+		conn, err := pm.dialEndpoint(dCtx, serverID, addr)
+		if err != nil {
+			return nil, err
+		}
+		if onTouch != nil {
+			onTouch()
+		}
+		return pm.wrapAndRegisterRawConn(conn, onTouch), nil
 	}
 	return mcfg, nil
 }
 
 func (pm *PoolManager) openSQLDB(serverID string, cfg store.DBConnConfig, dbName string) (*sql.DB, error) {
-	mcfg, err := pm.buildMySQLConfig(serverID, cfg, dbName)
+	return pm.openSQLDBWithTouch(serverID, cfg, dbName, nil)
+}
+
+func (pm *PoolManager) openSQLDBWithTouch(serverID string, cfg store.DBConnConfig, dbName string, onTouch func()) (*sql.DB, error) {
+	mcfg, err := pm.buildMySQLConfigWithTouch(serverID, cfg, dbName, onTouch)
 	if err != nil {
 		return nil, err
 	}
@@ -240,38 +454,38 @@ func (pm *PoolManager) openSQLDB(serverID string, cfg store.DBConnConfig, dbName
 	return db, nil
 }
 
-func (pm *PoolManager) getConnAndPool(ctx context.Context, serverID, connID string) (store.DBConnConfig, *sql.DB, error) {
+func (pm *PoolManager) acquireConnAndPool(ctx context.Context, serverID, connID string) (store.DBConnConfig, *sql.DB, func(), error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
-			return store.DBConnConfig{}, nil, err
+			return store.DBConnConfig{}, nil, nil, err
 		}
 	}
 	if pm.store == nil {
-		return store.DBConnConfig{}, nil, errors.New("配置存储未初始化")
+		return store.DBConnConfig{}, nil, nil, errors.New("配置存储未初始化")
 	}
 	key := poolKey{serverID: serverID, connID: connID}
 
 	for attempt := 0; attempt < 3; attempt++ {
 		if ctx != nil {
 			if err := ctx.Err(); err != nil {
-				return store.DBConnConfig{}, nil, err
+				return store.DBConnConfig{}, nil, nil, err
 			}
 		}
 
 		pm.mu.Lock()
 		if pm.closed {
 			pm.mu.Unlock()
-			return store.DBConnConfig{}, nil, errors.New("数据库连接池管理器已关闭")
+			return store.DBConnConfig{}, nil, nil, errors.New("数据库连接池管理器已关闭")
 		}
 		snap := pm.snapshotGenLocked(key)
 		pm.mu.Unlock()
 
 		cfg, err := pm.store.GetDBConn(serverID, connID)
 		if err != nil {
-			return store.DBConnConfig{}, nil, err
+			return store.DBConnConfig{}, nil, nil, err
 		}
 		if store.NormalizeDBType(cfg.Type) != store.DBTypeMySQL {
-			return store.DBConnConfig{}, nil, &BadInputError{
+			return store.DBConnConfig{}, nil, nil, &BadInputError{
 				Code:    "engine_mismatch",
 				Message: "当前连接不是 MySQL 类型",
 			}
@@ -282,7 +496,7 @@ func (pm *PoolManager) getConnAndPool(ctx context.Context, serverID, connID stri
 		pm.mu.Lock()
 		if pm.closed {
 			pm.mu.Unlock()
-			return store.DBConnConfig{}, nil, errors.New("数据库连接池管理器已关闭")
+			return store.DBConnConfig{}, nil, nil, errors.New("数据库连接池管理器已关闭")
 		}
 		if pm.snapshotGenLocked(key) != snap {
 			pm.mu.Unlock()
@@ -290,9 +504,10 @@ func (pm *PoolManager) getConnAndPool(ctx context.Context, serverID, connID stri
 		}
 		if entry, ok := pm.pools[key]; ok {
 			if entry.fingerprint == fp {
+				rel := entry.acquireLease()
 				db := entry.db
 				pm.mu.Unlock()
-				return cfg, db, nil
+				return cfg, db, rel, nil
 			}
 			stale = entry.db
 			delete(pm.pools, key)
@@ -304,16 +519,19 @@ func (pm *PoolManager) getConnAndPool(ctx context.Context, serverID, connID stri
 			_ = stale.Close()
 		}
 
-		db, err := pm.openSQLDB(serverID, cfg, "")
+		newEntry := &poolEntry{fingerprint: fp}
+		newEntry.touch()
+		db, err := pm.openSQLDBWithTouch(serverID, cfg, "", newEntry.touch)
 		if err != nil {
-			return store.DBConnConfig{}, nil, err
+			return store.DBConnConfig{}, nil, nil, err
 		}
+		newEntry.db = db
 
 		pm.mu.Lock()
 		if pm.closed {
 			pm.mu.Unlock()
 			_ = db.Close()
-			return store.DBConnConfig{}, nil, errors.New("数据库连接池管理器已关闭")
+			return store.DBConnConfig{}, nil, nil, errors.New("数据库连接池管理器已关闭")
 		}
 		if pm.snapshotGenLocked(key) != snap {
 			pm.mu.Unlock()
@@ -321,24 +539,39 @@ func (pm *PoolManager) getConnAndPool(ctx context.Context, serverID, connID stri
 			continue
 		}
 		if existing, ok := pm.pools[key]; ok && existing.fingerprint == fp {
+			rel := existing.acquireLease()
 			keep := existing.db
 			pm.mu.Unlock()
 			_ = db.Close()
-			return cfg, keep, nil
+			return cfg, keep, rel, nil
 		}
 		if prev, ok := pm.pools[key]; ok {
 			stale = prev.db
 		} else {
 			stale = nil
 		}
-		pm.pools[key] = &poolEntry{db: db, fingerprint: fp}
+		rel := newEntry.acquireLease()
+		pm.pools[key] = newEntry
 		pm.mu.Unlock()
 		if stale != nil {
 			_ = stale.Close()
 		}
-		return cfg, db, nil
+		return cfg, db, rel, nil
 	}
-	return store.DBConnConfig{}, nil, errors.New("数据库连接配置已变更，请重试")
+	return store.DBConnConfig{}, nil, nil, errors.New("数据库连接配置已变更，请重试")
+}
+
+func (pm *PoolManager) acquirePool(ctx context.Context, serverID, connID string) (*sql.DB, func(), error) {
+	_, db, rel, err := pm.acquireConnAndPool(ctx, serverID, connID)
+	return db, rel, err
+}
+
+func (pm *PoolManager) getConnAndPool(ctx context.Context, serverID, connID string) (store.DBConnConfig, *sql.DB, error) {
+	cfg, db, rel, err := pm.acquireConnAndPool(ctx, serverID, connID)
+	if rel != nil {
+		rel()
+	}
+	return cfg, db, err
 }
 
 // GetPool 返回 (serverID, connID) 对应的缓存 *sql.DB 连接池。
@@ -422,6 +655,43 @@ func (pm *PoolManager) InvalidateServer(serverID string) {
 		}
 	}
 	pm.mu.Unlock()
+	for _, db := range toClose {
+		_ = db.Close()
+	}
+}
+
+// TrimIdle 淘汰空闲超过 maxIdle 且无任何在途借出连接的 MySQL 连接池。
+func (pm *PoolManager) TrimIdle(maxIdle time.Duration) {
+	if pm == nil || maxIdle <= 0 {
+		return
+	}
+	var toClose []*sql.DB
+
+	pm.mu.Lock()
+	now := time.Now()
+	if !pm.closed {
+		for k, entry := range pm.pools {
+			if entry == nil || entry.db == nil {
+				delete(pm.pools, k)
+				continue
+			}
+			if entry.refs.Load() > 0 {
+				continue
+			}
+			last := entry.lastUsed.Load()
+			if last > 0 && now.Sub(time.Unix(0, last)) < maxIdle {
+				continue
+			}
+			if entry.db.Stats().InUse != 0 {
+				continue
+			}
+			pm.connGens[k]++
+			delete(pm.pools, k)
+			toClose = append(toClose, entry.db)
+		}
+	}
+	pm.mu.Unlock()
+
 	for _, db := range toClose {
 		_ = db.Close()
 	}

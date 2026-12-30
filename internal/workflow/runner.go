@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"devdeck/internal/capped"
 	"devdeck/internal/docker"
@@ -19,13 +20,14 @@ import (
 )
 
 const (
-	defaultTailLines    = 10000
-	maxTailLines        = 50000
-	maxRawStreamLines   = 100000
-	maxRetainedRawLines = 30000
-	maxLastRunLookback  = 7 * 24 * time.Hour
-	maxCmdOutputBytes   = 128 << 10
-	maxStepOutputBytes  = 64 << 10
+	defaultTailLines        = 10000
+	maxTailLines            = 50000
+	maxRawStreamLines       = 100000
+	maxRetainedRawLines     = 30000
+	maxRetainedRawLineBytes = 16 << 10
+	maxLastRunLookback      = 7 * 24 * time.Hour
+	maxCmdOutputBytes       = 128 << 10
+	maxStepOutputBytes      = 64 << 10
 )
 
 var errStopStream = errors.New("stop stream limit reached")
@@ -83,6 +85,11 @@ func (s *Service) StartRun(ctx context.Context, workflowID string, params RunPar
 	runCtx, cancel := context.WithCancel(context.Background())
 
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		cancel()
+		return WorkflowRun{}, errors.New("服务正在关闭")
+	}
 	if _, del := s.deleting[workflowID]; del {
 		s.mu.Unlock()
 		cancel()
@@ -95,6 +102,7 @@ func (s *Service) StartRun(ctx context.Context, workflowID string, params RunPar
 	}
 	s.running[workflowID] = activeRun{runID: runID, cancel: cancel}
 	s.byRunID[runID] = workflowID
+	s.wg.Add(1)
 	s.mu.Unlock()
 
 	insCtx, insCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -105,10 +113,10 @@ func (s *Service) StartRun(ctx context.Context, workflowID string, params RunPar
 	insCancel()
 	if err != nil {
 		s.releaseRun(workflowID, runID, cancel)
+		s.wg.Done()
 		return WorkflowRun{}, err
 	}
 
-	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		s.execute(runCtx, cancel, wf, orderedSteps, runID, params)
@@ -156,6 +164,9 @@ func (s *Service) CancelAll() {
 
 // Shutdown 停止自动巡检调度器、取消所有活跃的工作流运行，并最多等待 timeout 让其完成持久化。
 func (s *Service) Shutdown(timeout time.Duration) {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
 	s.stopScheduler()
 	s.CancelAll()
 	done := make(chan struct{})
@@ -265,6 +276,102 @@ func (s *Service) execute(ctx context.Context, cancel context.CancelFunc, wf Wor
 	if err := s.PruneOldRuns(context.Background(), wf.ID); err != nil {
 		log.Printf("清理历史工作流运行记录失败 (wf=%s): %v", wf.ID, err)
 	}
+	if s.db != nil {
+		s.db.TrimMemory(context.Background())
+	}
+	s.maybeNotifyScheduleAlert(ctx, wf, runID, params.Trigger, finalStatus, finalErr)
+}
+
+func (s *Service) maybeNotifyScheduleAlert(ctx context.Context, wf Workflow, runID, trigger, finalStatus, finalErr string) {
+	if trigger != "schedule" || finalStatus == "canceled" || ctx.Err() != nil {
+		return
+	}
+	s.mu.Lock()
+	closed := s.closed
+	handler := s.onScheduleAlert
+	s.mu.Unlock()
+	if closed || handler == nil {
+		return
+	}
+
+	if finalStatus == "failed" {
+		handler(ScheduleAlert{
+			WorkflowID:   wf.ID,
+			WorkflowName: wf.Name,
+			Container:    wf.ContainerName,
+			RunID:        runID,
+			Failed:       true,
+			ErrorText:    logclean.TruncateRunes(singleLineSummary(finalErr), 96),
+		})
+		return
+	}
+	if finalStatus != "succeeded" {
+		return
+	}
+
+	detail, err := s.GetRunDetail(ctx, runID)
+	if err != nil || !detail.HasBaseline {
+		return
+	}
+
+	var (
+		newErrCount int
+		spikeCount  int
+		topTemplate string
+		topPriority int
+		topCount    int
+	)
+	for _, c := range detail.Clusters {
+		if c.DiffStatus == "resolved" {
+			continue
+		}
+		isNewErr := c.DiffStatus == "new" && c.Severity == "ERR"
+		isSpike := c.IsSpike && (c.Severity == "ERR" || c.Severity == "WARN")
+		if isNewErr {
+			newErrCount++
+		}
+		if isSpike {
+			spikeCount++
+		}
+		prio := 0
+		if isNewErr {
+			prio = 2
+		} else if isSpike {
+			prio = 1
+		}
+		if prio > 0 && (prio > topPriority || (prio == topPriority && c.Count > topCount)) {
+			topPriority = prio
+			topCount = c.Count
+			topTemplate = logclean.TruncateRunes(singleLineSummary(c.Template), 88)
+		}
+	}
+	if newErrCount == 0 && spikeCount == 0 {
+		return
+	}
+	s.mu.Lock()
+	closed = s.closed
+	s.mu.Unlock()
+	if closed || ctx.Err() != nil {
+		return
+	}
+
+	handler(ScheduleAlert{
+		WorkflowID:   wf.ID,
+		WorkflowName: wf.Name,
+		Container:    wf.ContainerName,
+		RunID:        runID,
+		NewErrCount:  newErrCount,
+		SpikeCount:   spikeCount,
+		TopTemplate:  topTemplate,
+	})
+}
+
+func singleLineSummary(s string) string {
+	s = strings.TrimSpace(s)
+	if idx := strings.IndexAny(s, "\r\n"); idx >= 0 {
+		s = strings.TrimSpace(s[:idx])
+	}
+	return s
 }
 
 func (s *Service) executeStepWithRetry(ctx context.Context, state *runState, step StepDef) error {
@@ -708,14 +815,29 @@ func appendRetainedSliding(buf []logclean.RawLine, item logclean.RawLine, capLim
 	if len(buf) < capLimit {
 		return append(buf, item)
 	}
-	// 当保留行数达到上限时，按半窗口批量前移以均摊 O(1) 开销并始终保留最新末尾日志。
+	// 当保留行数达到上限时，按 1/4 窗口批量前移以均摊 O(1) 开销并始终保留最新末尾日志。
 	drop := max(capLimit/4, 1)
 	if drop > len(buf) {
 		drop = len(buf)
 	}
 	copy(buf, buf[drop:])
+	clear(buf[len(buf)-drop:])
 	buf = buf[:len(buf)-drop]
 	return append(buf, item)
+}
+
+func truncateUTF8Boundary(s string, maxBytes int) string {
+	if maxBytes <= 0 || s == "" {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	limit := maxBytes
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
+	}
+	return s[:limit]
 }
 
 func (s *Service) runDockerLogCollect(ctx context.Context, state *runState, step StepDef) (string, error) {
@@ -761,15 +883,16 @@ func (s *Service) runDockerLogCollect(ctx context.Context, state *runState, step
 	evictedOld := false
 	err = docker.StreamLogs(body, detail.Tty, func(e docker.LogEntry) error {
 		rawScanned++
-		keep, kind := sf.Keep(e.Line)
+		trimmedLine := truncateUTF8Boundary(e.Line, maxRetainedRawLineBytes)
+		keep, kind := sf.Keep(trimmedLine)
 		if keep {
 			if len(collected) >= maxRetainedRawLines {
 				evictedOld = true
 			}
 			collected = appendRetainedSliding(collected, logclean.RawLine{
-				Stream:    e.Stream,
-				Timestamp: e.Timestamp,
-				Line:      e.Line,
+				Stream:    strings.Clone(e.Stream),
+				Timestamp: strings.Clone(e.Timestamp),
+				Line:      strings.Clone(trimmedLine),
 			}, maxRetainedRawLines)
 		} else if kind == logclean.DropDebug {
 			preDebug++
@@ -798,18 +921,21 @@ func (s *Service) runDockerLogCollect(ctx context.Context, state *runState, step
 }
 
 func (s *Service) runLogCleanCluster(ctx context.Context, state *runState, step StepDef) (string, error) {
-	if len(state.rawLogs) == 0 && state.rawScanned == 0 {
+	rawLogs := state.rawLogs
+	state.rawLogs = nil
+	if len(rawLogs) == 0 && state.rawScanned == 0 {
 		return "当前窗口内无新日志行可供清洗", nil
 	}
 	dropDebug := true
 	if step.DropDebug != nil {
 		dropDebug = *step.DropDebug
 	}
-	clusters, stats, err := logclean.ProcessWithStats(state.rawLogs, logclean.CleanOptions{
+	clusters, stats, err := logclean.ProcessWithStats(rawLogs, logclean.CleanOptions{
 		DropDebug:     dropDebug,
 		NoisePatterns: step.NoisePatterns,
 		MaxClusters:   step.MaxClusters,
 	})
+	rawLogs = nil
 	if err != nil {
 		return "", err
 	}
@@ -824,8 +950,7 @@ func runLocalCmd(ctx context.Context, step StepDef) (string, error) {
 		return "", errors.New("未启用 allowWrite")
 	}
 	cmd := exec.CommandContext(ctx, step.Program, step.Args...)
-	procutil.HideConsole(cmd)
-	cmd.WaitDelay = 2 * time.Second
+	procutil.PrepareCommand(cmd)
 	if cwd := strings.TrimSpace(step.Cwd); cwd != "" {
 		cmd.Dir = cwd
 	}

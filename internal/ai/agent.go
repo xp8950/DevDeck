@@ -317,6 +317,7 @@ func RunDiagnosticStream(
 	inputMsgs := toEinoMessages(req, true)
 	sr, streamErr := reactAgent.Stream(reqCtx, inputMsgs, agent.WithComposeOptions(compose.WithCallbacks(cbHandler)))
 	if streamErr != nil {
+		cancelReq(streamErr)
 		usageWG.Wait()
 		if !tr.hasStarted() && modelRounds.Load() <= 1 && ctx.Err() == nil && isToolUnsupportedError(streamErr) {
 			return CompleteStream(ctx, cfg, req, opts.OnDelta)
@@ -335,6 +336,7 @@ func RunDiagnosticStream(
 			break
 		}
 		if rErr != nil {
+			cancelReq(rErr)
 			sr.Close()
 			usageWG.Wait()
 			if !acc.firstEmitted && !tr.hasStarted() && modelRounds.Load() <= 1 && ctx.Err() == nil && isToolUnsupportedError(rErr) {
@@ -372,6 +374,7 @@ func RunDiagnosticStream(
 		}
 		if chunk.Content != "" {
 			if emitErr := acc.emit(chunk.Content); emitErr != nil {
+				cancelReq(emitErr)
 				sr.Close()
 				usageWG.Wait()
 				usageMu.Lock()

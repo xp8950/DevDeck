@@ -492,18 +492,20 @@ export default function StacksView({
         </div>
       )}
 
-      <DeployStackModal
-        open={deployOpen}
-        serverId={serverId}
-        isLocal={isLocal}
-        editingStack={editingStack}
-        onClose={() => {
-          setDeployOpen(false);
-          setEditingStack(null);
-        }}
-        onDeployed={() => void syncAfterMutation(serverId)}
-        onNotify={onNotify}
-      />
+      {deployOpen && (
+        <DeployStackModal
+          open={deployOpen}
+          serverId={serverId}
+          isLocal={isLocal}
+          editingStack={editingStack}
+          onClose={() => {
+            setDeployOpen(false);
+            setEditingStack(null);
+          }}
+          onDeployed={() => void syncAfterMutation(serverId)}
+          onNotify={onNotify}
+        />
+      )}
     </main>
   );
 }

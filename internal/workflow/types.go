@@ -26,6 +26,7 @@ var ErrInvalidQuery = errors.New("invalid query")
 // StepType 枚举支持的原子工作流步骤类型。
 type StepType string
 
+// 支持的原子工作流步骤类型常量。
 const (
 	StepGitSnapshot      StepType = "git_snapshot"
 	StepDockerLogCollect StepType = "docker_log_collect"
@@ -189,8 +190,22 @@ type ClusterRecord struct {
 
 // RunDetail 汇总某次工作流运行及其步骤记录、Git 快照与日志聚类。
 type RunDetail struct {
-	Run      WorkflowRun     `json:"run"`
-	Steps    []StepRun       `json:"steps"`
-	Snapshot *SnapshotRecord `json:"snapshot,omitempty"`
-	Clusters []ClusterRecord `json:"clusters"`
+	Run         WorkflowRun     `json:"run"`
+	Steps       []StepRun       `json:"steps"`
+	Snapshot    *SnapshotRecord `json:"snapshot,omitempty"`
+	Clusters    []ClusterRecord `json:"clusters"`
+	HasBaseline bool            `json:"hasBaseline,omitempty"`
+}
+
+// ScheduleAlert 描述后台定时自动巡检发现运行失败、新增 ERR 或报错激增时的告警摘要。
+type ScheduleAlert struct {
+	WorkflowID   string
+	WorkflowName string
+	Container    string
+	RunID        string
+	Failed       bool
+	ErrorText    string
+	NewErrCount  int
+	SpikeCount   int
+	TopTemplate  string
 }
